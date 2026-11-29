@@ -31,12 +31,17 @@
 
 ### Requirement: 随镜像交付 Agent 清单
 
-用户镜像 MUST 把办公 Agent 清单与办公 Agent bundle 一起放进只读的 canonical 目录 `/opt/dsh-team/office-agents/`；清单列出的 Agent 标识 MUST 与 bundle 里的预设标识完全一致，否则构建失败。平台镜像 MUST 随附同一份清单，供后台 Agent 目录读取。
+用户镜像 MUST 把办公 Agent 清单与办公 Agent bundle 一起放进只读的 canonical 目录 `/opt/dsh-team/office-agents/`，bundle 的 `skills/` 目录 MUST 整体复制（每个 Agent 的子目录和共享子目录，文件 0444、目录 0555，root 所有），新增 Skill 不需要改镜像构建；清单列出的 Agent 标识 MUST 与 bundle 里的预设标识完全一致，否则构建失败。平台镜像 MUST 随附同一份清单，供后台 Agent 目录读取。
 
 #### Scenario: 镜像内清单与预设一致
 
 - **WHEN** 在构建好的用户镜像里读取 `/opt/dsh-team/office-agents/agents.json` 和该 bundle 的预设
 - **THEN** 两者的 Agent 标识集合相同，文件为 root 所有、只读
+
+#### Scenario: 镜像内 Skill 目录与仓库一致
+
+- **WHEN** 比较构建好的用户镜像里 `/opt/dsh-team/office-agents/skills/` 与仓库 `plugins/office-agents/skills/`
+- **THEN** 文件集合和每个文件的 sha256 相同，文件为 0444、目录为 0555，均为 root 所有
 
 #### Scenario: 平台镜像带同一份清单
 
