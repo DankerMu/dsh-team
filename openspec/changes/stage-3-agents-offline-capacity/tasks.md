@@ -16,6 +16,14 @@
 Suggested fixture level: expanded - 关键路径，改用户镜像的包来源和构建期依赖获取方式
 Minimal mergeable slice: atomic - 测试、Dockerfile 和构建门禁必须同一 PR，否则 1.1 的用例在主干上是红的
 
+Risk packs (1.1–1.2): fixture level expanded（与 issue 建议一致）。selected - Release / packaging（Debian 包加两个按 sha256 钉定的 wheel，`--no-deps --require-hashes`；门禁以精确相等核对 openpyxl 3.0.9、python-pptx 1.0.2、pandas 1.5.3、numpy 1.24.2，期望值与安装钉定是各自独立的字面量，版本漂移即构建失败；拒绝用例篡改要求文件里的一个 sha256，构建以 pip 的哈希不符失败；要求文件经 BuildKit 绑定挂载，不留在镜像层里）、Legacy compatibility（现有 `python3-docx` 离线读写用例不改并保持通过；卸载 `python3-pip` 不得连带移除任何所需包，门禁在卸载之后运行；字体门禁、插件目录门禁和 pnpm/DSH 基线不变）、Auth / permissions（探针在 uid1001、`network=none` 下运行，新增 Python 文件归 root 且 uid1001 不可写；`pip`、`pip3`、`python3 -m pip` 都不可用）、File IO（探针只写 `/data/work` 下自有文件，写后用新句柄重新打开再断言）、Error handling（任一库导入失败或版本不符时门禁非零退出并点名该库；测试断言读回值而不是退出码）、Documentation（只更新 Dockerfile 注释，其余归 1.3）；not selected - Public API（不加脚本或命令）、Config（不加环境变量）、Schema、Concurrency、Resource limits（沿用既有容器限额，不测大文件）。
+Governing invariant (1.1–1.2): 构建成功的镜像里，`/usr/bin/python3 -I` 能导入四个库且版本与门禁一致，并且没有可用的 pip。
+Sibling surfaces (1.1–1.2): 现有的 python3-docx 安装、`docker-version.integration.test.ts` 和 `office-convert.integration.test.ts` 共用的 `runUserImage` 助手、`buildUserImageExpectingFailure` 的 Dockerfile 变异用例（字体用例按 `fonts-noto-cjk fonts-dejavu-core` 精确匹配，改 apt 行时必须保留这段文字）、VPS 车道的 amd64 构建（上下文就是 `images/dsh-user`，新文件随之进入上下文，须为其他用户可读）。
+Must preserve (1.1–1.2): DOCX 的系统 Python 路径不变；不安装 Python 开发包和编译工具；镜像里已有的文件、用户和入口点不变。
+Required evidence (1.1–1.2): ①改动前的镜像上运行新探针脚本，非零退出且 stderr 点名缺少的库（红）；②改动后 XLSX（中文单元格、被工作表 drawing 引用的图表部件）、pandas 合并（行数等于两表之和）、PPTX（3 页、中文标题）的读回值与写入值一致（绿）；③sha256 变异构建失败；④giap-vps `pnpm test:docker platform/test/user-image.docker.test.ts` 和不带参数的 `pnpm test:model` 通过。
+Non-goals (1.1–1.2): 1.3 的文档、任何 Agent 预设或 Skill、平台代码。
+Review focus (1.1–1.2): pip 卸载之后四个库仍可导入；哈希钉定没有被其他下载来源绕过；图表检查读的是压缩包里的部件和引用关系，不是 openpyxl 读回的结果。
+
 ## 2. Agent 清单（`plugins/office-agents/`）
 
 - [ ] 2.1 先写 `plugins/office-agents/agents.test.js`：对每个 Agent 重算 `digest`（`cordis.patch.yml` 里该预设整行，加清单 `skillDirs` 所列 Skill 目录下的全部文件），核对预设行的 `customSkillDirs` 恰为这些目录、清单 id 集合与预设集合相同、只有 `office-general` 不可停用；验证：清单缺失时测试失败
