@@ -275,7 +275,7 @@ Minimal mergeable slice: atomic - compose、配置检查和共享夹具同一 PR
 依赖：第 26、27 组。
 
 - [ ] 28.1 把 VPS 车道的 amd64 构建步骤抽成 `scripts/vps-lane.mjs` 与打包共用的函数（不复制实现），车道行为不变；验证：`pnpm test:integration platform/test/vps-lane.integration.test.ts` 通过
-- [ ] 28.2 `scripts/offline-pack.mjs` 和根脚本 `offline:pack`：用 28.1 的函数构建，镜像标签为 `dsh-team-platform:<sha12>`、`dsh-team-user:<sha12>`，按固定 index 摘要拉 Document Server，按 design 决定 16 的目录树和单一的包内文件清单写出包，写 `images.json` 和 `manifest.sha256`，拒绝短 sha 和缺字体；之后新增包内文件的组在同一 PR 把它加入该清单；`AGENTS.md` Daily commands 和 `scripts/README.md` 写入新命令；验证：`pnpm test` 覆盖参数拒绝和目录树断言，`pnpm lint:agents` 通过，本机对一个提交打包后 `deploy/import.sh` 的校验部分通过
+- [ ] 28.2 `scripts/offline-pack.mjs` 和根脚本 `offline:pack`：用 28.1 的函数构建，镜像标签为 `dsh-team-platform:<sha12>`、`dsh-team-user:<sha12>`，按固定 index 摘要拉 Document Server，按 design 决定 16 的目录树和单一的包内文件清单写出包，写 `images.json` 和 `manifest.sha256`，拒绝短 sha 和缺字体；之后新增包内文件的组在同一 PR 把它加入该清单；`scripts/README.md` 写入新命令（用户决定 2026-11-29：不写入 `AGENTS.md`）；验证：`pnpm test` 覆盖参数拒绝和目录树断言，`pnpm lint:agents` 通过，本机对一个提交打包后 `deploy/import.sh` 的校验部分通过
 
 Suggested fixture level: expanded - 新的发布脚本，改动共享的车道构建代码
 Minimal mergeable slice: 28.1 单独合入（纯重构，车道用例保持绿）
@@ -284,7 +284,7 @@ Minimal mergeable slice: 28.1 单独合入（纯重构，车道用例保持绿�
 
 依赖：第 28 组。
 
-- [ ] 29.1 `pnpm lane:vps:offline <label> <old-sha|-> <new-sha> <branch>`：新增 vitest 项目 `offline`（`platform/test/**/*.offline.test.ts`，不被 `pnpm test:docker` 选中，只由本车道运行）；在本机对一个或两个 40 位提交打包（含真实 Document Server 镜像），带哈希上传到 giap-vps 的受信目录，作为受信步骤依次运行离线安装证明（第 30、39 组）、升级回滚演练（第 33 组）和容量小规模运行（第 38 组），按现有车道的围栏和证据规则记录；`AGENTS.md`、`scripts/README.md` 写入命令；验证：`pnpm test:integration platform/test/vps-lane.integration.test.ts` 新增用例覆盖参数拒绝、上传哈希不符时拒绝、步骤失败不记为通过
+- [ ] 29.1 `pnpm lane:vps:offline <label> <old-sha|-> <new-sha> <branch>`：新增 vitest 项目 `offline`（`platform/test/**/*.offline.test.ts`，不被 `pnpm test:docker` 选中，只由本车道运行）；在本机对一个或两个 40 位提交打包（含真实 Document Server 镜像），带哈希上传到 giap-vps 的受信目录，作为受信步骤依次运行离线安装证明（第 30、39 组）、升级回滚演练（第 33 组）和容量小规模运行（第 38 组），按现有车道的围栏和证据规则记录；`scripts/README.md` 写入命令（用户决定 2026-11-29：不写入 `AGENTS.md`）；验证：`pnpm test:integration platform/test/vps-lane.integration.test.ts` 新增用例覆盖参数拒绝、上传哈希不符时拒绝、步骤失败不记为通过
 
 Suggested fixture level: expanded - 扩展受信车道的输入和远端步骤
 Minimal mergeable slice: atomic - 新子命令和它的拒绝用例同一 PR
@@ -368,7 +368,7 @@ Minimal mergeable slice: atomic - 控件与其浏览器场景同一 PR
 
 依赖：第 28、29、36 组（38.5 经第 29 组的 `pnpm lane:vps:offline` 运行）。
 
-- [ ] 38.1 `scripts/capacity.mjs`（只用 Node 内置模块）和根脚本 `capacity` 的逐级加压：管理员邮箱和密码只从终端交互读取、不回显，登录一次、会话只在内存；每个合成员工经公开接口注册，用户标识和原始运行上限先写入本次运行的记录文件；指标采集与汇总；结束、中断信号或 `pnpm capacity cleanup <记录文件>` 时按记录禁用并经平台容器内的 `admin delete` 删除这些账号、恢复改过的运行上限；单元测试覆盖参数校验、指标汇总和清理只选记录里的用户；`AGENTS.md`、`scripts/README.md` 写入命令；验证：`pnpm test`、`pnpm lint:agents` 通过
+- [ ] 38.1 `scripts/capacity.mjs`（只用 Node 内置模块）和根脚本 `capacity` 的逐级加压：管理员邮箱和密码只从终端交互读取、不回显，登录一次、会话只在内存；每个合成员工经公开接口注册，用户标识和原始运行上限先写入本次运行的记录文件；指标采集与汇总；结束、中断信号或 `pnpm capacity cleanup <记录文件>` 时按记录禁用并经平台容器内的 `admin delete` 删除这些账号、恢复改过的运行上限；单元测试覆盖参数校验、指标汇总和清理只选记录里的用户；`scripts/README.md` 写入命令（用户决定 2026-11-29：不写入 `AGENTS.md`）；验证：`pnpm test`、`pnpm lint:agents` 通过
 - [ ] 38.2 单实例崩溃演练：对一个合成员工的实例容器发 `kill`，记录状态变化、其他实例继续服务、显式启动后文件和 Session 恢复；单元测试覆盖记录格式；验证：`pnpm test`
 - [ ] 38.3 准入与资源耗尽演练：调整运行上限后加压，记录准入拒绝与「当前使用人数已满」提示，结束恢复原值；共享主机模式只把上限设为当前合成实例数；验证：`pnpm test`
 - [ ] 38.4 `docs/CAPACITY_REPORT.md` 报告模板：每项指标的取数方法、生效的上限（默认 60 个实例、每实例 2 核 4G）与建议上限栏、目标机上用 `docker run` 平台镜像运行的命令、shell 沙箱检查（design 决定 19）；验证：模板每个字段都对应脚本输出字段
