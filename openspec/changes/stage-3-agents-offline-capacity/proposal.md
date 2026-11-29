@@ -66,7 +66,7 @@
 ## Impact
 
 - 代码：`plugins/office-agents/`（八个预设、按 Agent 分目录的 Skills、Agent 清单）；`plugins/platform-nav/`（停用提示）；`images/dsh-user/`（Python 库、清单复制；关键路径）；`platform/src/managed-config/`、`platform/src/plugin-catalog/`、`platform/src/admin/`、`platform/src/db/`（迁移 9、10）、`platform/src/audit/`、`platform/src/orchestrator/`（启动前同步、按用户移除卷和网络；关键路径）、`platform/web/`（Agent 目录页、账号删除控件、审计细节）、platform CLI（`busy`、`admin delete`、RAGFlow 探针）。
-- 脚本与部署：`deploy/`（导入、安装、备份、恢复、升级、回滚、compose `pull_policy` 和 `PLATFORM_IMAGE`）、`scripts/`（`offline-pack`、`lane:vps:offline`、`capacity`、PR 范围门禁的版本检查、`ci:model` 的 Agent 选择）、根 `package.json` 新脚本及 `constraints.yaml`/`AGENTS.md` 镜像条目。
+- 脚本与部署：`deploy/`（导入、安装、备份、恢复、升级、回滚、compose `pull_policy` 和 `PLATFORM_IMAGE`）、`scripts/`（`offline-pack`、`lane:vps:offline`、`capacity`、PR 范围门禁的版本检查、`ci:model` 的 Agent 选择）、根 `package.json` 新脚本及 `constraints.yaml` 镜像条目；新命令写在 `scripts/README.md`，不写入 `AGENTS.md`（用户决定 2026-11-29）。
 - 契约：`schemas/openapi.json` 新增 Agent 目录接口和账号删除接口，审计细节和实例 `lastErrorCode` 枚举扩大；审计封闭事件集合扩大。
 - 文档：`docs/REQUIREMENTS_BASELINE.md`（§4 生产模型、§7 验收 3、§8 开放事项、D4 与 F3 的删除）、`docs/IMPLEMENTATION_PLAN.md`（第 2 节假设、阶段 1 退路、3.5）、`docs/DSH_Enterprise_Architecture_Analysis.md`（§7.5 内网模型）、`docs/INSTALL.md`、`docs/CAPACITY_REPORT.md`、`docs/INTRANET_CHECKLIST.md`、`docs/DEPLOY.md`（升级、离线安装、备份恢复）、`docs/EMPLOYEE_GUIDE.md`（十个 Agent、被停用 Agent 的提示）、`plugins/office-agents/README.md`、各模块 README、`platform/test/README.md`。
 - 外部依赖：3.6 的目标机运行和 3.7 的内网 `192.168.2.98` 运行由项目方执行；本阶段只交付脚本、清单和报告模板。
