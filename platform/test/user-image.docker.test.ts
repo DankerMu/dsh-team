@@ -12,6 +12,7 @@ import {
   runUserImage,
 } from './user-image-fixture.ts';
 import { assertOfficeConversion, runOfficeConvert } from './office-convert-fixture.ts';
+import { assertOfficeLibrariesReadback, libraryRejections } from './office-libraries-fixture.ts';
 import { assertOfflinePluginObservation } from './offline-plugin-fixture.ts';
 import { RENAMED_FONT, renamedFontDirectory } from './font-rename-fixture.ts';
 import { profileSeedOracle } from './profile-seed-fixture.ts';
@@ -272,6 +273,20 @@ it('saves and reopens exact Chinese DOCX content offline as the normal uid1001 u
 
   process.stdout.write(
     `Docker offline DOCX verified: run=${result.runId} image=${result.image} ` +
+      `container=${result.container} network=none configuredUser=dsh ` +
+      `readback=${result.stdout.replace(/\r?\n$/, '')} cleanup=complete\n`,
+  );
+});
+
+it('writes and reopens XLSX with a chart, pandas and PPTX content offline as uid1001 from root-owned libraries without pip', () => {
+  if (platform() !== 'linux' || arch() !== 'x64') {
+    throw new Error('Docker verification requires the trusted giap-vps Linux amd64 environment');
+  }
+
+  const result = runUserImage('office-libraries', assertOfficeLibrariesReadback);
+
+  process.stdout.write(
+    `Docker office libraries verified: run=${result.runId} image=${result.image} ` +
       `container=${result.container} network=none configuredUser=dsh ` +
       `readback=${result.stdout.replace(/\r?\n$/, '')} cleanup=complete\n`,
   );
@@ -761,6 +776,7 @@ it.each([
     },
     'preview fonts missing: /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc',
   ],
+  ...libraryRejections,
 ])('fails the user-image build when %s', (_name, primary, expected) => {
   if (platform() !== 'linux' || arch() !== 'x64') {
     throw new Error('Docker verification requires the trusted giap-vps Linux amd64 environment');

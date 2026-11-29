@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { profileSeedScript } from './profile-seed-fixture.ts';
 import { runOfficeConvert } from './office-convert-fixture.ts';
+import { officeLibrariesScript } from './office-libraries-fixture.ts';
 import { runOfflinePlugin } from './offline-plugin-fixture.ts';
 import { createWebNetwork, runWebStartup, webAddress } from './web-startup-fixture.ts';
 import type { WebStartupBoundary } from './web-startup-fixture.ts';
@@ -93,12 +94,19 @@ function assertOfflineContainerConfiguration(command: DockerCommand, container: 
   }
 }
 
-type Probe = 'version' | 'offline-docx' | 'profile-seed' | 'office-convert' | 'offline-plugin';
+type Probe =
+  | 'version'
+  | 'offline-docx'
+  | 'office-libraries'
+  | 'profile-seed'
+  | 'office-convert'
+  | 'offline-plugin';
 
 // The python3 offline probes; `version` runs DSH itself, `office-convert` and `offline-plugin`
 // their own runners.
 const PYTHON_PROBES: Partial<Record<string, string>> = {
   'offline-docx': offlineDocxScript,
+  'office-libraries': officeLibrariesScript,
   'profile-seed': profileSeedScript,
 };
 
