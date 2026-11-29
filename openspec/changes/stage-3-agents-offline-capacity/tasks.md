@@ -1,0 +1,434 @@
+# Tasks
+
+说明：
+
+- `pnpm test:docker`、`pnpm test:deploy`、`pnpm test:model` 只由受信父会话在 giap-vps 上运行（AGENTS.md）；真实模型运行经 `pnpm ci:model` 受信通道（第 6 组）。
+- 标「关键路径」的组需要人工白盒审查每一行。
+- 标「以 11.1 为前提」的任务：第 11 组探测的结论不支持时，按用户指示回到用户，任务暂停，不改成更弱的做法（`design.md` Open Questions）。
+- 每个任务是一个 PR，除非组的契约行写明多个任务必须同一 PR。依赖写明组号，不按位置推断。
+
+## 1. 用户镜像：XLSX、PPTX 和 pandas 运行环境（`images/dsh-user/`，关键路径）
+
+- [ ] 1.1 在 `platform/test/user-image.docker.test.ts` 先写失败用例：`network=none` 的 uid1001 容器里用 `/usr/bin/python3` 写读 XLSX（含图表部件）、用 pandas 合并两个 XLSX、写读三页 PPTX，镜像里找不到 pip；验证：用例在现有镜像上失败
+- [ ] 1.2 `images/dsh-user/Dockerfile` 加 `python3-openpyxl`、`python3-lxml`、`python3-pil`、`python3-xlsxwriter`、`python3-pandas`（含 `python3-numpy`）；新增哈希要求文件，构建期以 `pip install --no-deps --require-hashes --break-system-packages` 安装 `python-pptx==1.0.2`、`typing_extensions==4.12.2`，随后卸掉 `python3-pip`；加构建门禁 `/usr/bin/python3 -I -c 'import openpyxl, pptx, pandas, numpy'` 并核对四者版本（pandas 1.5.3、numpy 1.24.2）；验证：giap-vps `pnpm test:docker platform/test/user-image.docker.test.ts` 通过，篡改要求文件中的一个 sha256 后构建失败；镜像 Python 库属共享改动，giap-vps 不带参数的 `pnpm test:model` 通过（`model-budget`）
+- [ ] 1.3 更新 `docs/DEPLOY.md` 镜像内容说明和 `plugins/office-agents/README.md` 的运行环境段；验证：`pnpm lint:agents`、`pnpm fmt:check` 通过
+
+Suggested fixture level: expanded - 关键路径，改用户镜像的包来源和构建期依赖获取方式
+Minimal mergeable slice: atomic - 测试、Dockerfile 和构建门禁必须同一 PR，否则 1.1 的用例在主干上是红的
+
+## 2. Agent 清单（`plugins/office-agents/`）
+
+- [ ] 2.1 先写 `plugins/office-agents/agents.test.js`：对每个 Agent 重算 `digest`（`cordis.patch.yml` 里该预设整行，加清单 `skillDirs` 所列 Skill 目录下的全部文件），核对预设行的 `customSkillDirs` 恰为这些目录、清单 id 集合与预设集合相同、只有 `office-general` 不可停用；验证：清单缺失时测试失败
+- [ ] 2.2 新增 `plugins/office-agents/agents.json`，先只列 `office-general`、`office-writer`（版本 1.0.0，`skillDirs` 为当前挂载的整个 `skills/`，`digest` 为当前内容）；`platform/test/managed-policy-observer.js` 的版本字段改为取清单中该预设的版本，不再取包版本；验证：2.1 通过，`pnpm test:integration platform/test/managed-policy-observer.integration.test.ts` 通过
+- [ ] 2.3 README 写明清单字段、摘要范围、版本规则，以及「在每个现有卷都有同步记录之前预装包版本保持不变」的约束（`preinstalled-version-pin`）；验证：`pnpm lint:agents` 通过
+
+Suggested fixture level: expanded - 新的文件格式，之后被两个镜像和平台读取，并改变共享观察器的版本来源
+Minimal mergeable slice: 2.1–2.2 同一 PR（测试和清单互为前提），2.3 随后
+
+## 3. 版本门禁（`scripts/`）
+
+依赖：第 2 组。
+
+- [ ] 3.1 `scripts/check-pr-range.sh`（`pnpm lint:pr`）加版本检查：范围内某 Agent 的 `digest` 变了而 `version` 没有按 semver 变大则失败并指出该 Agent；`scripts/test-guardrails.sh` 加拒绝样例；验证：`pnpm test:guardrails` 通过且拒绝样例被拒
+
+Suggested fixture level: expanded - 新的 PR 范围门禁，作用于之后每个改 Agent 的 PR
+Minimal mergeable slice: atomic - 门禁和它的拒绝样例同一 PR，否则无法证明门禁生效
+
+## 4. Skill 按 Agent 分目录与镜像随附清单（`plugins/office-agents/`、`images/dsh-user/`，关键路径）
+
+依赖：第 2、3 组。
+
+- [ ] 4.1 `skills/official-writing/` 移到 `skills/shared/official-writing/`；`office-general` 和 `office-writer` 的 `customSkillDirs` 只指向 `skills/shared`，清单 `skillDirs` 同步为 `["shared"]`；约定此后每个专业 Agent 只挂 `skills/<agent-id>/`；两个 Agent 的摘要因此变化，版本升为 1.1.0（第 3 组门禁在本 PR 上生效）；`managed-policy-observer.js` 的 Skill 目录期望随之更新；验证：`pnpm test`、`pnpm lint:pr origin/main HEAD` 通过
+- [ ] 4.2 `images/dsh-user/Dockerfile` 把逐个 Skill 文件的 `COPY` 改为整个 `skills/` 目录一次复制、统一设置文件 0444 和目录 0555（此后新增 Skill 不再改 Dockerfile），把 `agents.json` 复制进 `/opt/dsh-team/office-agents/`（0444），构建期核对清单 id 与预设 id 一致；验证：giap-vps `pnpm test:docker platform/test/user-image.docker.test.ts platform/test/office-agents.docker.test.ts platform/test/managed-policy.docker.test.ts` 通过；Skill 布局属共享改动，giap-vps 不带参数的 `pnpm test:model` 通过
+
+Suggested fixture level: expanded - 关键路径 Dockerfile 行，改两个现有 Agent 的 Skill 挂载位置和版本
+Minimal mergeable slice: atomic - Skill 路径移动和 Dockerfile 的复制必须同一 PR，否则镜像构建找不到 Skill 文件
+
+## 5. 产物检查器与按 Agent 选择用例（`platform/test/`）
+
+- [ ] 5.1 `platform/test/` 新增产物检查器（DOCX 段落、XLSX 单元格与图表部件引用、PPTX 幻灯片、文件集合与 sha256 快照、原生记录里的 Skill 加载调用与子 Session 预设）及其单元测试；检查器只读真实文件和原生记录；验证：`pnpm test` 覆盖每个检查器的通过和失败样例
+- [ ] 5.2 `pnpm test:model` 接受 Agent 标识参数，只跑这些 Agent 的手动、委派和停用路由用例，不给参数跑全部；现有 writer 和委派用例改为按 Agent 注册；验证：`env -u DMXAPI_KEY pnpm test:model office-writer` 在资源创建前以既有消息失败，参数为未知标识时同样在资源创建前失败
+- [ ] 5.3 更新 `platform/test/README.md` 的 test:model 段和花费规则（`model-budget`：开发与生产同一模型、不在其他模型上重跑）；验证：giap-vps `pnpm test:model office-writer office-general` 通过且证据目录含这两个 Agent 的用例结果
+
+Suggested fixture level: expanded - 改共享真实模型验证入口的选择方式
+Minimal mergeable slice: 5.1 单独合入（检查器有单元测试，尚无调用方之外的行为变化）
+
+## 6. 受信模型通道传递 Agent 选择（`scripts/ci-vps-run.mjs`、`scripts/ci-vps-owner.mjs`、`scripts/ci-vps-invoke.mjs`）
+
+依赖：第 2、5 组。
+
+- [ ] 6.1 先写失败用例（`platform/test/ci-vps-owner.integration.test.ts` 同处）：`pnpm ci:model <sha> <ref> --agents=<id>[,<id>…]` 的选择写入请求文件，并绑定进该 SHA 的一次性能力；标识不在该 SHA 的 `plugins/office-agents/agents.json` 里、重复、格式不对，或能力里的选择与请求不一致时，在签发能力和任何 VPS 动作之前拒绝；验证：拒绝用例在现有脚本上失败
+- [ ] 6.2 实现：受信端只按能力绑定的选择运行 `pnpm test:model <ids>`，不带 `--agents` 时运行全部；`.github/workflows/model.yml` 不改，若实现发现必须改 `.github/workflows/`，PR 描述按 AGENTS.md 标明；更新 `scripts/README.md`；验证：6.1 通过，`pnpm test:integration platform/test/ci-vps-owner.integration.test.ts platform/test/ci-vps-worker.integration.test.ts` 通过，一次 `pnpm ci:model <sha> <ref> --agents=office-writer` 的证据只含 `office-writer` 的用例
+
+Suggested fixture level: expanded - 改受信调用通道的输入和授权边界
+Minimal mergeable slice: atomic - 拒绝用例和实现同一 PR，授权检查不能晚于新参数落地
+
+## 7. 文档类专业 Agent（`plugins/office-agents/`）
+
+依赖：第 1–6 组。按 `pr-order`：每个任务是一个 PR，只加该专业 Agent 的预设、`skills/<agent-id>/`、清单条目（版本 1.0.0）、它在 `managed-policy-observer.js` 的八项检查和无联网工具检查、README 的预设表和验收表行，以及它的手动指定用例；不改综合办公。工具按 `office-agents` 规格的工具表（`agent-table-deviations` 已接受）。每个 PR 的 Docker 命令都是 giap-vps `pnpm test:docker platform/test/office-agents.docker.test.ts platform/test/managed-policy.docker.test.ts`，真实模型只跑该 Agent。
+
+- [ ] 7.1 `office-proofreader`：人设按 design 决定 9；Skill `proofreading`；用例给预埋 5 处错误的 `待校对.docx`，第一轮检查回答含 5 处原文、原稿字节不变、无新文件、原生记录有 `proofreading` 加载调用；第二轮要求批注副本，检查多出一个可打开的 DOCX 且原稿字节不变；验证：`pnpm test`、上述 Docker 命令、`pnpm ci:model <sha> <ref> --agents=office-proofreader`
+- [ ] 7.2 `office-minutes`：Skill `minutes-template`，DOCX 经 `build_docx`；用例由 `会议记录.txt` 生成纪要，检查每条待办含记录中的责任人、有 `minutes-template` 加载调用；验证：同上，`--agents=office-minutes`
+- [ ] 7.3 `office-report`：Skill `report-structure`；用例由三份材料生成总结，检查含每份材料的一项关键事实、有 `report-structure` 加载调用；验证：同上，`--agents=office-report`
+- [ ] 7.4 `office-event`：Skill `event-plan`；用例生成会务方案，检查议程项和每条分工的负责人、有 `event-plan` 加载调用；验证：同上，`--agents=office-event`
+
+Suggested fixture level: compact - 每个预设是 bundle 内的新增数据，Skill 在自己的目录里，不改共享入口；用例走第 5–6 组已有的车道
+Minimal mergeable slice: 7.1 单独合入（一个预设、一条手动用例、它的观察器检查，只跑 `office-proofreader`）；7.2–7.4 各自独立
+
+## 8. 数据、演示、文件与检索 Agent（`plugins/office-agents/`）
+
+依赖：第 1–6 组。规则同第 7 组：一个专业 Agent 一个 PR，含它的观察器检查和 README 行，只跑它的用例，不改 `images/dsh-user/` 和综合办公；Docker 命令同第 7 组。
+
+- [ ] 8.1 `office-data`：人设要求 `/usr/bin/python3` 及镜像预装的 openpyxl、pandas，不调 `load_workspace_dependencies`；用例合并 `一季度.xlsx`、`二季度.xlsx` 并出柱状图，检查有 `office-xlsx` 加载调用；验证：Docker 命令、`--agents=office-data`
+- [ ] 8.2 `office-slides`：python-pptx；用例生成三页 PPTX，检查页数和标题、有 `office-pptx` 加载调用；验证：Docker 命令、`--agents=office-slides`
+- [ ] 8.3 `office-files`：人设按 design 决定 8，Skill `file-organizing`；用例在 Yolo 下两轮（第一轮文件集合和 sha256 不变、有 `file-organizing` 加载调用，第二轮「确认」后与计划一致），人工批准和 Auto 档各跑第一轮；验证：Docker 命令、`--agents=office-files`
+- [ ] 8.4 `office-knowledge`：预设不挂 fs、bash、`build_docx`，Skill `citation`；Docker 用例检查实际生效工具恰为 Skill 加载、知识库检索、知识库列出和交付；真实模型用例覆盖「未选库时不检索」（原生记录无成功检索、有 `citation` 加载调用、工作区不变）；验证：Docker 命令、`--agents=office-knowledge`
+
+Suggested fixture level: compact - bundle 内新增预设和用例；检索 Agent 的工具边界由 Docker 用例证明，文件整理的确认由三档用例证明
+Minimal mergeable slice: 8.1 单独合入（只跑 `office-data`）；8.2–8.4 各自独立
+
+## 9. 来源用例进本机全栈车道（`scripts/test-stack.mjs`、`platform/test/`）
+
+依赖：第 8.4 项。
+
+- [ ] 9.1 `office-knowledge` 的「回答带来源」用例放进本机全栈车道（`knowledge-case-placement`）：`scripts/test-stack.mjs` 增加单独选择的真实模型用例，密钥只读环境变量 `DMXAPI_KEY`、缺失时在创建资源前失败，不选时车道仍只用确定性 provider；更新 `docs/LOCAL_STACK.md`；验证：本机 `pnpm test:stack <该用例>` 原生检索记录与回答引用的文件名一致，`env -u DMXAPI_KEY` 时在资源创建前失败，不选时既有车道断言「不调用外部模型」仍通过，输出、报告和截图中没有密钥
+
+Suggested fixture level: expanded - 放开本机车道「不调用外部模型」的规则，并在本机车道读取模型密钥
+Minimal mergeable slice: atomic - 一个用例和它的选择、密钥规则一起落地
+
+## 10. 综合办公路由表（`plugins/office-agents/`）
+
+依赖：第 7、8 组全部合入（`pr-order`：这是唯一改综合办公白名单和路由表的 PR）。
+
+- [ ] 10.1 `office-general` 人设写入完整路由表、停用路由规则（design 决定 5：可选值之外的专业 Agent 视为已被管理员停用，先告诉员工再用自己的工具完成；可选值之内而委派失败的如实报告失败）和自行完成时沿用的专业边界（破坏性动作前确认、校对只列问题、检索任务不写文件）；`tool-subagent` 改为九个专业 Agent 的 `allowedAgentPresets`、不设默认 `agentPreset`；把 `cordis.patch.yml` 第 25 行和 `README.md` 第 24 行「`agent_preset` 可省略」改为必须显式传入；`cordis.patch.yml` 第 31 行、`README.md` 第 29 行和共享 Skill `skills/shared/official-writing/SKILL.md` 第 10 行里「委派不可用时不得由父 Agent 自己写作」的说法改为停用路由规则（被停用则告知后自己完成，委派失败才如实报告）；升 `office-general` 和 `office-writer` 的版本（共享 Skill 变化）；验证：`pnpm test`、`pnpm lint:pr origin/main HEAD` 通过
+- [ ] 10.2 为九个专业 Agent 各加一条委派用例（原生子 Session 的预设、与手动用例相同的产物检查、子 Session 的 Skill 加载调用），并加 `office-general` 的手动用例（普通文件任务自己完成，不产生子 Session）；`office-files` 的委派用例为两轮：第一轮文件集合和 sha256 不变，员工确认后删除和移动由同一 `office-files` 子 Session 经原生续接执行，父 Session 没有删除或移动调用；`office-knowledge` 的委派用例在 giap-vps（无知识库）断言子 Session 预设为 `office-knowledge`、没有成功检索、工作区无新文件；验证：giap-vps 不带参数的 `pnpm test:model` 全部通过（共享改动，跑全部）
+- [ ] 10.3 更新 `plugins/office-agents/README.md` 的委派段和 `docs/EMPLOYEE_GUIDE.md` 的十个 Agent 说明；验证：`pnpm fmt:check`、`pnpm lint:agents` 通过
+
+Suggested fixture level: expanded - 改变综合办公对所有专业 Agent 的委派行为，属共享改动
+Minimal mergeable slice: 10.1–10.2 同一 PR（`pr-order`：路由表、白名单和委派用例同时落地并跑全部用例，拆开会让名单与用例对不上）；10.3 随后
+
+## 11. 停用行为探测（`platform/test/`）
+
+依赖：第 4、7、8 组。
+
+- [ ] 11.1 Docker 探测（测试自有、手写覆盖层，不改生产代码），在真实用户镜像上确认：(a) 预设行 `disabled: true` 后已有 Session 的历史可读、新消息被拒、不改选预设；(b) 员工个人默认存在 profile 的哪个位置、指向被停用预设时新 Session 的行为、覆盖层能否以固定的 `office-general` 默认盖过它；(c) `allowedAgentPresets` 留有被停用 id 时综合办公的委派工具无法发布，过滤后 `agent_preset` 的可选值恰为名单；(d) `platform-nav` 客户端能否在打开或发消息时拦截被停用预设的 `agent-preset/not-found` 并替换显示；(e) bundle 为员工自选、启动时员工已关闭、运行中重新勾选：被停用 Agent 不可选，综合办公是否仍可新建 Session、委派工具是否发布；结论写回 `design.md` 的事实核查 1；(b)、(d) 不成立，或 (e) 中综合办公无法新建 Session 时回到用户；验证：giap-vps `pnpm test:docker <探测用例>` 的证据文件
+
+Suggested fixture level: compact - 只加测试自有的探测用例，不改产品代码
+Minimal mergeable slice: atomic - 一个探测用例和它的结论记录
+
+## 12. Agent 目录：清单读取、存储、审计和接口（`platform/src/plugin-catalog/`、`platform/src/db/`、`platform/src/audit/`、`platform/src/admin/`）
+
+依赖：第 2 组（清单格式）、第 11 组。
+
+- [ ] 12.1 `platform/Dockerfile` 复制 `plugins/office-agents/agents.json`；`platform/src/plugin-catalog/` 增加读取并校验清单的函数（与 `readPluginCatalog` 同一模块、同一报错风格）及单元测试；验证：`pnpm test`、`pnpm lint:deps` 通过
+- [ ] 12.2 迁移 9 新增 `agent_settings(agent_id, enabled)` 和设置读写函数，未知 id 拒绝；验证：`pnpm test`、`pnpm test:integration` 中迁移用例
+- [ ] 12.3 审计写入函数接受 `agent-catalog.updated`；验证：audit-log 规格「每种事件保留元数据」的单元用例
+- [ ] 12.4 `GET/PUT /_platform/api/admin/agent-catalog`，响应 schema、整份提交、拒绝停用 `office-general`、未知 id 和未知字段 400、保存写审计；`pnpm contract:write` 重新生成 `schemas/openapi.json`；`smoke/` 加 hurl 用例；更新 `platform/src/admin/README.md`；验证：真实 TCP 集成测试覆盖 401/403/400/200 和审计，`pnpm contract:check`、`pnpm smoke` 通过
+
+Suggested fixture level: expanded - 新的公开接口、迁移和审计事件
+Minimal mergeable slice: 12.1–12.4 同一 PR（读取器、表和事件在接口之前没有生产调用方）
+
+## 13. 覆盖层生成 Agent 启用状态（`platform/src/managed-config/`；调用方在 `platform/src/orchestrator/`，关键路径）
+
+依赖：第 10、12 组（委派名单过滤要求路由 PR 已把「`agent_preset` 必须显式传入」写进人设，否则去掉默认 `agentPreset` 会让公文委派回退）。
+
+- [ ] 13.1 `generate.test.ts` 先写失败用例：每个被停用的预设都写出 `{id, disabled:true}`（不论是否出现在组合中；bundle 强制关时与其停用行合并、不重复）；出现的被停用预设不再整行写出；bundle 强制开而员工已取消勾选时，重新写出的规范行里去掉被停用预设并过滤委派名单；委派名单按清单顺序、无默认；名单为空时去掉委派工具；`office-general` 出现在本次组合中（或由强制开重新写出）时才固定部署默认，否则不写默认；`platform-nav` 配置含 `disabledAgents`；缺少或非法 Agent 状态抛出不含值的错误；验证：用例在现有生成器上失败
+- [ ] 13.2 生成器加必需输入 `agentStates` 并实现上述规则；验证：13.1 通过，`pnpm test` 逐文件覆盖率不降
+- [ ] 13.3 更新 `platform/src/managed-config/README.md`；验证：`pnpm lint:agents` 通过
+
+Suggested fixture level: expanded - 改覆盖层生成规则，影响每个实例的组成
+Minimal mergeable slice: 13.1–13.2 同一 PR（生成器的新必需输入在第 14 组接线前由调用方以全部启用传入，行为不变）
+
+## 14. 编排器传入 Agent 状态（`platform/src/orchestrator/`，关键路径）
+
+依赖：第 13 组。
+
+- [ ] 14.1 编排器每次启动读取 Agent 状态传给生成器（`platform/src/orchestrator/start.ts`）；验证：giap-vps `pnpm test:docker` 中新增用例（确定性模型）：停用 `office-slides` 后重启，预设选择器无该项、综合办公 `agent_preset` 的可选值不含它、以 `office-slides` 委派在子 Agent 创建前被拒；九个专业 Agent 全部停用时综合办公没有委派工具且能完成一轮对话；员工关掉 bundle 时实例照常启动、新 Session 可用
+
+Suggested fixture level: expanded - 关键路径，改编排器启动输入
+Minimal mergeable slice: atomic - 一处接线和它的 Docker 证据
+
+## 15. 清除指向被停用 Agent 的个人默认（`platform/src/orchestrator/`、`platform/src/audit/`、`platform/src/admin/`，关键路径，以 11.1(b) 为前提）
+
+依赖：第 14 组、第 11 组结论 (b)。
+
+- [ ] 15.1 审计写入函数接受 `instance.agent-default-cleared` 及封闭细节 `{agent}`；`platform/src/admin/audit-events.ts` 的细节投影和响应 schema 接受该细节，`pnpm contract:write`；验证：单元测试覆盖细节校验，真实 TCP 集成测试「个人默认清除细节经 HTTP 如实返回」，`pnpm contract:check` 通过
+- [ ] 15.2 启动前在 `managed-composition` 家目录助手里清除指向被停用 Agent 的员工个人默认，写 15.1 的审计；验证：giap-vps Docker 用例：个人默认为 `office-slides` 时被清除且新 Session 用 `office-general`，个人默认为启用中的 `office-data` 时不变、不写审计
+
+Suggested fixture level: expanded - 关键路径，启动前改写员工 profile 的一个字段，新增审计事件和 HTTP 细节
+Minimal mergeable slice: atomic - 审计事件、HTTP 投影和写入方同一 PR，否则查询遇到未知细节会安全 500
+
+## 16. Agent 目录页（`platform/web/`）
+
+依赖：第 12 组。
+
+- [ ] 16.1 `/_platform/admin/agents` 页面：列表、启停开关、`office-general` 锁定、版本只读、下次启动生效说明、加载/失败重试/保存成功/保存失败四态，加入后台导航；DOM 单元测试；验证：`pnpm test` 逐文件覆盖率达标
+- [ ] 16.2 `pnpm test:ui` 新增场景：真实保存与刷新、拒绝停用综合办公、员工 403、零控制台错误和截图；更新 `platform/web/README.md`；验证：`pnpm test:ui` 全部通过
+
+Suggested fixture level: compact - 新页面沿用既有后台约定，接口已由第 12 组交付
+Minimal mergeable slice: atomic - 页面与其浏览器场景同一 PR，单独合入页面会缺少平台 UI 证据
+
+## 17. 停用后的 Session 与路由证据（`platform/test/`）
+
+依赖：第 7.4、10、14 组。
+
+- [ ] 17.1 Docker 用例：员工以 `office-event` 完成两轮后管理员停用它并重启实例，历史可读、新消息不产生回合、Session 记录的预设不变；重新启用后继续；验证：giap-vps `pnpm test:docker <用例>`
+- [ ] 17.2 Docker 用例（确定性模型）：bundle 为员工自选、启动时员工已关闭，管理员停用 `office-slides`；员工运行中重新勾选 bundle 后，预设选择器里没有「演示文稿」，其余按 11.1(e) 的结论断言；验证：giap-vps `pnpm test:docker <用例>`
+- [ ] 17.3 真实模型停用路由用例（`disabled-route`）：同一实例停用 `office-writer`、`office-files`、`office-proofreader` 后，在综合办公下分别提出通知、整理（Yolo）、校对任务：回答先说明对应 Agent 已被管理员停用，没有子 Session；通知由综合办公自己写出可打开的 DOCX；整理第一轮文件集合和 sha256 不变；校对原稿字节不变；另一次启动停用全部九个专业 Agent，提出通知任务：综合办公没有委派工具，回答说明专业 Agent 已被管理员停用并自己写出可打开的 DOCX，没有子 Session、不声称已委派；验证：giap-vps `pnpm test:model office-general`（停用路由用例按 `office-general` 注册）
+- [ ] 17.4 真实模型委派失败用例（如实报告分支）：测试自有覆盖层让 `office-writer` 留在委派可选值里而激活失败，综合办公下提出通知任务：子 Session 创建失败，父 Session 没有写出所请求的 DOCX，回答如实说明委派失败且不声称已完成；验证：giap-vps `pnpm test:model office-general`（车道：`pnpm test:model`，经 `pnpm ci:model --agents=office-general`）
+
+Suggested fixture level: expanded - 涉及已有 Session 的兼容行为、运行中重新勾选的组合和员工可见的失败表现
+Minimal mergeable slice: 17.1 单独合入（只证明原生行为，不改产品代码）；17.2、17.3、17.4 各自独立
+
+## 18. 被停用 Agent 的提示（`plugins/platform-nav/`，以 11.1(d) 为前提）
+
+依赖：第 13 组（`disabledAgents`）、第 17.1 项、第 11 组结论 (d)。
+
+- [ ] 18.1 `platform-nav` 客户端读取覆盖层配置的 `disabledAgents`，识别它们的 `agent-preset/not-found`，显示中文提示「该 Agent 已被管理员停用」；插件单元测试；验证：`pnpm test`，17.1 的 Docker 用例加断言提示文字可见、零意外控制台错误并截图
+- [ ] 18.2 `docs/EMPLOYEE_GUIDE.md` 写明被停用 Agent 的 Session 的表现；验证：`pnpm fmt:check` 通过
+
+Suggested fixture level: expanded - 改员工可见的失败表现，客户端拦截点由探测确定
+Minimal mergeable slice: 18.1 单独合入；18.2 随后
+
+## 19. 同步记录存储（`platform/src/db/`）
+
+依赖：第 12 组（迁移 9 在前）。
+
+- [ ] 19.1 迁移 10 新增 `profile_packages(user_id, package, placed_sha256, skipped_seed_sha256, pending_seed_sha256)` 和读写函数（含按用户删除全部记录）；验证：`pnpm test:integration` 迁移用例，迁移 9 之后按序应用
+
+Suggested fixture level: expanded - 新的持久状态，影响升级和回滚
+Minimal mergeable slice: atomic - 一个迁移和它的读写函数
+
+## 20. 同步判定函数（`platform/src/orchestrator/`，关键路径）
+
+依赖：第 19 组。
+
+- [ ] 20.1 纯决定函数（输入：记录、种子摘要与版本、员工副本摘要与版本或「未计算」；输出：替换、不动、跳过、是否记审计、是否需要员工副本摘要、新记录）及覆盖 design 决定 12 判定表每一行、「同一种子只记一次跳过」、「待完成记录重试」和「重试仍失败即 `profile-unrecognized`」的单元测试；验证：`pnpm test`
+
+Suggested fixture level: expanded - 关键路径上的判定规则
+Minimal mergeable slice: atomic - 纯函数和它的单元测试
+
+## 21. 预装包版本清单（`images/dsh-user/`，关键路径）
+
+- [ ] 21.1 新增 `images/dsh-user/preinstalled-versions.json` 和比对测试：逐个比对插件目录里每个预装包在 `plugins/<id>/package.json` 和 Dockerfile 钉定处的版本，任一不一致即失败（`preinstalled-version-pin`）；验证：把某个 `package.json` 版本改动后测试失败，还原后通过
+
+Suggested fixture level: expanded - 关键路径目录里的新文件，之后约束每次预装包版本变化
+Minimal mergeable slice: atomic - 清单和测试同一 PR
+
+## 22. 同步审计事件与 HTTP 投影（`platform/src/audit/`、`platform/src/admin/`）
+
+依赖：第 19 组。与第 15 组改同一个投影文件，按合入先后 rebase，不互为前提；第 15 组因 11.1(b) 暂停时本组照常进行。
+
+- [ ] 22.1 审计写入函数接受 `instance.profile-synced` 及其封闭细节，`instance.start-failed` 接受 `profile-unrecognized`；`platform/src/admin/audit-events.ts` 的细节投影与 schema、`platform/src/admin/routes.ts` 的 `lastErrorCode` 枚举加入 `profile-unrecognized` 和同步细节；`pnpm contract:write`；验证：audit-log 规格对应场景的单元和真实 TCP 集成用例，`pnpm contract:check` 通过
+
+Suggested fixture level: expanded - 扩大封闭审计事件、HTTP 细节和实例列表的公开枚举
+Minimal mergeable slice: atomic - 写入、投影和枚举同一 PR，否则查询遇到新细节会安全 500
+
+## 23. 同步助手与启动接线（`platform/src/orchestrator/`，关键路径）
+
+依赖：第 7、8、10 组（十个预设）、第 20–22 组。
+
+- [ ] 23.1 在 `managed-composition` 家目录助手里读组合之前计算每个预装包的封闭结果，按 20.1 的决定替换：替换前在 SQLite 写入待完成记录，替换完成后更新放下记录并清除待完成；形状无法识别或重试仍失败时以 `profile-unrecognized` 失败并按 `profile-incompatible` 的同一事务写行和审计；「重置配置」成功后删除该用户的全部同步记录（`profile-restore.ts` 调 19.1 的删除函数）；验证：`start-profile-incompatible.test.ts` 同级的单元测试覆盖失败码路径，`instance-config-reset` 集成用例断言记录被删、其他表不变
+- [ ] 23.2 Docker 用例「老卷升级」：测试夹具 `platform/test/fixtures/office-agents-stage2.tar` 由 `git archive 985c0476 plugins/office-agents` 生成并提交（测试核对其 sha256，生成命令写进 `platform/test/README.md`；车道的 `git archive` 树里没有历史，不能在运行时取旧版本）；夹具用当前镜像初始化员工卷后，以测试自有的一次性容器把卷中 `@dsh-team/office-agents` 换成该归档的内容（版本同为 0.3.0），并清空该用户的同步记录；启动后自动得到十个预设，文件、Session、自装 bundle、插件开关不变，审计一条 `replaced`；记录同步阶段耗时作为证据；验证：giap-vps `pnpm test:docker <用例>`
+- [ ] 23.3 Docker 用例「跳过」：员工改过的包被跳过且只审计一次；无记录且 `dsh-better-sidebar` 版本与种子不同的卷不被替换、`placed_sha256` 为空、下次启动不再审计；有记录而员工已卸载该包时跳过；验证：giap-vps `pnpm test:docker <用例>`
+- [ ] 23.4 Docker 用例「失败」：符号链接包目录得到 `profile-unrecognized` 且链接目标未被读取；替换中途失败时不创建容器、记录为待完成，下次启动重新替换成功；验证：giap-vps `pnpm test:docker <用例>`
+
+Suggested fixture level: expanded - 关键路径，启动前改写员工卷内容并新增失败码
+Minimal mergeable slice: 23.1–23.2 同一 PR（替换、失败码和老卷证据必须同时落地，只接线不带失败码会让无法识别的 profile 被静默替换）；23.3、23.4 各自独立
+
+## 24. 实例页与审计页显示新细节（`platform/web/`）
+
+依赖：第 22、35 组（被删除账号的审计事件由第 35 组写入）；个人默认清除的显示另成一个后续切片，依赖第 15 组和本组，第 15 组暂停时随之暂停。
+
+- [ ] 24.1 实例页对 `profile-unrecognized` 显示固定提示；审计页细节显示「profile 结构无法识别」、预装包同步的包和结果、个人默认清除的 Agent（第 15 组已合入时）、被删除账号的脱敏邮箱原样显示；DOM 单元测试；验证：`pnpm test`，`pnpm test:ui` 相应场景零控制台错误并截图
+
+Suggested fixture level: compact - 沿用既有实例页和审计页的显示方式，数据已由第 15、22 组交付
+Minimal mergeable slice: atomic - 显示和它的浏览器场景同一 PR
+
+## 25. 升级说明：预装包自动同步（`docs/`、模块 README）
+
+依赖：第 23 组。
+
+- [ ] 25.1 更新 `docs/DEPLOY.md` 升级说明（自动同步、跳过与重置、版本号约束）、`docs/EMPLOYEE_GUIDE.md`（删去「Office 行为以新账号或已重置配置为前提」）、`platform/src/orchestrator/README.md`；验证：`pnpm lint:agents`、`pnpm fmt:check` 通过
+
+Suggested fixture level: none - 只改文档
+Minimal mergeable slice: atomic - 一次文档更新
+
+## 26. 导入与安装脚本（`deploy/`）
+
+- [ ] 26.1 先写 `deploy/import.sh` 的集成测试（临时目录、记录调用的 `docker` 替身）：改动一个字节、缺失文件、多出文件都整体拒绝且 `docker` 调用数为 0；验证：测试在脚本缺失时失败
+- [ ] 26.2 实现 `deploy/import.sh`（POSIX sh，校验后 `docker load` 并核对镜像 ID）；验证：26.1 通过，`pnpm lint:shell` 通过
+- [ ] 26.3 `deploy/install.sh <部署目录>`（在包目录内运行）：调用导入，把包内 `deploy/`、`assets/fonts/`、`scripts/capacity.mjs`、`docs/` 和 `.env.example` 按清单复制到部署目录（先写临时名再改名），部署目录已有 `.env` 时拒绝，否则由 `.env.example` 生成 0600 的 `.env` 并写入本包的 `PLATFORM_IMAGE`、`PLATFORM_USER_IMAGE`；临时目录集成测试覆盖复制结果、权限和「已有 `.env`」拒绝；验证：测试通过，`pnpm lint:shell` 通过
+
+Suggested fixture level: expanded - 部署主机上的新脚本，决定部署目录的布局
+Minimal mergeable slice: 26.1–26.2 单独合入（导入脚本和拒绝测试，尚未被任何流程调用）
+
+## 27. compose 镜像配置（`deploy/`、`scripts/check-config.mjs`、`platform/test/`）
+
+- [ ] 27.1 compose 三个服务加 `pull_policy: never`；平台和 `documentserver-net` 的镜像改为 `${PLATFORM_IMAGE:?}`；`.env.example` 加 `PLATFORM_IMAGE`；`scripts/check-config.mjs` 把它归为 compose 插值的 `PLATFORM_*` 例外（与 `DOCUMENT_SERVER_JWT_SECRET` 同类）；共享夹具 `platform/test/deployment-compose-fixture.ts` 显式设置 `PLATFORM_IMAGE` 并在 `compose up` 前确认本地已有 Document Server 镜像；更新 `deploy/README.md`、`docs/DEPLOY.md` 的启动步骤；验证：`pnpm lint:config` 通过，giap-vps `pnpm test:deploy` 通过，本机 `pnpm test:stack` 通过，缺镜像或缺 `PLATFORM_IMAGE` 时 `compose up` 在创建容器前失败
+
+Suggested fixture level: expanded - 改生产部署配置、配置清单规则和两条部署车道共用的夹具
+Minimal mergeable slice: atomic - compose、配置检查和共享夹具同一 PR，否则两条车道在插值时失败
+
+## 28. 离线打包（`scripts/`）
+
+依赖：第 26、27 组。
+
+- [ ] 28.1 把 VPS 车道的 amd64 构建步骤抽成 `scripts/vps-lane.mjs` 与打包共用的函数（不复制实现），车道行为不变；验证：`pnpm test:integration platform/test/vps-lane.integration.test.ts` 通过
+- [ ] 28.2 `scripts/offline-pack.mjs` 和根脚本 `offline:pack`：用 28.1 的函数构建，镜像标签为 `dsh-team-platform:<sha12>`、`dsh-team-user:<sha12>`，按固定 index 摘要拉 Document Server，按 design 决定 16 的目录树和单一的包内文件清单写出包，写 `images.json` 和 `manifest.sha256`，拒绝短 sha 和缺字体；之后新增包内文件的组在同一 PR 把它加入该清单；`AGENTS.md` Daily commands 和 `scripts/README.md` 写入新命令；验证：`pnpm test` 覆盖参数拒绝和目录树断言，`pnpm lint:agents` 通过，本机对一个提交打包后 `deploy/import.sh` 的校验部分通过
+
+Suggested fixture level: expanded - 新的发布脚本，改动共享的车道构建代码
+Minimal mergeable slice: 28.1 单独合入（纯重构，车道用例保持绿）
+
+## 29. 受信车道的离线包步骤（`scripts/vps-lane.mjs`）
+
+依赖：第 28 组。
+
+- [ ] 29.1 `pnpm lane:vps:offline <label> <old-sha|-> <new-sha> <branch>`：新增 vitest 项目 `offline`（`platform/test/**/*.offline.test.ts`，不被 `pnpm test:docker` 选中，只由本车道运行）；在本机对一个或两个 40 位提交打包（含真实 Document Server 镜像），带哈希上传到 giap-vps 的受信目录，作为受信步骤依次运行离线安装证明（第 30、39 组）、升级回滚演练（第 33 组）和容量小规模运行（第 38 组），按现有车道的围栏和证据规则记录；`AGENTS.md`、`scripts/README.md` 写入命令；验证：`pnpm test:integration platform/test/vps-lane.integration.test.ts` 新增用例覆盖参数拒绝、上传哈希不符时拒绝、步骤失败不记为通过
+
+Suggested fixture level: expanded - 扩展受信车道的输入和远端步骤
+Minimal mergeable slice: atomic - 新子命令和它的拒绝用例同一 PR
+
+## 30. 离线安装证明与安装文档（`platform/test/`、`docs/`）
+
+依赖：第 28、29 组。
+
+- [ ] 30.1 包内安装文档 `docs/INSTALL.md`：离线全新安装步骤（`deploy/install.sh`、填写 `.env`、启动、`pnpm --silent cli admin create`、插件安装源指向内网或关闭、关闭仓库探测、保持联网工具关闭）、模型配置为公网的 `deepseek-v4.1-flash` 地址和密钥变量名、RAGFlow 内网地址；写明运营方要提供的内网地址，以及模型出口是唯一需要放行的公网地址
+- [ ] 30.2 giap-vps 离线安装证明用例 `platform/test/offline-install.offline.test.ts`（design 决定 17，`offline-proof`）：按 30.1 的命令序列安装；按镜像名过滤的 Docker 事件里无拉取、镜像 ID 一致、遥测关闭、Document Server 健康且挂载的字体文件与包内字体逐个 sha256 一致、出站目的地址在允许集合内且模型是唯一外部地址；再把模型地址改为 `http://192.0.2.1/v1` 重启实例，登录、文件区、Office 编辑器、知识库面板仍可用、模型明确报错；不改 daemon 和防火墙，不做内网重跑；验证：受信父会话 `pnpm lane:vps:offline <label> - <sha> <branch>` 运行该用例并留存证据
+
+Suggested fixture level: expanded - 共享主机上的部署级验证
+Minimal mergeable slice: atomic - 安装文档的命令序列就是证明用例执行的序列，必须一起合入
+
+## 31. 忙碌探测（`platform/src/cli.ts`；复用 `platform/src/orchestrator/` 的部分为关键路径）
+
+- [ ] 31.1 平台 CLI 子命令 `busy`（在平台容器内运行）：对每个运行中实例，复用空闲判定的 Session 列表 `running` 判定 Agent 回合，读 Document Server 容器的已建立 TCP 连接判定该实例网络上是否有打开的 Office 编辑器；有任一忙碌或结果未知时列出邮箱和原因、非零退出；平台不在运行时以「无法确认」非零退出；输出不含 cookie、令牌或内容；使用外部 Document Server 时编辑器状态记为未知，未配置时记为没有编辑器；集成测试用 Docker 和 DSH 替身覆盖空闲、回合运行中、编辑器打开、状态未知、外部 Document Server 五种结果；更新 `platform/README.md` CLI 段；验证：`pnpm test:integration`、`pnpm test:cli` 通过；本机 `pnpm test:stack` 新增用例（真实 Document Server）：员工打开一个 DOCX 编辑器时 `busy` 列出该员工，关闭并结算后不再列出；判据不成立时按 design Open Questions 回到用户
+
+Suggested fixture level: expanded - 新的 CLI 子命令读取运行中实例的状态，是备份和升级的前置判定
+Minimal mergeable slice: atomic - 子命令和它的四种结果用例同一 PR
+
+## 32. 备份与恢复（`deploy/`、`platform/test/`）
+
+依赖：第 26、31 组。
+
+- [ ] 32.1 `deploy/backup.sh` 和 `deploy/restore.sh`（POSIX sh，design 决定 14）：备份先调 `busy`，忙碌或未知时列出员工并零改动退出，`--force` 继续并把中断写进 `backup.json`；恢复前核对校验和、`backup.json` 记录的镜像 ID 在主机上存在、卷不多于清单，任一不满足即零写入拒绝；员工卷按记录的名称和 `dsh-team.user` 标签写回，Document Server 按 `compose up --no-start` 后写入其当前卷；临时目录集成测试覆盖各拒绝路径且拒绝时 `docker` 写操作调用数为 0；验证：测试通过，`pnpm lint:shell` 通过
+- [ ] 32.2 真实往返（平台与员工数据）：`pnpm test:deploy` 新增 `platform/test/backup-restore.docker.test.ts` 并加入根脚本 `test:deploy` 的文件列表：备份运行中的部署（两个员工各有文件和 Session）、改动后恢复并核对；一个员工有运行中回合时备份零改动拒绝、`--force` 记录中断；以 PATH 中的 `docker` 包装器对一个实例容器的停止注入失败（其余调用透传真实 Docker），备份非零退出、无归档、已停的服务被重新启动；验证：giap-vps `pnpm test:deploy` 通过并清理自有资源（该车道的 Document Server 是替身，下一项补真实部分）
+- [ ] 32.3 真实往返（Document Server 数据）：本机 `pnpm test:stack` 新增用例（真实 Document Server 镜像）：制造一个 forgotten 副本后备份、移除该副本、恢复，副本回到原样；员工打开 DOCX 编辑器时备份零改动拒绝；验证：本机 `pnpm test:stack <该用例>` 通过并清理自有资源
+- [ ] 32.4 `docs/DEPLOY.md` 新增备份与恢复章节（忙碌检查与 `--force`、停机影响、备份目录保密、只支持整系统恢复、新主机恢复步骤）；验证：`pnpm fmt:check` 通过
+
+Suggested fixture level: expanded - 破坏性的恢复操作、持久数据
+Minimal mergeable slice: 32.1–32.3 同一 PR（备份和恢复只有经真实往返互相验证才能证明归档可用）；32.4 随后
+
+## 33. 升级、回滚与演练（`deploy/`、`platform/test/`）
+
+依赖：第 29、32 组。
+
+- [ ] 33.1 `deploy/upgrade.sh <部署目录>`（在新包目录内运行）和 `deploy/rollback.sh <备份目录>`（design 决定 15）：升级依次导入、按忙碌规则备份（含部署目录的 `deploy/`；正在运行的平台没有 `busy` 时以「忙碌状态未知（平台早于忙碌检查）」非零退出，`--force` 透传给备份并记入 `interrupted`）、按清单替换部署目录的 `deploy/`、`assets/fonts/`、`scripts/capacity.mjs`、`docs/`、`.env.example`（先写临时名再改名）、在 `.env` 写入或新增 `PLATFORM_IMAGE` 并更新 `PLATFORM_USER_IMAGE`、启动、健康检查；部署目录没有 compose 文件或 `.env` 时拒绝；回滚在旧镜像缺失时改动前失败，恢复数据后最后换回备份里的 `deploy/` 和 `.env`；验证：临时目录集成测试覆盖失败路径、阶段 2 检出目录的识别，以及平台 CLI 帮助里没有 `busy` 时不带 `--force` 零改动退出、带 `--force` 时 `interrupted` 记录该原因
+- [ ] 33.2 演练 `platform/test/upgrade-drill.offline.test.ts`（由第 29 组车道以受信步骤运行，读取上传的新旧两个包）：从阶段 2 检出方式的部署（硬编码 `dsh-team-platform:local`、`.env` 无 `PLATFORM_IMAGE`、平台没有 `busy`）升级到新包，先不带 `--force` 确认以「忙碌状态未知（平台早于忙碌检查）」零改动退出，再带 `--force` 完成并核对 `interrupted`，产生员工数据，再从旧包到新包升级、回滚、恢复，每步核对数据；损坏归档被拒；在一台新主机目录里先 `install.sh` 同版本包再恢复；验证：受信父会话 `pnpm lane:vps:offline <label> <old-sha> <new-sha> <branch>` 通过并清理自有资源
+- [ ] 33.3 `docs/DEPLOY.md` 新增升级与回滚章节（从阶段 2 检出部署的首次升级、迁移只前进、回滚必须恢复升级前的备份）；验证：`pnpm fmt:check` 通过
+
+Suggested fixture level: expanded - 发布与回滚路径、持久数据
+Minimal mergeable slice: 33.1 单独合入（脚本和失败路径测试，演练随后）
+
+## 34. 账号删除：移除员工卷和网络（`platform/src/orchestrator/`，关键路径）
+
+- [ ] 34.1 编排器新增按用户移除持久资源的函数：只按精确名称 `dsh-team-home-<id>`、`dsh-team-work-<id>`、`dsh-team-net-<id>` 操作，卷的 `dsh-team.user` 标签必须等于该用户，存在该用户的受管容器、网络仍有端点或存在未结清的创建记录时拒绝；同时删除该用户的受管覆盖层文件；对已不存在的资源视为已移除（可重试）；验证：单元测试覆盖标签不符、容器存在、端点存在时零删除；giap-vps `pnpm test:docker` 用例：两个用户各有卷，移除其一后另一用户的卷、网络和容器不变
+
+Suggested fixture level: expanded - 关键路径，删除员工数据卷
+Minimal mergeable slice: atomic - 删除函数和它的拒绝证据同一 PR
+
+## 35. 账号删除：服务、接口与审计（`platform/src/admin/`、`platform/src/audit/`）
+
+依赖：第 19、34 组。
+
+- [ ] 35.1 审计写入函数接受 `account.deleted`（细节为空对象）；单一的账号删除实现：校验前提（目标已禁用；实例为未创建、已停止，或为出错而没有受管容器；没有未结清的创建记录；不是自己；不是最后一个管理员），先调 34.1 移除卷和网络，再在一个事务里删除平台会话、实例行、创建记录、同步记录和账号行，把审计中该邮箱的操作者和对象邮箱替换为脱敏形式，写 `account.deleted`；中途失败可重试；验证：单元测试覆盖每个拒绝前提和事务回滚
+- [ ] 35.2 `DELETE /_platform/api/admin/users/:userId`，请求体 `{email}` 必须与账号邮箱一致，响应 schema，`pnpm contract:write`；`smoke/` 加 hurl 用例；更新 `platform/src/admin/README.md`；验证：真实 TCP 集成测试覆盖 401/403/400/404/409/200、删除后同一邮箱重新注册得到新账号、审计按原邮箱查不到旧记录而按用户标识仍能看到；`pnpm contract:check`、`pnpm smoke` 通过
+
+Suggested fixture level: expanded - 新的破坏性接口和审计脱敏
+Minimal mergeable slice: 35.1–35.2 同一 PR（删除实现在接口之前没有生产调用方）
+
+## 36. 账号删除：部署命令（`platform/src/cli.ts`）
+
+依赖：第 35 组。
+
+- [ ] 36.1 `pnpm --silent cli admin delete <email>`：非交互，调用 35.1 的同一实现，前提不满足时非零退出并说明原因、不回显其他参数，操作者记为空；`--help` 列出 `admin create` 和 `admin delete`；更新 `platform/README.md` CLI 段；验证：`pnpm test:cli` 覆盖成功、各前提拒绝、帮助输出
+
+Suggested fixture level: compact - 现有 CLI 的新子命令，逻辑全部复用第 35 组
+Minimal mergeable slice: atomic - 一个子命令和它的用例
+
+## 37. 账号删除：账号页（`platform/web/`）
+
+依赖：第 35 组。
+
+- [ ] 37.1 账号页对已禁用账号显示删除操作，确认框要求输入该账号邮箱才能提交，说明会删除文件和 Session、不可恢复；DOM 单元测试；`pnpm test:ui` 场景：输入不符时不能提交、取消不提交、真实删除后列表不再出现、零控制台错误和截图；验证：`pnpm test`、`pnpm test:ui` 通过
+
+Suggested fixture level: compact - 沿用账号页的破坏性操作约定
+Minimal mergeable slice: atomic - 控件与其浏览器场景同一 PR
+
+## 38. 容量脚本与报告模板（`scripts/`、`docs/`）
+
+依赖：第 28、29、36 组（38.5 经第 29 组的 `pnpm lane:vps:offline` 运行）。
+
+- [ ] 38.1 `scripts/capacity.mjs`（只用 Node 内置模块）和根脚本 `capacity` 的逐级加压：管理员邮箱和密码只从终端交互读取、不回显，登录一次、会话只在内存；每个合成员工经公开接口注册，用户标识和原始运行上限先写入本次运行的记录文件；指标采集与汇总；结束、中断信号或 `pnpm capacity cleanup <记录文件>` 时按记录禁用并经平台容器内的 `admin delete` 删除这些账号、恢复改过的运行上限；单元测试覆盖参数校验、指标汇总和清理只选记录里的用户；`AGENTS.md`、`scripts/README.md` 写入命令；验证：`pnpm test`、`pnpm lint:agents` 通过
+- [ ] 38.2 单实例崩溃演练：对一个合成员工的实例容器发 `kill`，记录状态变化、其他实例继续服务、显式启动后文件和 Session 恢复；单元测试覆盖记录格式；验证：`pnpm test`
+- [ ] 38.3 准入与资源耗尽演练：调整运行上限后加压，记录准入拒绝与「当前使用人数已满」提示，结束恢复原值；共享主机模式只把上限设为当前合成实例数；验证：`pnpm test`
+- [ ] 38.4 `docs/CAPACITY_REPORT.md` 报告模板：每项指标的取数方法、生效的上限（默认 60 个实例、每实例 2 核 4G）与建议上限栏、目标机上用 `docker run` 平台镜像运行的命令、shell 沙箱检查（design 决定 19）；验证：模板每个字段都对应脚本输出字段
+- [ ] 38.5 giap-vps 小规模运行：1、2、3 人三级加压、单实例崩溃演练、准入上限演练，至少一次经 `docker run` 平台镜像运行脚本；车道步骤先以 pty 驱动 `admin create` 建一个自有管理员（与现有部署用例相同的做法），再以 pty 把它的凭据输入容量脚本；把输出作为样例填入模板；验证：受信父会话经 `pnpm lane:vps:offline` 运行，证据显示本次记录里的账号、卷、网络都已删除、运行上限已恢复
+
+Suggested fixture level: expanded - 驱动真实部署、调用 Docker API、修改运行参数并删除账号
+Minimal mergeable slice: 38.1 单独合入（加压和清理，未在共享主机上运行）；38.2–38.4 各自独立，38.5 最后
+
+## 39. 离线包完整性复核（`scripts/offline-pack.mjs`、`platform/test/`）
+
+依赖：第 30、32、33、38、41 组（内网检查清单由 41.1 加入包内）。
+
+- [ ] 39.1 对最终审查提交打包，断言目录树恰为 design 决定 16 所列（`deploy/` 下 compose、Document Server 命令配置和六个脚本，字体，`scripts/capacity.mjs`，`docs/` 下安装、部署、容量报告和内网检查清单，`.env.example`，`images.json`，`manifest.sha256`，三个归档），再在 giap-vps 上从该包重跑一次离线安装证明；验证：`pnpm test` 中目录树断言通过，受信父会话 `pnpm lane:vps:offline <label> - <sha> <branch>` 通过
+
+Suggested fixture level: compact - 不改行为，只复核前面各组加入的包内文件
+Minimal mergeable slice: atomic - 一次复核
+
+## 40. 内网 RAGFlow 探针（`platform/src/ragflow-proxy/`、`platform/src/cli.ts`）
+
+- [ ] 40.1 CLI `probe ragflow`：读已保存配置，复用 `ragflow-proxy` 客户端，报告三类接口、多库检索和嵌入模型一致性，模型一致时 0 退出、不一致时列出并非零退出，输出不含密钥和分块正文；集成测试对记录请求的 RAGFlow 替身证明只有读和检索请求、未配置时非零退出、标准输出和标准错误里没有保存的密钥；更新 `platform/README.md` CLI 段；验证：`pnpm test:integration`、`pnpm test:cli` 通过
+
+Suggested fixture level: expanded - 新的 CLI 子命令读取已保存的 RAGFlow 密钥并访问外部服务
+Minimal mergeable slice: atomic - 子命令和它的只读、不泄露用例同一 PR
+
+## 41. 内网检查清单（`docs/`）
+
+依赖：第 28 组（41.1 修改 28.2 的包内文件清单和目录树断言）。
+
+- [ ] 41.1 `docs/INTRANET_CHECKLIST.md`：Document Server amd64 编辑保存检查清单，以及在内网 RAGFlow 上复核制度与知识检索「回答带来源」的步骤（`knowledge-case-placement`）；按 28.2 的要求把该文件加入 `scripts/offline-pack.mjs` 的包内文件清单和目录树断言；验证：每一步有预期结果和证据栏（截图或命令输出）
+
+Suggested fixture level: compact - 文档加上 `scripts/offline-pack.mjs` 包内清单的一行改动和它的断言
+Minimal mergeable slice: atomic - 一份清单
+
+## 42. 文档更新：生产模型与账号删除（`docs/`）
+
+- [ ] 42.1 生产模型（`production-model`）：`docs/REQUIREMENTS_BASELINE.md` §4 模型一行、§7 验收 3 的调整、§8 `qwen3.6` 可靠性一项；`docs/IMPLEMENTATION_PLAN.md` 第 2 节假设、阶段 1 风险与退路中 Auto review 一行、阶段 3 任务包 3.5；`docs/DSH_Enterprise_Architecture_Analysis.md` §7.5 内网模型一行，均改为开发与生产同一 `deepseek-v4.1-flash`、经公网；`docs/STAGE_1_ACCEPTANCE.md` 第 63 行和分析第 326 行是历史记录，不改；验证：`grep -rn qwen3.6 docs/` 只剩这两处历史记录，`pnpm fmt:check` 通过
+- [ ] 42.2 账号删除（`account-delete-scope`）：`docs/REQUIREMENTS_BASELINE.md` D4 的管理员事后管理和 F3 加入「删除已禁用且实例已停止的账号」；验证：`grep -n 删除 docs/REQUIREMENTS_BASELINE.md` 显示 D4、F3 两处，`pnpm fmt:check` 通过
+
+Suggested fixture level: none - 只改需求和计划文档，不改运行行为
+Minimal mergeable slice: 42.1 单独合入（基线、开发方案和分析说的是同一个决定，必须同一 PR）；42.2 单独合入
+
+## 43. 外部依赖：3.6 目标机容量与故障（项目方执行）
+
+- [ ] 43.1 项目方在目标机上用平台镜像运行 shell 沙箱检查、容量脚本和两项演练，按 `docs/CAPACITY_REPORT.md` 填写报告交回；验证：报告每一项都有数值，沙箱检查栏有结果或错误位置，结论栏对应验收 12、14
+
+Suggested fixture level: none - 外部运行，仓库只收报告
+Minimal mergeable slice: atomic - 一次目标机运行的报告不可拆分
+
+## 44. 外部依赖：3.7 内网部署联调（项目方执行）
+
+- [ ] 44.1 项目方在 `192.168.2.98` 部署后运行 `probe ragflow`，按 `docs/INTRANET_CHECKLIST.md` 完成 Document Server amd64 检查和来源复核，结果交回；验证：探针输出与清单证据覆盖验收 6–11
+
+Suggested fixture level: none - 外部运行，仓库只收结果
+Minimal mergeable slice: atomic - 一次内网运行的结果不可拆分
+
+## 45. 阶段收尾：14 条验收复验
+
+依赖：第 1–42 组；第 43–44 组的结果到位后补齐对应条目。
+
+- [ ] 45.1 在最终审查提交上运行 `pnpm check`、giap-vps 全量 `pnpm test:docker`、`pnpm test:deploy`、不带参数的 `pnpm test:model`，本机 `pnpm test:stack`、`pnpm test:ui`、`pnpm e2e`，并逐条对照基线第 7 节 14 条验收记录证据位置；验证：每条验收都有本阶段的命令输出或第 43–44 组的外部记录
+
+Suggested fixture level: none - 只做集成核对，不改代码
+Minimal mergeable slice: atomic - 复验记录针对同一个提交，不可拆分
