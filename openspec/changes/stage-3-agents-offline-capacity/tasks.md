@@ -128,7 +128,7 @@ Minimal mergeable slice: atomic - 一个探测用例和它的结论记录
 Suggested fixture level: expanded - 新的公开接口、迁移和审计事件
 Minimal mergeable slice: 12.1–12.4 同一 PR（读取器、表和事件在接口之前没有生产调用方）
 
-## 13. 覆盖层生成 Agent 启用状态（`platform/src/managed-config/`）
+## 13. 覆盖层生成 Agent 启用状态（`platform/src/managed-config/`；调用方在 `platform/src/orchestrator/`，关键路径）
 
 依赖：第 10、12 组（委派名单过滤要求路由 PR 已把「`agent_preset` 必须显式传入」写进人设，否则去掉默认 `agentPreset` 会让公文委派回退）。
 
@@ -238,7 +238,7 @@ Minimal mergeable slice: 23.1–23.2 同一 PR（替换、失败码和老卷证�
 
 ## 24. 实例页与审计页显示新细节（`platform/web/`）
 
-依赖：第 22 组；个人默认清除的显示另依赖第 15 组，第 15 组暂停时本组不含这一项，待其合入后补上。
+依赖：第 22、35 组（被删除账号的审计事件由第 35 组写入）；个人默认清除的显示另成一个后续切片，依赖第 15 组和本组，第 15 组暂停时随之暂停。
 
 - [ ] 24.1 实例页对 `profile-unrecognized` 显示固定提示；审计页细节显示「profile 结构无法识别」、预装包同步的包和结果、个人默认清除的 Agent（第 15 组已合入时）、被删除账号的脱敏邮箱原样显示；DOM 单元测试；验证：`pnpm test`，`pnpm test:ui` 相应场景零控制台错误并截图
 
