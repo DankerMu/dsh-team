@@ -113,6 +113,28 @@ Evidence is retained under `.run/issue213/`; no external model is called by Dock
 The real-model acceptance tasks below exercise both presets; deterministic
 native protocol checks do not substitute for either acceptance task.
 
+## Runtime environment
+
+Agents run the image's system interpreter `/usr/bin/python3`. Besides
+python-docx, the user image (`images/dsh-user/Dockerfile`, #781) preinstalls
+the libraries for writing, reading and analysing XLSX and PPTX offline:
+
+| Library                  | Version  | Source                                                         |
+| ------------------------ | -------- | -------------------------------------------------------------- |
+| openpyxl                 | 3.0.9    | Debian `python3-openpyxl`                                      |
+| pandas                   | 1.5.3    | Debian `python3-pandas`                                        |
+| numpy                    | 1.24.2   | Debian `python3-numpy` (pandas dependency)                     |
+| python-pptx              | 1.0.2    | sha256-pinned wheel, `images/dsh-user/python-requirements.txt` |
+| typing_extensions        | 4.12.2   | sha256-pinned wheel (python-pptx dependency)                   |
+| lxml, Pillow, XlsxWriter | bookworm | `python3-lxml`, `python3-pil`, `python3-xlsxwriter`            |
+
+The image build fails unless `/usr/bin/python3 -I` imports openpyxl, pptx,
+pandas and numpy at exactly these four versions. Nothing is installed at run
+time: the image has no `pip`, `pip3` or `python3 -m pip`, and the library files
+are root-owned and not writable by the employee. A task that needs another
+library cannot install it; adding one is an image change. Deployment-side
+build notes: `docs/DEPLOY.md`.
+
 ## Preset acceptance tasks
 
 Run from the repository root on trusted giap-vps, with the pinned Node/pnpm,
