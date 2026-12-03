@@ -11,10 +11,30 @@
 
 - [ ] 1.1 在 `platform/test/user-image.docker.test.ts` 先写失败用例：`network=none` 的 uid1001 容器里用 `/usr/bin/python3` 写读 XLSX（含图表部件）、用 pandas 合并两个 XLSX、写读三页 PPTX，镜像里找不到 pip；验证：用例在现有镜像上失败
 - [ ] 1.2 `images/dsh-user/Dockerfile` 加 `python3-openpyxl`、`python3-lxml`、`python3-pil`、`python3-xlsxwriter`、`python3-pandas`（含 `python3-numpy`）；新增哈希要求文件，构建期以 `pip install --no-deps --require-hashes --break-system-packages` 安装 `python-pptx==1.0.2`、`typing_extensions==4.12.2`，随后卸掉 `python3-pip`；加构建门禁 `/usr/bin/python3 -I -c 'import openpyxl, pptx, pandas, numpy'` 并核对四者版本（pandas 1.5.3、numpy 1.24.2）；验证：giap-vps `pnpm test:docker platform/test/user-image.docker.test.ts` 通过，篡改要求文件中的一个 sha256 后构建失败；镜像 Python 库属共享改动，giap-vps 不带参数的 `pnpm test:model` 通过（`model-budget`）
-- [ ] 1.3 更新 `docs/DEPLOY.md` 镜像内容说明和 `plugins/office-agents/README.md` 的运行环境段；验证：`pnpm lint:agents`、`pnpm fmt:check` 通过
+- [ ] 1.3 更新 `docs/DEPLOY.md` 镜像内容说明、`plugins/office-agents/README.md` 的运行环境段，以及 `platform/test/README.md` 对用户镜像 Docker 用例和证据的说明；验证：`pnpm lint:agents`、`pnpm fmt:check` 通过
 
 Suggested fixture level: expanded - 关键路径，改用户镜像的包来源和构建期依赖获取方式
 Minimal mergeable slice: atomic - 测试、Dockerfile 和构建门禁必须同一 PR，否则 1.1 的用例在主干上是红的
+
+Risk packs (1.1–1.2): fixture level expanded（与 issue 建议一致）。selected - Release / packaging（Debian 包加两个按 sha256 钉定的 wheel，`--no-deps --require-hashes`；门禁以精确相等核对 openpyxl 3.0.9、python-pptx 1.0.2、pandas 1.5.3、numpy 1.24.2，期望值与安装钉定是各自独立的字面量，漂移即构建失败，见证据 ④⑤⑥；要求文件经 BuildKit 绑定挂载，由 diff 审查确认不进任何镜像层）、Legacy compatibility（现有 `python3-docx` 离线读写用例不改并保持通过；pip 卸载前后 dpkg 包集合相同，见证据 ⑦）、Auth / permissions（探针在 uid1001、`network=none` 下运行；新增 Python 文件归 root 且 uid1001 不可写；没有可用的 pip，见证据 ②③）、File IO（探针只写 `/data/work` 下自有文件，写后用新句柄重新打开再断言）、Error handling（导入失败或版本不符时门禁非零退出并点名该库及已装版本和期望版本，见证据 ⑤⑥；测试断言读回值而不是退出码）、Documentation（本 PR 只更新 Dockerfile 注释；`docs/DEPLOY.md`、`plugins/office-agents/README.md`、`platform/test/README.md` 归 1.3）；not selected - Public API（不加脚本或命令）、Config（不加环境变量）、Schema、Concurrency、Resource limits（沿用既有容器限额和 600s 构建期限，不测大文件）。
+Governing invariant (1.1–1.2): 构建成功的镜像里，`/usr/bin/python3 -I` 能导入四个库且版本与门禁一致，并且没有可用的 pip。
+Build shape (1.1–1.2): 现有 apt `RUN` 不改（保留它的缓存层，以及字体用例要求在 Dockerfile 里恰好出现一次的 `fonts-noto-cjk fonts-dejavu-core`，两侧空格都算）。在字体门禁之后另起两个 `RUN`：先装 Debian 运行库；再在同一个 `RUN` 里安装 `python3-pip`、按要求文件安装 wheel、以 `apt-get purge --auto-remove` 并显式设置 `APT::AutoRemove::RecommendsImportant=false`、`APT::AutoRemove::SuggestsImportant=false` 卸掉 pip 及它带入的依赖（默认设置会因其他包的 Recommends 留下 `ca-certificates`、`openssl`），并比较安装 pip 之前与卸载之后的 dpkg 包集合，不同即失败。版本门禁在这两个 `RUN` 之后。运行库依赖的 `python3-pkg-resources` 因此保留，pip 带入的 setuptools、wheel 等不保留。
+Sibling surfaces (1.1–1.2): `platform/test/user-image-fixture.ts` 新增一个探针名和脚本（脚本可放进同目录新的 fixture 文件），不改 `runContainer` 的共用 argv（`python3 -c <script> <phase>`）、输出处理和 `buildUserImageExpectingFailure`；探针内部以子进程 `/usr/bin/python3 -I -c` 运行各段。共用 `runUserImage` 的 `docker-version.integration.test.ts`、`office-convert.integration.test.ts` 和共用拒绝助手的 `user-image-rejection.integration.test.ts` 的现有用例不改；VPS 车道的 amd64 构建上下文是 `images/dsh-user`，新文件随之进入上下文，须为其他用户可读。
+Must preserve (1.1–1.2): DOCX 的系统 Python 路径不变；最终镜像里没有 Python 开发包、编译工具或 pip 带入的包；已有的文件、用户和入口点不变。
+Required evidence (1.1–1.2):
+
+- ① 红：在本机用改动前的 `images/dsh-user/` 构建 linux/amd64 镜像，以 `docker run --rm --platform linux/amd64 --network none --user 1001 <image> python3 -c <新探针脚本> fresh` 运行测试用的同一段脚本。探针把三段各自的错误写进 stdout 的 JSON 并以非零状态退出，三段分别点名 `openpyxl`、`pandas`、`pptx`（`ModuleNotFoundError`）。对应 1.1「用例在现有镜像上失败」：Docker 用例在本机会因平台检查而拒绝，它在真机上经 `runContainer` 对非零退出抛出含 stdout 的错误，这一路径由集成测试用假 Docker 命令证明。
+- ② 绿：`runContainer` 经 `docker container inspect` 读回 `NetworkMode=none`、用户 `dsh`，探针读回有效 uid 1001。XLSX 的中文单元格值一致，图表部件 `xl/charts/chart*.xml` 在压缩包里且经工作表 drawing 的关系被引用；pandas 段在 `/usr/bin/python3 -I` 下读回 pandas `1.5.3`、numpy `1.24.2`，读两个 XLSX、按部门合并、写新 XLSX，重新打开后行数等于两表之和且各行值一致；PPTX 重新打开后为 3 页，每页中文标题一致。
+- ③ 没有安装入口、不可写：uid1001 下找不到 `pip`、`pip3`，`/usr/bin/python3 -m pip` 以缺少模块失败（旧镜像也没有 pip，这是回归保护，不是红证据）；读回 `pptx` 包内文件、`typing_extensions.py` 及其父目录的 uid、gid、mode，均归 root 且 uid1001 不可写，uid1001 写入、新建和改名都失败。
+- ④ 篡改哈希：拒绝用例只把要求文件里 `python-pptx` 的 sha256 改掉一位，构建以状态 1 退出，stderr 含 pip 的 `THESE PACKAGES DO NOT MATCH THE HASHES FROM THE REQUIREMENTS FILE`。
+- ⑤ 版本不符：拒绝用例只改门禁里 pandas 的期望版本，构建以状态 1 退出，stderr 含门禁在运行时拼出的完整消息 `pandas version mismatch: installed=1.5.3 expected=<改后的值>`。
+- ⑥ 导入失败：拒绝用例从要求文件删掉 `python-pptx` 条目，构建以状态 1 退出，stderr 含 Python 的完整消息 `ModuleNotFoundError: No module named 'pptx'`。⑤⑥ 的完整期望字符串不得以字面形式出现在 Dockerfile（含注释）里：BuildKit 会把 `RUN` 命令和 Dockerfile 片段写到 stderr，而拒绝助手只检查状态 1 和 `stderr.includes`。
+- ⑦ 包集合：安装 pip 之前与卸载之后的 dpkg 包集合相同，由构建门禁保证，成功的构建即为证据。
+- ⑧ 集成测试：`pnpm test:integration platform/test/docker-version.integration.test.ts platform/test/office-convert.integration.test.ts platform/test/user-image-rejection.integration.test.ts` 通过，现有用例不改。
+- ⑨ giap-vps：`pnpm test:docker platform/test/user-image.docker.test.ts` 和不带参数的 `pnpm test:model` 通过。运行前只读确认 `dsh-team-docker0-egress.service` 生效；下载失败或 600s 超时记为环境失败，不作为拒绝证据。
+
+Non-goals (1.1–1.2): 1.3 的文档、任何 Agent 预设或 Skill、平台代码、出网配置和构建期限。
+Review focus (1.1–1.2): pip 卸载后四个库仍可导入；哈希钉定没有被其他下载来源绕过；图表检查读的是压缩包里的部件和引用关系，不是 openpyxl 读回的结果；三个拒绝用例各自因预期原因失败，而不是因网络失败。
 
 ## 2. Agent 清单（`plugins/office-agents/`）
 

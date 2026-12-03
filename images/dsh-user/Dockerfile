@@ -13,6 +13,44 @@ RUN for font in /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc \
        if [ ! -f "$font" ]; then echo "preview fonts missing: $font" >&2; exit 1; fi; \
      done
 
+# The office agents' XLSX, PPTX and data libraries, never installed at run time: Debian packages
+# where bookworm has them (pandas brings numpy; lxml, Pillow and XlsxWriter are python-pptx's).
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends python3-openpyxl python3-lxml python3-pil \
+       python3-xlsxwriter python3-pandas \
+  && rm -rf /var/lib/apt/lists/*
+# The rest are hash-pinned wheels without dependency resolution; bookworm's Python is externally
+# managed (PEP 668). pip and everything it brought leave in the same layer (without the two options
+# apt keeps ca-certificates and openssl as other packages' Recommends): any difference in package
+# names or versions fails the build. The bind mount keeps the requirements file out of layers.
+RUN --mount=type=bind,source=python-requirements.txt,target=/tmp/python-requirements.txt \
+  packages="$(dpkg-query -W)" \
+  && apt-get update \
+  && apt-get install -y --no-install-recommends python3-pip \
+  && pip install --no-deps --require-hashes --break-system-packages --no-cache-dir \
+       --disable-pip-version-check -r /tmp/python-requirements.txt \
+  && apt-get purge -y --auto-remove -o APT::AutoRemove::RecommendsImportant=false \
+       -o APT::AutoRemove::SuggestsImportant=false python3-pip \
+  && rm -rf /var/lib/apt/lists/* \
+  && remaining="$(dpkg-query -W)" \
+  && if [ "$remaining" != "$packages" ]; then \
+       echo "packages changed by the pip step, before and after:" >&2; \
+       printf '%s\n' "$packages" "$remaining" | sort | uniq -u >&2; \
+       exit 1; \
+     fi
+# Expected versions are literals independent of the install pins above, compared exactly; -I
+# ignores the environment and user site-packages. A failed import names its module.
+RUN /usr/bin/python3 -I -c 'import openpyxl, pptx, pandas, numpy' \
+  && for pin in openpyxl=3.0.9 pptx=1.0.2 pandas=1.5.3 numpy=1.24.2; do \
+       module="${pin%%=*}"; \
+       expected="${pin#*=}"; \
+       installed="$(/usr/bin/python3 -I -c "import ${module}; print(${module}.__version__)")" || exit 1; \
+       if [ "$installed" != "$expected" ]; then \
+         echo "${module} version mismatch: installed=${installed} expected=${expected}" >&2; \
+         exit 1; \
+       fi; \
+     done
+
 RUN npm install -g pnpm@10.34.6 @deepseek-ai/dsh@0.2.1-rc.2 \
   && npm cache clean --force
 
