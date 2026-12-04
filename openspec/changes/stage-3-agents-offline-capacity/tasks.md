@@ -82,6 +82,29 @@ Build shape (2.1–2.2):
 Non-goals (2.1–2.2): 观察器版本来源（移到 4.2）、2.3 的 README、镜像、平台读取清单（12.1）、`lint:pr` 版本门禁（第 3 组）、Skill 分目录（第 4 组）、其余八个 Agent。
 Review focus (2.1–2.2): 摘要的分帧无歧义且覆盖整行和每个文件；整行的切分不会多取或漏取行；`customSkillDirs` 是精确比较而不是包含关系；清单缺失、字段多余或缺少时都失败；失败消息点名 Agent。
 
+Risk packs (2.3): fixture level expanded（与 issue 建议一致）。selected - 文档与实现一致（README 描述的字段、摘要范围和版本规则必须与 `agents.test.js`、`agents.json` 和 `pnpm lint:pr` 的现行行为逐条一致，不预告未合入的行为）、Legacy compatibility（`preinstalled-version-pin`：`package.json` 的 0.3.0 不动）。not selected - 代码、镜像、Auth / permissions。
+Governing invariant (2.3): README 里关于清单、摘要和版本的每一句话都能在当前 main 的 `plugins/office-agents/agents.test.js`、`agents.json`、`scripts/check-pr-range.sh` 或 design 决定 12 里找到依据。
+Build shape (2.3):
+
+- 只改 `plugins/office-agents/README.md`：在 `## Runtime environment` 之前新增一节 `## Agent manifest`（英文，与该文件其余各节一致），依赖 #785（3.1）先合入，因为本节引用 `pnpm lint:pr` 的版本检查。
+- 本节写明：
+  - 清单位置与形状：`plugins/office-agents/agents.json`，顶层 `{"version": 1, "agents": [...]}`，顺序与 `cordis.patch.yml` 的预设顺序相同；七个字段 `id`、`name`、`description`、`version`、`disableable`、`skillDirs`、`digest` 各一句含义（`name`/`description` 必须等于预设行的 `config.name`/`config.description`；`version` 为纯数字 `MAJOR.MINOR.PATCH`；只有 `office-general` 的 `disableable` 为 `false`；`skillDirs` 相对 bundle 根，且与预设行 `customSkillDirs` 逐项对应）。
+  - 摘要范围：该预设在 `cordis.patch.yml` 里的整行（从 `    - id: preset-<id>` 到其缩进块结束）加上 `skillDirs` 下的全部文件，按 `agents.test.js` 的分帧计算；`pnpm test` 重算并比较，不一致即失败并给出期望值。摘要按磁盘上的文件计算，包含被 git 忽略的文件：本地出现 `skills/.DS_Store` 之类的文件时测试会在干净的提交上失败，删除该文件即可（`git clean -fd` 不删被忽略的文件）。符号链接和非常规文件直接失败。
+  - 版本规则：改动使某个 Agent 的摘要变化时，必须把它的 `version` 按 semver 调大并更新 `digest`；`pnpm lint:pr` 在 PR 范围上拒绝摘要变了而版本没变、以及任何版本降低（细节与已知限制见 `scripts/README.md` § PR gates judge the PR's own range）。共享的 Skill 目录变化会改变每个挂载它的 Agent 的摘要，所以这些 Agent 都要升版本；`git revert` 一次 Agent 改动也要以更高版本带回旧内容。
+  - `preinstalled-version-pin`：在每个现有卷都有平台同步记录之前，`package.json` 的包版本保持 0.3.0 不变；Agent 的版本只在 `agents.json` 里变（design 决定 12）。
+- 不写尚未合入的行为（镜像随附清单 4.2、平台读取 12.1、启动前同步第 21 组）；需要时由对应任务补充本节。
+  Sibling surfaces (2.3): `scripts/README.md`、`AGENTS.md`、`agents.json`、`agents.test.js`、`package.json` 都不改。
+  Must preserve (2.3): README 现有各节不变。
+
+Required evidence (2.3):
+
+- ① `pnpm lint:agents`、`pnpm fmt:check` 退出 0。
+- ② 每条陈述的依据：PR 描述逐条列出 README 新句子对应的源码位置（`agents.test.js` 行号、`check-pr-range.sh` 行号、design 决定 12）。
+- ③ giap-vps `pnpm lane:vps` 通过（`plugins/` 下的 Markdown 不在 docs-only 豁免内）。
+
+Non-goals (2.3): 改清单或测试、描述镜像或平台如何读取清单、`preinstalled-versions.json`（第 21 组）。
+Review focus (2.3): 每句话是否与现行代码一致、是否预告了未合入的行为、`.DS_Store` 说明是否准确。
+
 ## 3. 版本门禁（`scripts/`）
 
 依赖：第 2 组。
