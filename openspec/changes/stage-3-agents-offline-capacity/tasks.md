@@ -83,7 +83,7 @@ Non-goals (2.1–2.2): 观察器版本来源（移到 4.2）、2.3 的 README、
 Review focus (2.1–2.2): 摘要的分帧无歧义且覆盖整行和每个文件；整行的切分不会多取或漏取行；`customSkillDirs` 是精确比较而不是包含关系；清单缺失、字段多余或缺少时都失败；失败消息点名 Agent。
 
 Risk packs (2.3): fixture level expanded（与 issue 建议一致）。selected - 文档与实现一致（README 描述的字段、摘要范围和版本规则必须与 `agents.test.js`、`agents.json` 和 `pnpm lint:pr` 的现行行为逐条一致，不预告未合入的行为）、Legacy compatibility（`preinstalled-version-pin`：`package.json` 的 0.3.0 不动）。not selected - 代码、镜像、Auth / permissions。
-Governing invariant (2.3): README 里关于清单、摘要和版本的每一句话都能在当前 main 的 `plugins/office-agents/agents.test.js`、`agents.json`、`scripts/check-pr-range.sh` 或 design 决定 12 里找到依据。
+Governing invariant (2.3): README 里关于清单、摘要和版本的每一句话都能在当前 main 的 `plugins/office-agents/agents.test.js`、`agents.json`、`scripts/check-pr-range.sh` 、根 `package.json` 的脚本行或 design 决定 3、12 里找到依据。
 Build shape (2.3):
 
 - 只改 `plugins/office-agents/README.md`：在 `## Runtime environment` 之前新增一节 `## Agent manifest`（英文，与该文件其余各节一致），依赖 #785（3.1）先合入，因为本节引用 `pnpm lint:pr` 的版本检查。
@@ -99,9 +99,8 @@ Build shape (2.3):
 Required evidence (2.3):
 
 - ① `pnpm lint:agents`、`pnpm fmt:check` 退出 0。
-- ② 每条陈述的依据：PR 描述逐条列出 README 新句子对应的源码位置（`agents.test.js` 行号、`check-pr-range.sh` 行号、design 决定 12）。
+- ② 每条陈述的依据：PR 描述逐条列出 README 新句子对应的源码位置（`agents.test.js` 行号、`check-pr-range.sh` 行号、design 决定 3 与 12）。`pnpm lint:agents` 不扫描本 README，新句子里的 `pnpm test`、`pnpm lint:pr` 另引根 `package.json` 的对应脚本行。
 - ③ giap-vps `pnpm lane:vps <label> <sha> <branch>` 通过，并由 `pnpm lane:vps:post <pr> <label>` 发布 `dsh-team/docker` 状态和 `## Runtime evidence`（`scripts/docs-only-diff.sh` 把 `plugins/` 排除在 docs-only 豁免之外；issue 里「Runtime evidence 写 review-only 理由」的说法因此被取代）。
-- ② 补充：`pnpm lint:agents` 不扫描本 README，新句子里的 `pnpm test`、`pnpm lint:pr` 的依据在 PR 描述里另引根 `package.json` 的对应脚本行。
 
 Non-goals (2.3): 改清单或测试、描述镜像或平台如何读取清单、`preinstalled-versions.json`（第 21 组）。
 Review focus (2.3): 每句话是否与现行代码一致、是否预告了未合入的行为、`.DS_Store` 说明是否准确。
