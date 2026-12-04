@@ -2,13 +2,24 @@ import { expect, it } from 'vitest';
 import { callsNamed, resultEvent, resultOf, skillLoads } from './native-history.ts';
 import { historyEvents } from './office-writer-oracle.ts';
 
-const call = (callId: string, name: string, args: object) => ({
+const call = (callId: string, name: string, args: unknown, turn = 1) => ({
   type: 'tool/call',
-  data: { turn: 1, callId, name, arguments: JSON.stringify(args) },
+  data: {
+    turn,
+    step: 0,
+    callId,
+    name,
+    arguments: typeof args === 'string' || Array.isArray(args) ? args : JSON.stringify(args),
+  },
 });
 const result = (callId: string, message: object = {}, data: object = {}) => ({
   type: 'tool/result',
-  data: { turn: 1, ...data, message: { role: 'tool', toolCallId: callId, ...message } },
+  data: {
+    turn: 1,
+    step: 0,
+    ...data,
+    message: { role: 'tool', toolCallId: callId, source: { kind: 'tool', callId }, ...message },
+  },
 });
 const SKILLS = [
   { type: 'turn/start', data: { turn: 1 } },
@@ -59,12 +70,12 @@ it('lists the Skills the native skill tool loaded, in call order', () => {
 it.each([
   { case: 'a failed result', rows: replaced(2, result('a', { isError: true })) },
   { case: 'an extra argument', rows: replaced(1, call('a', 'skill', { name: 'docx', path: '/' })) },
+  { case: 'a non-JSON argument', rows: replaced(1, call('a', 'skill', 'docx')) },
+  { case: 'a non-string argument', rows: replaced(1, call('a', 'skill', ['{"name":"docx"}'])) },
+  { case: 'a result from another step', rows: replaced(2, result('a', {}, { step: 1 })) },
   {
-    case: 'a non-JSON argument',
-    rows: replaced(1, {
-      type: 'tool/call',
-      data: { callId: 'a', name: 'skill', arguments: 'docx' },
-    }),
+    case: 'a result naming another call',
+    rows: replaced(2, result('a', { source: { kind: 'tool', callId: 'b' } })),
   },
   { case: 'no result', rows: SKILLS.filter((_, position) => position !== 2) },
   {
@@ -73,4 +84,21 @@ it.each([
   },
 ])('does not count a Skill load with $case', ({ rows }) => {
   expect(skillLoads(events(rows))).toEqual(['xlsx']);
+});
+
+it.each([
+  { case: 'an error then a retry', first: { isError: true }, retry: 'docx', loaded: ['docx'] },
+  { case: 'two Skills', first: {}, retry: 'xlsx', loaded: ['docx', 'xlsx'] },
+  { case: 'an unanswered call', first: undefined, retry: 'xlsx', loaded: ['xlsx'] },
+])('pairs a call ID reused in the next turn within its own turn: $case', (pair) => {
+  const rows = [
+    { type: 'turn/start', data: { turn: 1 } },
+    call('call-0', 'skill', { name: 'docx' }),
+    ...(pair.first === undefined ? [] : [result('call-0', pair.first)]),
+    { type: 'turn/start', data: { turn: 2 } },
+    call('call-0', 'skill', { name: pair.retry }, 2),
+    result('call-0', {}, { turn: 2 }),
+  ];
+
+  expect(skillLoads(events(rows))).toEqual(pair.loaded);
 });

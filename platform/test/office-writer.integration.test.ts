@@ -198,6 +198,10 @@ it.each([
   { events: writerEvents(0, 1, 1, 2, 3), code: 'office-turn-count' },
   { events: writerEvents(0, 1, 3), code: 'office-turn-count' },
   { events: writerEvents(0, 2, 1, 3), code: 'office-preset-selection' },
+  {
+    events: [...writerEvents(0, 2, 1), { type: 'turn/start', data: { turn: 2 } }],
+    code: 'office-preset-selection',
+  },
   { events: EVENTS, change: { hasMore: true }, code: 'office-history-incomplete' },
   { events: EVENTS, change: { cursor: 99 }, code: 'office-history-incomplete' },
 ])('rejects a preset selection record: $code %#', ({ events, change, code }) => {
