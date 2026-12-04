@@ -1,17 +1,18 @@
 import { deepStrictEqual } from 'node:assert';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { REFERENCED } from './office-artifacts.ts';
 
 // Each section is its own `/usr/bin/python3 -I -c` process and prints one ASCII JSON value. It
 // imports the library it proves first, so a missing library is the one its error names.
 const sections = {
   // openpyxl drops charts on read, so the chart is judged in the ZIP: every step follows the r:id
-  // of an element through that part's relationships, from the worksheet to the chart part.
+  // of an element through that part's relationships (REFERENCED), from worksheet to chart part.
   openpyxl: `
 import openpyxl
 from openpyxl.chart import BarChart, Reference
-import json, posixpath, re, zipfile
-from xml.etree import ElementTree
+import json, re, zipfile
+${REFERENCED}
 path = "/data/work/offline.xlsx"
 book = openpyxl.Workbook()
 sheet = book.active
@@ -25,16 +26,9 @@ book.save(path)
 SCHEMAS = "http://schemas.openxmlformats.org/"
 CHART = "{" + SCHEMAS + "drawingml/2006/chart}"
 with zipfile.ZipFile(path) as archive:
-    def referenced(part, tag):
-        folder, name = posixpath.split(part)
-        rels = ElementTree.fromstring(archive.read(folder + "/_rels/" + name + ".rels"))
-        targets = {rel.get("Id"): rel.get("Target") for rel in rels}
-        ids = [element.get("{" + SCHEMAS + "officeDocument/2006/relationships}id")
-               for element in ElementTree.fromstring(archive.read(part)).iter(tag)]
-        return [posixpath.normpath(posixpath.join("/" + folder, targets[id])).lstrip("/") for id in ids]
     charts = [target
-              for drawing in referenced("xl/worksheets/sheet1.xml", "{" + SCHEMAS + "spreadsheetml/2006/main}drawing")
-              for target in referenced(drawing, CHART + "chart")]
+              for drawing in referenced(archive, "xl/worksheets/sheet1.xml", "{" + SCHEMAS + "spreadsheetml/2006/main}drawing")
+              for target in referenced(archive, drawing, CHART + "chart")]
     parts = [name for name in archive.namelist() if re.fullmatch("xl/charts/chart[0-9]+[.]xml", name)]
     bars = [len(list(ElementTree.fromstring(archive.read(part)).iter(CHART + "barChart"))) for part in charts]
 rows = [list(row) for row in openpyxl.load_workbook(path).active.values]
