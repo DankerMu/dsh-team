@@ -293,7 +293,7 @@ it('writes and reopens XLSX with a chart, pandas and PPTX content offline as uid
   );
 });
 
-it('reads generated XLSX workbooks, passing and failing exactly, as uid1001 under network=none', () => {
+it('reads generated XLSX, PPTX and file sets, passing and failing exactly, as uid1001 under network=none', () => {
   if (platform() !== 'linux' || arch() !== 'x64') {
     throw new Error('Docker verification requires the trusted giap-vps Linux amd64 environment');
   }

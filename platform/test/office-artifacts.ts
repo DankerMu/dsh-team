@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 
 // The one OOXML relationship follower: the targets of `part`'s `tag` elements, by their r:id. A
 // part without relationships has no targets; an r:id its relationships lack is BrokenReference.
@@ -107,10 +108,68 @@ def read(path):
 run(read)
 `;
 
+/** Every slide in presentation order with its title placeholder's text, or null without one. */
+export const READ_PPTX = String.raw`
+from pptx import Presentation
+${LOAD}${RUN}
+def read(path):
+    slides = Presentation(io.BytesIO(load(path))).slides
+    return {"slides": [{"title": None if slide.shapes.title is None else slide.shapes.title.text} for slide in slides]}
+run(read)
+`;
+
+/** Every entry under a directory, never following a link; at most 10000 entries, 256 MiB hashed. */
+export const READ_FILE_SET = String.raw`
+import hashlib
+${LOAD}${RUN}
+def walk(directory, prefix, entries, hashed):
+    with os.scandir(directory) as scan:
+        items = list(scan)
+    for item in items:
+        mode, entry = item.stat(follow_symlinks=False).st_mode, {"path": prefix + item.name}
+        entries.append(entry)
+        if len(entries) > 10000:
+            raise Failure("too-large")
+        if stat.S_ISDIR(mode):
+            entry["kind"] = "dir"
+            child = os.open(item.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY, dir_fd=directory)
+            hashed = walk(child, entry["path"] + "/", entries, hashed)
+            os.close(child)
+        elif stat.S_ISLNK(mode):
+            entry.update(kind="symlink", target=os.readlink(item.name, dir_fd=directory))
+        elif stat.S_ISREG(mode):
+            digest, size = hashlib.sha256(), 0
+            with os.fdopen(os.open(item.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory), "rb") as stream:
+                if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                    raise Failure("unreadable")
+                while chunk := stream.read(1048576):
+                    size, hashed = size + len(chunk), hashed + len(chunk)
+                    if hashed > 268435456:
+                        raise Failure("too-large")
+                    digest.update(chunk)
+            entry.update(kind="file", size=size, sha256=digest.hexdigest())
+        else:
+            entry["kind"] = "other"
+    return hashed
+def read(path):
+    try:
+        root = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
+    except FileNotFoundError:
+        raise Failure("missing")
+    except OSError as error:
+        raise Failure("not-regular") if error.errno in (errno.ELOOP, errno.ENOTDIR) else error
+    entries = []
+    walk(root, "", entries, 0)
+    # UTF-16 order is JavaScript's string order, so both sides sort alike.
+    return {"entries": sorted(entries, key=lambda entry: entry["path"].encode("utf-16-be", "surrogatepass"))}
+run(read)
+`;
+
 // Generates every sample in /data/work/artifacts with the image's own libraries.
 const GENERATE = String.raw`
 import os, re, shutil, zipfile, openpyxl, xlsxwriter
 from openpyxl.chart import BarChart, Reference
+from pptx import Presentation
 os.makedirs("/data/work/artifacts")
 os.chdir("/data/work/artifacts")
 rows = [["部门", "金额"], ["财务部", 1200], ["人事部", 800], [None, "=SUM(B2:B3)"]]
@@ -147,11 +206,34 @@ sprawling.active["XFD1048576"] = 1
 sprawling.save("sprawling.xlsx")
 rewrite("openpyxl.xlsx", "merged.xlsx", "xl/worksheets/sheet1.xml", rb"</sheetData>", rb'</sheetData><mergeCells count="1"><mergeCell ref="A1:XFD1048576"/></mergeCells>')
 rewrite("xlsxwriter.xlsx", "wordy.xlsx", "xl/sharedStrings.xml", rb"<t>[^<]*</t>", b"<t>" + b"x" * 1100000 + b"</t>")
+deck = Presentation()
+for title in ("季度汇报", "工作进展", "下步计划"):
+    deck.slides.add_slide(deck.slide_layouts[5]).shapes.title.text = title
+deck.save("deck.pptx")
+rewrite("deck.pptx", "trimmed.pptx", "ppt/presentation.xml", rb"(<p:sldId [^>]*/>)<p:sldId [^>]*/>", rb"\1")
+os.makedirs("set/sub")
+for name, text in (("set/a.txt", "甲\n"), ("set/sub/b.txt", "乙\n")):
+    with open(name, "wb") as file:
+        file.write(text.encode())
+os.symlink("sub/b.txt", "set/link")
+os.symlink("set", "linked-set")
 `;
 
 const SAMPLES = ['openpyxl', 'xlsxwriter', 'undrawn', 'dangling', 'linked'];
 // Over the expanded cap, the cell cap, the process limits and the output cap, in that order.
 const TOO_LARGE = ['inflated', 'sprawling', 'merged', 'wordy'];
+// Each sample's name, reader and path under /data/work/artifacts.
+const RUNS = [
+  ...[...SAMPLES, ...TOO_LARGE].map((name) => [name, 'xlsx', `${name}.xlsx`]),
+  ...[
+    ['deck', 'pptx', 'deck.pptx'],
+    ['trimmed', 'pptx', 'trimmed.pptx'],
+  ],
+  ...[
+    ['files', 'files', 'set'],
+    ['linkedSet', 'files', 'linked-set'],
+  ],
+];
 
 /** One stdout JSON: the effective uid and every sample's reading; any error exits 1. */
 export const officeArtifactsScript = String.raw`
@@ -162,8 +244,9 @@ readback, errors = {"effectiveUid": os.geteuid()}, {}
 run = python(${JSON.stringify(GENERATE)})
 if run.returncode != 0:
     errors["generate"] = run.stderr.strip().splitlines()[-1:]
-for name in [] if errors else ${JSON.stringify([...SAMPLES, ...TOO_LARGE])}:
-    run = python(${JSON.stringify(READ_XLSX)}, "/data/work/artifacts/" + name + ".xlsx")
+readers = ${JSON.stringify({ xlsx: READ_XLSX, pptx: READ_PPTX, files: READ_FILE_SET })}
+for name, reader, file in [] if errors else ${JSON.stringify(RUNS)}:
+    run = python(readers[reader], "/data/work/artifacts/" + file)
     if run.returncode == 0:
         readback[name] = json.loads(run.stdout)
     else:
@@ -191,6 +274,21 @@ const workbook = (file: string, charts: { part: string; kinds: string[] }[]) => 
   ],
 });
 
+const slides = (file: string, titles: string[]) => ({
+  status: 'parsed',
+  path: at(file),
+  slides: titles.map((title) => ({ title })),
+});
+const file = (path: string, text: string) => {
+  const bytes = Buffer.from(text);
+  return {
+    path,
+    kind: 'file',
+    size: bytes.length,
+    sha256: createHash('sha256').update(bytes).digest('hex'),
+  };
+};
+
 /** The exact readback, from the spec's literals and the probe's own inputs. */
 export const officeArtifactsReadback = {
   effectiveUid: 1001,
@@ -200,6 +298,19 @@ export const officeArtifactsReadback = {
   dangling: failed('dangling.xlsx', 'broken-reference'),
   linked: failed('linked.xlsx', 'not-regular'),
   ...Object.fromEntries(TOO_LARGE.map((name) => [name, failed(`${name}.xlsx`, 'too-large')])),
+  deck: slides('deck.pptx', ['季度汇报', '工作进展', '下步计划']),
+  trimmed: slides('trimmed.pptx', ['季度汇报', '下步计划']),
+  files: {
+    status: 'parsed',
+    path: at('set'),
+    entries: [
+      file('a.txt', '甲\n'),
+      { path: 'link', kind: 'symlink', target: 'sub/b.txt' },
+      { path: 'sub', kind: 'dir' },
+      file('sub/b.txt', '乙\n'),
+    ],
+  },
+  linkedSet: failed('linked-set', 'not-regular'),
   errors: {},
 };
 
@@ -248,4 +359,76 @@ function sheetEvidence(value: unknown) {
 export function xlsxEvidence(value: unknown) {
   const { status, path, items } = reading(value, 'sheets', 'office-xlsx-identity');
   return { status, path, sheets: items.map(sheetEvidence) };
+}
+
+/** A PPTX reading (READ_PPTX): one title, text or null, per slide. */
+export function pptxEvidence(value: unknown) {
+  const { status, path, items } = reading(value, 'slides', 'office-pptx-identity');
+  const titles = items.map((slide) => fields(slide, 'title', 'office-pptx-slide').title);
+  assert(
+    titles.every((title) => title === null || typeof title === 'string'),
+    'office-pptx-slide',
+  );
+  return { status, path, slides: titles.map((title) => ({ title })) };
+}
+
+const ENTRY_FIELDS = new Map([
+  ['file', 'kind,path,sha256,size'],
+  ['symlink', 'kind,path,target'],
+  ['dir', 'kind,path'],
+  ['other', 'kind,path'],
+]);
+
+interface FileEntry {
+  path: string;
+  kind: string;
+  size?: number;
+  sha256?: string;
+  target?: string;
+}
+
+function entryEvidence(value: unknown): FileEntry {
+  const code = 'office-files-entry';
+  const kind = typeof value === 'object' && value !== null ? (value as Fields).kind : undefined;
+  const entry = fields(value, ENTRY_FIELDS.get(String(kind)) ?? '', code);
+  const { path, size, sha256, target } = entry;
+  assert(typeof path === 'string', code);
+  assert(
+    path.split('/').every((part) => !['', '.', '..'].includes(part)),
+    code,
+  );
+  if (kind === 'file') {
+    assert(Number.isSafeInteger(size) && Number(size) >= 0, code);
+    assert(typeof sha256 === 'string' && /^[a-f0-9]{64}$/.test(sha256), code);
+  }
+  assert(kind !== 'symlink' || typeof target === 'string', code);
+  return { ...entry } as unknown as FileEntry;
+}
+
+/** A file-set reading (READ_FILE_SET): entries strictly in UTF-16 path order, closed by kind. */
+export function fileSetEvidence(value: unknown) {
+  const { status, path, items } = reading(value, 'entries', 'office-files-identity');
+  const entries = items.map(entryEvidence);
+  const paths = entries.map((entry) => entry.path);
+  assert(
+    paths.every((entry, index) => index === 0 || String(paths[index - 1]) < entry),
+    'office-files-order',
+  );
+  return { status, path, entries };
+}
+
+/** The paths two file-set readings disagree on; `changed` is any kind, size, hash or target. */
+export function diffFileSets(before: unknown, after: unknown) {
+  const earlier = new Map(fileSetEvidence(before).entries.map((entry) => [entry.path, entry]));
+  const later = new Map(fileSetEvidence(after).entries.map((entry) => [entry.path, entry]));
+  const same = (a: FileEntry, b: FileEntry) =>
+    a.kind === b.kind && a.size === b.size && a.sha256 === b.sha256 && a.target === b.target;
+  return {
+    added: [...later.keys()].filter((path) => !earlier.has(path)).sort(),
+    removed: [...earlier.keys()].filter((path) => !later.has(path)).sort(),
+    changed: [...later]
+      .filter(([path, entry]) => earlier.has(path) && !same(earlier.get(path) ?? entry, entry))
+      .map(([path]) => path)
+      .sort(),
+  };
 }
