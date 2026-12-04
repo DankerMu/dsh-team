@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { profileSeedScript } from './profile-seed-fixture.ts';
 import { runOfficeConvert } from './office-convert-fixture.ts';
+import { officeArtifactsScript } from './office-artifacts.ts';
 import { officeLibrariesScript } from './office-libraries-fixture.ts';
 import { runOfflinePlugin } from './offline-plugin-fixture.ts';
 import { createWebNetwork, runWebStartup, webAddress } from './web-startup-fixture.ts';
@@ -98,6 +99,7 @@ type Probe =
   | 'version'
   | 'offline-docx'
   | 'office-libraries'
+  | 'office-artifacts'
   | 'profile-seed'
   | 'office-convert'
   | 'offline-plugin';
@@ -107,6 +109,7 @@ type Probe =
 const PYTHON_PROBES: Partial<Record<string, string>> = {
   'offline-docx': offlineDocxScript,
   'office-libraries': officeLibrariesScript,
+  'office-artifacts': officeArtifactsScript,
   'profile-seed': profileSeedScript,
 };
 

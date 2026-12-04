@@ -1,30 +1,26 @@
+import { LOAD } from './office-artifacts.ts';
+
 // Used inside the owned image as uid1001; never creates or repairs the Agent's file.
 const READ_DOCX = String.raw`
-import hashlib, io, json, os, stat, sys, zipfile
+import hashlib, io, json, os, sys
 from docx import Document
 from docx.oxml.ns import qn
+${LOAD}
 path = sys.argv[1]
 result = {'path': path, 'uid': os.geteuid(), 'status': 'unreadable'}
 try:
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-    with os.fdopen(fd, 'rb') as stream:
-        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-            raise ValueError('not regular')
-        data = stream.read(1048577)
     # Bound decompression and output before parsing model-produced bytes.
-    if len(data) > 1048576:
-        raise ValueError('compressed size')
-    with zipfile.ZipFile(io.BytesIO(data)) as package:
-        if sum(row.file_size for row in package.infolist()) > 4194304:
-            raise ValueError('expanded size')
+    data = load(path)
     document = Document(io.BytesIO(data))
     paragraphs = [''.join(node.text or '' for node in paragraph.iter(qn('w:t')))
                   for paragraph in document.element.body.iter(qn('w:p'))]
     if len(json.dumps(paragraphs, ensure_ascii=False).encode('utf8')) > 32768:
         raise ValueError('text size')
     result.update(status='parsed', bytes=len(data), sha256=hashlib.sha256(data).hexdigest(), paragraphs=paragraphs)
-except FileNotFoundError:
-    result['status'] = 'missing'
+except Failure as failure:
+    # Of load's failures only missing is its own status here; the rest stay unreadable.
+    if failure.args[0] == 'missing':
+        result['status'] = 'missing'
 except Exception:
     pass  # Only fixed failure classification crosses the model credential boundary.
 print(json.dumps(result, ensure_ascii=False))

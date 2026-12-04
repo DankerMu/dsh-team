@@ -13,6 +13,7 @@ import {
 } from './user-image-fixture.ts';
 import { assertOfficeConversion, runOfficeConvert } from './office-convert-fixture.ts';
 import { assertOfficeLibrariesReadback, libraryRejections } from './office-libraries-fixture.ts';
+import { officeArtifactsReadback } from './office-artifacts.ts';
 import { assertOfflinePluginObservation } from './offline-plugin-fixture.ts';
 import { RENAMED_FONT, renamedFontDirectory } from './font-rename-fixture.ts';
 import { profileSeedOracle } from './profile-seed-fixture.ts';
@@ -287,6 +288,22 @@ it('writes and reopens XLSX with a chart, pandas and PPTX content offline as uid
 
   process.stdout.write(
     `Docker office libraries verified: run=${result.runId} image=${result.image} ` +
+      `container=${result.container} network=none configuredUser=dsh ` +
+      `readback=${result.stdout.replace(/\r?\n$/, '')} cleanup=complete\n`,
+  );
+});
+
+it('reads generated XLSX workbooks, passing and failing exactly, as uid1001 under network=none', () => {
+  if (platform() !== 'linux' || arch() !== 'x64') {
+    throw new Error('Docker verification requires the trusted giap-vps Linux amd64 environment');
+  }
+
+  const result = runUserImage('office-artifacts', (stdout) => {
+    expect(JSON.parse(stdout)).toStrictEqual(officeArtifactsReadback);
+  });
+
+  process.stdout.write(
+    `Docker office artifact readers verified: run=${result.runId} image=${result.image} ` +
       `container=${result.container} network=none configuredUser=dsh ` +
       `readback=${result.stdout.replace(/\r?\n$/, '')} cleanup=complete\n`,
   );
