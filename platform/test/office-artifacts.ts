@@ -234,11 +234,8 @@ function sheetEvidence(value: unknown) {
   assert(Array.isArray(charts), 'office-xlsx-charts');
   const found = charts.map((chart) => {
     const { part, kinds } = fields(chart, 'kinds,part', 'office-xlsx-charts');
-    assert(typeof part === 'string' && Array.isArray(kinds), 'office-xlsx-charts');
-    assert(
-      kinds.every((kind) => typeof kind === 'string'),
-      'office-xlsx-charts',
-    );
+    const texts = Array.isArray(kinds) && kinds.every((kind) => typeof kind === 'string');
+    assert(typeof part === 'string' && texts, 'office-xlsx-charts');
     return { part, kinds };
   });
   return { name, rows, charts: found };

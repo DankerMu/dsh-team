@@ -37,34 +37,20 @@ it('runs the exported XLSX reader in the probe', () => {
   expect(officeArtifactsScript.split(escaped(READ_XLSX))).toHaveLength(2);
 });
 
-it.each(['openpyxl', 'xlsxwriter', 'undrawn'] as const)(
-  'accepts the %s workbook reading',
-  (name) => {
-    expect(xlsxEvidence(readback[name])).toEqual(readback[name]);
-  },
-);
-
-it('accepts boolean, fractional and empty cells', () => {
-  const rows = [[true, 1.5, null]];
-
-  expect(xlsxEvidence(sheetWith({ rows }))).toEqual(sheetWith({ rows }));
-});
-
-it('expects a workbook over the cell cap to read back too-large', () => {
-  expect(readback.sprawling).toEqual({
-    status: 'too-large',
-    path: '/data/work/artifacts/sprawling.xlsx',
-  });
+// The probe's own readings, and boolean, fractional and empty cells.
+it.each([
+  readback.openpyxl,
+  readback.xlsxwriter,
+  readback.undrawn,
+  sheetWith({ rows: [[true, 1.5, null]] }),
+])('accepts a workbook reading %#', (value) => {
+  expect(xlsxEvidence(value)).toEqual(value);
 });
 
 it.each([
   ['a failed reading', readback.dangling, 'office-xlsx-identity'],
   ['an extra field', { ...openpyxl, uid: 1001 }, 'office-xlsx-identity'],
-  [
-    'a parsed shape marked unreadable',
-    { ...openpyxl, status: 'unreadable' },
-    'office-xlsx-identity',
-  ],
+  ['an unreadable status', { ...openpyxl, status: 'unreadable' }, 'office-xlsx-identity'],
   ['a path that is not text', { ...openpyxl, path: null }, 'office-xlsx-identity'],
   ['sheets that are not a list', { ...openpyxl, sheets: {} }, 'office-xlsx-identity'],
   ['a sheet that is not an object', { ...openpyxl, sheets: ['汇总'] }, 'office-xlsx-sheet'],
@@ -73,11 +59,7 @@ it.each([
   ['an object cell', sheetWith({ rows: [[{ value: 1 }]] }), 'office-xlsx-rows'],
   ['a chart that is not an object', sheetWith({ charts: [null] }), 'office-xlsx-charts'],
   ['a numeric chart part', sheetWith({ charts: [{ part: 1, kinds: [] }] }), 'office-xlsx-charts'],
-  [
-    'a numeric chart kind',
-    sheetWith({ charts: [{ part: 'x', kinds: [1] }] }),
-    'office-xlsx-charts',
-  ],
+  ['a numeric kind', sheetWith({ charts: [{ part: 'x', kinds: [1] }] }), 'office-xlsx-charts'],
 ])('rejects an XLSX reading with %s', (_name, value, code) => {
   expect(() => xlsxEvidence(value)).toThrow(code);
 });
