@@ -1,8 +1,10 @@
 import { expect, it } from 'vitest';
 import {
+  docxEvidence,
   officeChildReady,
   officeDocxEvidence,
   officeTurnEvidence,
+  selectedPreset,
 } from './office-writer-oracle.ts';
 
 const NOTICE = {
@@ -72,6 +74,22 @@ it.each([
   { change: { paragraphs: [1] }, code: 'office-docx-text' },
 ])('names the first broken DOCX property: $code %#', ({ change, code }) => {
   expect(() => officeDocxEvidence({ ...PARSED, ...change }, NOTICE)).toThrow(code);
+});
+
+it('reads any parsed DOCX without binding it to a notice', () => {
+  const reading = { ...PARSED, uid: 0, paragraphs: ['任意内容'] };
+
+  expect(docxEvidence(reading)).toEqual(reading);
+});
+
+it.each([
+  { change: { status: 'unreadable' }, code: 'office-docx-identity' },
+  { change: { path: null }, code: 'office-docx-identity' },
+  { change: { bytes: 0 }, code: 'office-docx-size' },
+  { change: { sha256: 'A'.repeat(64) }, code: 'office-docx-hash' },
+  { change: { paragraphs: 'text' }, code: 'office-docx-text' },
+])('rejects a DOCX reading with a broken $code', ({ change, code }) => {
+  expect(() => docxEvidence({ ...PARSED, ...change })).toThrow(code);
 });
 
 const PROMPT = '请生成指定通知 DOCX。';
@@ -164,6 +182,26 @@ it.each([
   },
 ])('names the first broken writer history property: $code %#', ({ events, change, code }) => {
   expect(() => officeTurnEvidence(history(events, change))).toThrow(code);
+});
+
+it('reads the preset a multi-turn Session selected before its first turn', () => {
+  const second = [
+    { type: 'turn/start', data: { turn: 2 } },
+    { type: 'turn/end', data: { turn: 2 } },
+  ];
+  const events = [...writerEvents(0), OTHER_PRESET, ...EVENTS.slice(2), ...second];
+
+  expect(selectedPreset(history(events))).toBe('office-general');
+});
+
+it.each([
+  { events: writerEvents(0, 1, 1, 2, 3), code: 'office-turn-count' },
+  { events: writerEvents(0, 1, 3), code: 'office-turn-count' },
+  { events: writerEvents(0, 2, 1, 3), code: 'office-preset-selection' },
+  { events: EVENTS, change: { hasMore: true }, code: 'office-history-incomplete' },
+  { events: EVENTS, change: { cursor: 99 }, code: 'office-history-incomplete' },
+])('rejects a preset selection record: $code %#', ({ events, change, code }) => {
+  expect(() => selectedPreset(history(events, change))).toThrow(code);
 });
 
 it.each([
