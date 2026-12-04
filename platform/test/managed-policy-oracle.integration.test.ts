@@ -241,6 +241,34 @@ it('rejects a named office preset whose version differs from its manifest versio
   }).toThrow('Invalid managed policy runtime observation');
 });
 
+it('judges each office preset against its own id in officeVersions', () => {
+  const office = (id: string, name: string, version: string) => ({
+    ...OFFICE_RUNTIME.presets[0],
+    id,
+    office: { ...OFFICE_METADATA, name, version },
+  });
+  const observation = (general: string, writer: string) => ({
+    ...OFFICE_RUNTIME,
+    presets: [
+      office('office-general', '综合办公', general),
+      office('office-writer', '公文与材料写作', writer),
+    ],
+  });
+  const expected = {
+    ...OFFICE_EXPECTED,
+    presetIds: ['office-general', 'office-writer'],
+    officeNames: { 'office-general': '综合办公', 'office-writer': '公文与材料写作' },
+    officeVersions: { 'office-general': '1.1.0', 'office-writer': '1.2.0' },
+  };
+
+  expect(() => {
+    assertManagedPolicyRuntime(observation('1.1.0', '1.2.0'), expected);
+  }).not.toThrow();
+  expect(() => {
+    assertManagedPolicyRuntime(observation('1.2.0', '1.1.0'), expected);
+  }).toThrow('Invalid managed policy runtime observation');
+});
+
 it.each([
   { id: 'unexpected-office' },
   { description: '' },
