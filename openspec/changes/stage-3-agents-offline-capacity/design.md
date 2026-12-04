@@ -72,7 +72,7 @@ Skill 按 Agent 分目录：每个专业 Agent 的 `customSkillDirs` 只指向 `
 
 ### 3. 每个 Agent 自带版本，内容变了必须升版本（`agent-version`）
 
-新增 `plugins/office-agents/agents.json`，是十个 Agent 元数据的唯一来源：`id`、中文名、职责、`version`（semver）、`disableable`（只有 `office-general` 为 `false`）、`skillDirs`（它挂载的 `skills/` 下子目录）和 `digest`。`digest` 是该预设内容的 sha256：它在 `cordis.patch.yml` 里的整行，加上 `skillDirs` 所列目录下的全部文件。
+新增 `plugins/office-agents/agents.json`，是十个 Agent 元数据的唯一来源：`id`、中文名、职责、`version`（semver）、`disableable`（只有 `office-general` 为 `false`）、`skillDirs`（它挂载的 Skill 目录，相对 bundle 根：`skills` 或 `skills/<子目录>`）和 `digest`。`digest` 是该预设内容的 sha256：它在 `cordis.patch.yml` 里的整行，加上 `skillDirs` 所列目录下的全部文件。
 
 - 单元测试（`plugins/office-agents/`）重新计算每个 `digest`，不一致即失败，所以内容一改就必须动清单；同时核对清单的 id 集合与 `cordis.patch.yml` 里的预设集合完全相同，并核对每个预设行的 `customSkillDirs` 恰为它的 `skillDirs`。
 - `pnpm lint:pr <base> <head>` 在 PR 范围上检查：某个 Agent 的 `digest` 变了而 `version` 没有按 semver 变大，则失败。拒绝样例加入 `scripts/test-guardrails.sh`。
