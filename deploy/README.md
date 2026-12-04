@@ -36,6 +36,10 @@ HTTPS acceptance requires host `openssl` for ephemeral SAN certificates and adds
 
 Required evidence is actual health200, real TTY administrator creation without input leakage, authenticated model configuration and fresh employee startup, native DSH HTTP200/WebSocket101, same-path mounts and unpublished instance ports. Native entry also covers transfer through the gateway over `node:http`: the combined plugin script is gzip-encoded only when requested (decoded bytes equal the identity body), `/plugins/events` stays an uncompressed event stream, and the HTML-named hashed `/assets/` entry script gains the gateway's `private, max-age=31536000, immutable` while the HTML, the event stream and the combined plugin script (DSH's own `public` immutable header) do not; the gateway applies that header to every Vite-hashed DSH `/assets/` js/css/font file (GET/HEAD 200, no query, no upstream `Cache-Control`). This is transport/entry evidence, not browser rendering or provider inference. Both standalone `pnpm test:deploy` and the original full `pnpm test:docker` must run on the frozen head; full discovery includes `deployment.docker.test.ts`, so the existing owner `dsh-team/docker` CI attestation covers the deployed surface rather than substituting a historical Docker pass. Final inventories include the fixed platform name, `dsh-team-documentserver`, `dsh-team-documentserver-net` and `dsh-team-compose-*` helpers as well as existing owned prefixes.
 
+## Offline package import
+
+`deploy/import.sh [--verify-only] <package-dir>` checks every file of an offline package against its `manifest.sha256` (no missing, unlisted or altered file) and the fixed `images.json` layout before any `docker` call, then loads the three image archives and requires each tag's image ID to equal the manifest or config digest `images.json` records. `--verify-only` stops after the checks without calling `docker`.
+
 ## Evidence required: Compose deployment
 
 Verify with: Delivered Compose and real images, external HTTP/WebSocket plus container CLI PTY. Command: `pnpm test:deploy`.
