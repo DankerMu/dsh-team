@@ -48,8 +48,9 @@ def load(path):
     return data
 `;
 
-// A reader runs as `/usr/bin/python3 -I -c <reader> <path>` and prints one ASCII JSON object:
-// `parsed`, or a fixed failure status with the path only (no exception text, no partial result).
+// A reader runs as `/usr/bin/python3 -I -c <reader> <path>` and prints one ASCII JSON object of at
+// most 1 MiB: `parsed`, or a fixed failure status with the path only (no exception text, no
+// partial result).
 const RUN = String.raw`
 import json, sys
 def run(read):
@@ -60,6 +61,8 @@ def run(read):
         text = json.dumps({"status": failure.args[0], "path": path})
     except Exception:
         text = json.dumps({"status": "unreadable", "path": path})
+    if len(text) > 1048576:
+        text = json.dumps({"status": "too-large", "path": path})
     print(text)
 `;
 
@@ -90,6 +93,9 @@ def read(path):
         except BrokenReference:
             raise Failure("broken-reference")
     book = openpyxl.load_workbook(io.BytesIO(data), read_only=False, data_only=False)
+    # .values fills every sheet's max_row x max_column rectangle, so bound it before reading.
+    if sum(sheet.max_row * sheet.max_column for sheet in book.worksheets) > 100000:
+        raise Failure("too-large")
     return {"sheets": [{"name": sheet.title, "rows": [[cell(value) for value in row] for row in sheet.values],
                         "charts": charts[sheet.title]} for sheet in book.worksheets]}
 run(read)
@@ -130,12 +136,16 @@ shutil.copy("openpyxl.xlsx", "inflated.xlsx")
 with zipfile.ZipFile("inflated.xlsx", "a", zipfile.ZIP_DEFLATED) as package:
     package.writestr("padding.bin", bytes(4194304))
 os.symlink("openpyxl.xlsx", "linked.xlsx")
+sprawling = openpyxl.Workbook()
+sprawling.active["XFD1048576"] = 1
+sprawling.save("sprawling.xlsx")
 `;
 
 const SAMPLES = {
   ...{ openpyxl: ['xlsx', 'openpyxl.xlsx'], xlsxwriter: ['xlsx', 'xlsxwriter.xlsx'] },
   ...{ undrawn: ['xlsx', 'undrawn.xlsx'], dangling: ['xlsx', 'dangling.xlsx'] },
   ...{ linked: ['xlsx', 'linked.xlsx'], inflated: ['xlsx', 'inflated.xlsx'] },
+  sprawling: ['xlsx', 'sprawling.xlsx'],
 };
 
 /** One stdout JSON: the effective uid and every sample's reading; any error exits 1. */
@@ -186,6 +196,7 @@ export const officeArtifactsReadback = {
   dangling: failed('dangling.xlsx', 'broken-reference'),
   linked: failed('linked.xlsx', 'not-regular'),
   inflated: failed('inflated.xlsx', 'too-large'),
+  sprawling: failed('sprawling.xlsx', 'too-large'),
   errors: {},
 };
 

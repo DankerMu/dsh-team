@@ -44,15 +44,35 @@ it.each(['openpyxl', 'xlsxwriter', 'undrawn'] as const)(
   },
 );
 
+it('accepts boolean, fractional and empty cells', () => {
+  const rows = [[true, 1.5, null]];
+
+  expect(xlsxEvidence(sheetWith({ rows }))).toEqual(sheetWith({ rows }));
+});
+
+it('expects a workbook over the cell cap to read back too-large', () => {
+  expect(readback.sprawling).toEqual({
+    status: 'too-large',
+    path: '/data/work/artifacts/sprawling.xlsx',
+  });
+});
+
 it.each([
   ['a failed reading', readback.dangling, 'office-xlsx-identity'],
   ['an extra field', { ...openpyxl, uid: 1001 }, 'office-xlsx-identity'],
+  [
+    'a parsed shape marked unreadable',
+    { ...openpyxl, status: 'unreadable' },
+    'office-xlsx-identity',
+  ],
+  ['a path that is not text', { ...openpyxl, path: null }, 'office-xlsx-identity'],
   ['sheets that are not a list', { ...openpyxl, sheets: {} }, 'office-xlsx-identity'],
   ['a sheet that is not an object', { ...openpyxl, sheets: ['汇总'] }, 'office-xlsx-sheet'],
   ['an unnamed sheet', sheetWith({ name: null }), 'office-xlsx-sheet'],
   ['a ragged row', sheetWith({ rows: [['部门', '金额'], ['财务部']] }), 'office-xlsx-rows'],
   ['an object cell', sheetWith({ rows: [[{ value: 1 }]] }), 'office-xlsx-rows'],
   ['a chart that is not an object', sheetWith({ charts: [null] }), 'office-xlsx-charts'],
+  ['a numeric chart part', sheetWith({ charts: [{ part: 1, kinds: [] }] }), 'office-xlsx-charts'],
   [
     'a numeric chart kind',
     sheetWith({ charts: [{ part: 'x', kinds: [1] }] }),
