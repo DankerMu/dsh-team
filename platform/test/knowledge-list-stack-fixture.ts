@@ -3,12 +3,13 @@ import { expect } from 'vitest';
 import { SEED_DATASETS } from '../../scripts/seed-stack.mjs';
 import { scopeSession } from './knowledge-scope-stack-fixture.ts';
 import type { ScopeSelection } from './knowledge-scope-stack-fixture.ts';
-import { callsNamed, resultOf, searchScenario } from './knowledge-search-stack-fixture.ts';
+import { searchScenario } from './knowledge-search-stack-fixture.ts';
 import type {
   SearchEvidence,
   SearchResult,
   SearchScenario,
 } from './knowledge-search-stack-fixture.ts';
+import { callsNamed, resultOf } from './native-history.ts';
 import { sessionEvents } from './owned-completion-fixture.ts';
 import { POLICIES } from './ragflow-stack-fixture.ts';
 import type { StackBrowserEvidence } from './stack-browser-fixture.ts';

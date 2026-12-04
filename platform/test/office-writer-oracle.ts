@@ -11,10 +11,14 @@ interface OfficeNotice {
   date: string;
 }
 
-export function officeDocxEvidence(value: unknown, expected: OfficeNotice) {
+/** A parsed DOCX reading (office-docx-fixture.ts READ_DOCX): identity, size, hash, paragraphs. */
+export function docxEvidence(value: unknown) {
   const parsed = record(value);
   assert(
-    parsed.status === 'parsed' && parsed.path === expected.path && parsed.uid === 1001,
+    parsed.status === 'parsed' &&
+      typeof parsed.path === 'string' &&
+      typeof parsed.uid === 'number' &&
+      Number.isSafeInteger(parsed.uid),
     'office-docx-identity',
   );
   assert(
@@ -30,17 +34,32 @@ export function officeDocxEvidence(value: unknown, expected: OfficeNotice) {
   );
   assert(
     Array.isArray(parsed.paragraphs) &&
-      parsed.paragraphs.every((text: unknown) => typeof text === 'string'),
+      parsed.paragraphs.every((text: unknown): text is string => typeof text === 'string'),
     'office-docx-text',
   );
-  const text = parsed.paragraphs.join('\n').replace(/\s/gu, '');
+  const { paragraphs } = parsed;
+  return {
+    status: 'parsed',
+    path: parsed.path,
+    uid: parsed.uid,
+    bytes: parsed.bytes,
+    sha256: parsed.sha256,
+    paragraphs,
+  };
+}
+
+export function officeDocxEvidence(value: unknown, expected: OfficeNotice) {
+  const parsed = record(value);
+  assert(parsed.path === expected.path && parsed.uid === 1001, 'office-docx-identity');
+  const { bytes, sha256, paragraphs } = docxEvidence(parsed);
+  const text = paragraphs.join('\n').replace(/\s/gu, '');
   const fields = { title: false, addressee: false, matter: false, issuer: false, date: false };
   for (const field of ['title', 'addressee', 'matter', 'issuer', 'date'] as const) {
     const wanted = expected[field].replace(/\s/gu, '');
     fields[field] = wanted !== '' && text.includes(wanted);
   }
   assert(Object.values(fields).every(Boolean), 'office-docx-content');
-  return { path: expected.path, bytes: parsed.bytes, sha256: parsed.sha256, fields };
+  return { path: expected.path, bytes, sha256, fields };
 }
 
 // Mode-agnostic: DSH 0.2.1 in-process children are continuable; 0.2.0 delegated one-shot.
@@ -76,7 +95,10 @@ interface OfficeDelegation {
   contribution: unknown;
 }
 
-function historyEvents(input: OfficeHistory) {
+type HistoryRecords = Pick<OfficeHistory, 'records' | 'cursor' | 'hasMore'>;
+
+/** The events of a complete native history read: every record, in order, none still pending. */
+export function historyEvents(input: HistoryRecords) {
   const events = input.records.map((row) => record(record(row).event));
   assert(
     !input.hasMore &&
@@ -85,6 +107,22 @@ function historyEvents(input: OfficeHistory) {
     'office-history-incomplete',
   );
   return events;
+}
+
+/**
+ * The preset of a Session's one `agent-preset/selected`, which precedes its first `turn/start`;
+ * later turns are legal. Callers must expect `office-turn-count` where a child inherits its
+ * parent's preset (no selection record) or a root switches presets before its first turn.
+ */
+export function selectedPreset(input: HistoryRecords) {
+  const events = historyEvents(input);
+  const selected = events.filter((event) => event.type === 'agent-preset/selected');
+  const start = events.find((event) => event.type === 'turn/start');
+  assert(selected.length === 1 && start !== undefined, 'office-turn-count');
+  const selection = record(selected[0]);
+  const preset = record(selection.data).agentPreset;
+  assert(Number(selection.seq) < Number(start.seq), 'office-preset-selection');
+  return preset;
 }
 
 function childLineage(delegation: OfficeDelegation, events: Record<string, unknown>[]) {
@@ -318,26 +356,18 @@ function childContribution(
 export function officeTurnEvidence(input: OfficeHistory & { delegation?: OfficeDelegation }) {
   const events = historyEvents(input);
   assert(input.preset === 'office-writer', 'office-preset-binding');
-  const selected = events.filter((event) => event.type === 'agent-preset/selected');
   const starts = events.filter((event) => event.type === 'turn/start');
   const prompts = events.filter(
     (event) => event.type === 'user/message' && record(record(event.data).source).kind === 'user',
   );
   const ends = events.filter((event) => event.type === 'turn/end');
-  assert(
-    selected.length === 1 && starts.length === 1 && prompts.length === 1 && ends.length === 1,
-    'office-turn-count',
-  );
-  const selection = record(selected[0]);
+  assert(starts.length === 1 && prompts.length === 1 && ends.length === 1, 'office-turn-count');
+  assert(selectedPreset(input) === 'office-writer', 'office-preset-selection');
+  const selection = record(events.find((event) => event.type === 'agent-preset/selected'));
   const start = record(starts[0]);
   const prompt = record(prompts[0]);
   const end = record(ends[0]);
   const turn = record(start.data).turn;
-  assert(
-    record(selection.data).agentPreset === 'office-writer' &&
-      Number(selection.seq) < Number(start.seq),
-    'office-preset-selection',
-  );
   const message = record(prompt.data);
   assert(typeof turn === 'number' && Number.isSafeInteger(turn), 'office-turn-identity');
   assert(
