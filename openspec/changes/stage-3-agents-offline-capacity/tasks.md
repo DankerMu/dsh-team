@@ -103,12 +103,38 @@ Minimal mergeable slice: atomic - Skill 路径移动和 Dockerfile 的复制必�
 
 ## 5. 产物检查器与按 Agent 选择用例（`platform/test/`）
 
-- [ ] 5.1 `platform/test/` 新增产物检查器（DOCX 段落、XLSX 单元格与图表部件引用、PPTX 幻灯片、文件集合与 sha256 快照、原生记录里的 Skill 加载调用与子 Session 预设）及其单元测试；检查器只读真实文件和原生记录；验证：`pnpm test` 覆盖每个检查器的通过和失败样例
+- [ ] 5.1 `platform/test/` 新增产物检查器（DOCX 段落、XLSX 单元格与图表部件引用、PPTX 幻灯片、文件集合与 sha256 快照、原生记录里的 Skill 加载调用与子 Session 预设）及其单元测试；检查器只读真实文件和原生记录；验证：`pnpm test:integration platform/test/office-artifacts.integration.test.ts` 覆盖每个检查器的通过和失败样例（原写 `pnpm test`：unit 项目不收录 `platform/test/`，按 `office-delegation-outcome`、`ci-vps-identity` 的先例放进集成测试）
 - [ ] 5.2 `pnpm test:model` 接受 Agent 标识参数，只跑这些 Agent 的手动、委派和停用路由用例，不给参数跑全部；现有 writer 和委派用例改为按 Agent 注册；验证：`env -u DMXAPI_KEY pnpm test:model office-writer` 在资源创建前以既有消息失败，参数为未知标识时同样在资源创建前失败
 - [ ] 5.3 更新 `platform/test/README.md` 的 test:model 段和花费规则（`model-budget`：开发与生产同一模型、不在其他模型上重跑）；验证：giap-vps `pnpm test:model office-writer office-general` 通过且证据目录含这两个 Agent 的用例结果
 
 Suggested fixture level: expanded - 改共享真实模型验证入口的选择方式
 Minimal mergeable slice: 5.1 单独合入（检查器有单元测试，尚无调用方之外的行为变化）
+
+Risk packs (5.1): fixture level expanded（与 issue 建议一致）。selected - Canonicality（DOCX 和图表引用已有实现，只能复用或合并为一份）、测试证据（读取器必须在真实文件字节上证明通过和失败，不能只对手写 JSON 测判定函数）、Legacy compatibility（#781 的 office 库探针读回不变）。not selected - Auth / permissions、镜像、运行时代码。
+Governing invariant (5.1): 每个检查结论都来自对真实文件字节或 DSH 原生记录的读取，不采信模型回复；同一种读取（DOCX 段落、OOXML 关系引用、子 Session 预设）在仓库里只有一份实现。
+Build shape (5.1):
+
+- 新文件 `platform/test/office-artifacts.ts`，集成测试 `platform/test/office-artifacts.integration.test.ts`，样例目录 `platform/test/office-artifacts/`（`report.xlsx`、`deck.pptx`、`README.md`，README 写明生成镜像、库版本、生成脚本全文、日期，以及每个文件的字节数和 sha256，格式照 `platform/test/office-legacy/README.md`）。
+- 读取器是导出的 Python 源码字符串，只用标准库（`zipfile`、`xml.etree.ElementTree`、`hashlib`、`os`、`json`），同一份源码在测试里由宿主 `python3 -I -c <源码> <路径>` 运行，在真实模型用例里由容器 `/usr/bin/python3 -I` 运行；文件以 `O_NOFOLLOW` 打开，必须是常规文件，压缩大小和解压总量设上限（照 `office-docx-fixture.ts` 的 `READ_DOCX`），失败时非零退出、stderr 一行原因，不输出部分结果。每个读取器配一个与 `officeDocxReadScript` 同形的脚本构造函数，供以后经容器 `exec` 调用。
+  - XLSX：按 `xl/workbook.xml` 的 `sheets` 顺序和工作簿关系找到每个工作表，输出 `{"sheets": [{"name", "rows", "charts"}]}`。`rows` 是按行号、列号排列的单元格值：共享字符串和内联字符串为字符串，数值为 JSON 数字，空单元格为 `null`，补齐到该行最大列。`charts` 是从工作表 `drawing` 关系经 drawing 关系到达的图表部件，每项 `{"part", "kinds"}`，`kinds` 为图表部件 `plotArea` 下的图表元素本地名（如 `barChart`）。
+  - 关系跟随（`referenced(part, tag)`：读该部件的 `_rels`，按元素 `r:id` 解析目标并规范化路径）只实现一次：XLSX 读取器用它，`office-libraries-fixture.ts` 的 openpyxl 段改为嵌入同一段源码，读回字节不变（`officeLibrariesReadback` 不改）。
+  - PPTX：按 `ppt/presentation.xml` 的 `sldIdLst` 顺序经关系找到幻灯片，输出 `{"slides": [{"title", "texts"}]}`。`title` 是占位符类型为 `title` 或 `ctrTitle` 的形状的文字（没有则 `null`），`texts` 是全部形状按段落拼接的文字。
+  - 文件集合：输出给定目录下全部条目 `{"path", "kind", "size", "sha256"}`，按路径排序；`kind` 为 `file`、`dir`、`symlink` 或 `other`，不跟随符号链接，只有 `file` 有 `sha256`。
+- TypeScript 判定函数（纯函数，输入是读取器的 JSON 或 `session/page` 返回的 `records`，形如 `{event: {type, seq, data}}`），对形状做封闭校验，不合形状即抛错：`xlsxEvidence`、`pptxEvidence`、`fileSetEvidence`；`diffFileSets(before, after)` 返回 `{added, removed, changed}`；`skillLoads(records)` 返回成功加载的 Skill 名：`tool/call` 的 `data.name === 'skill'`、`data.arguments` 解析为恰好 `{name}`（DSH 0.2.1-rc.2 `@deepseek-ai/dsh-tool-skill` `lib/index.js:787-796`），且有 `data.message.toolCallId` 等于其 `callId`、`isError` 为 `false` 的 `tool/result`；`childPreset(records)` 返回子 Session 自己记录里唯一一条 `agent-preset/selected` 的 `data.agentPreset`，它的 `seq` 必须早于 `subagent/descriptor` 和 `turn/start`，否则抛错。
+- DOCX 不新写：段落读取用现有 `READ_DOCX`/`officeDocxReadScript`，判定用 `officeDocxEvidence`，通过和失败样例已在 `office-writer.integration.test.ts`。
+- `childPreset` 的规则与 `office-delegation-host.mjs:308-315` 相同；后者在容器内直接读进程内 Session 对象、不能导入宿主 TypeScript，本 PR 不合并两者，并在两处各加一行注释互相指向。
+  Sibling surfaces (5.1): `office-libraries-fixture.ts`（只换关系跟随的来源）、`office-libraries.integration.test.ts`（不改，仍通过）、`office-docx-fixture.ts`、`office-writer-oracle.ts`、`office-delegation-host.mjs`（只加注释）；`vitest.config.ts`、`knip.json` 不改。新导出都要被集成测试导入，否则 knip 会报。
+  Must preserve (5.1): `pnpm test:model` 的入口与选择方式（5.2）、现有用例、`officeLibrariesReadback`、镜像。
+  Required evidence (5.1):
+
+- ① 样例：父会话用当前主干的用户镜像（openpyxl 3.0.9、python-pptx 1.0.2）生成 `report.xlsx`（工作表 `汇总`：`部门`/`金额`、`财务部`/1200、`人事部`/800，一张柱状图）和 `deck.pptx`（三页，标题 `季度汇报`、`工作进展`、`下步计划`），测试核对两者的 sha256。
+- ② 通过：`pnpm test:integration platform/test/office-artifacts.integration.test.ts` 通过，读取器在样例上的输出与测试里的精确期望相等；文件集合读取器在测试自建的临时目录上（含子目录、符号链接）输出精确期望；`diffFileSets`、`skillLoads`、`childPreset` 各有通过样例。
+- ③ 失败（每项单独一个用例，在临时副本上用 Python `zipfile` 改出）：删掉工作表的 drawing 关系后 `charts` 为空且判定失败；改一个共享字符串后单元格值不同；从 `sldIdLst` 删掉一页后页数为 2；把路径换成指向样例的符号链接时读取器非零退出；`skillLoads` 在结果 `isError: true`、参数多一个字段、没有对应结果时都不计入；`childPreset` 在两条选择记录、选择晚于 `turn/start` 时抛错；`diffFileSets` 报出增加、删除和内容改变。
+- ④ 回归：`pnpm test:integration platform/test/office-libraries.integration.test.ts platform/test/office-writer.integration.test.ts` 通过；`pnpm check` 退出 0。
+- ⑤ giap-vps：`pnpm lane:vps`（改了 `platform/test/` 下的非 Markdown 文件，且 `office-libraries-fixture.ts` 的探针在 `user-image.docker.test.ts` 里运行，读回必须仍精确相等）；不需要真实模型（没有调用方）。
+
+Non-goals (5.1): 5.2 的按 Agent 选择、5.3 的 README、任何调用方（第 7、8 组）、知识 Agent 的检索调用查询（8.4 自己加）、改镜像。
+Review focus (5.1): 读取器是否只靠标准库且宿主与容器同一份源码；关系跟随是否只剩一份；失败用例是否因所述原因失败；`skillLoads` 是否要求成功结果而不是只看调用。
 
 ## 6. 受信模型通道传递 Agent 选择（`scripts/ci-vps-run.mjs`、`scripts/ci-vps-owner.mjs`、`scripts/ci-vps-invoke.mjs`）
 
