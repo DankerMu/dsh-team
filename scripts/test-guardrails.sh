@@ -689,6 +689,9 @@ agents_new="$(writer 0.9.9 "$d3")" range_case range_agents expect_reject "PR ran
 agents_new="$(writer 0.9.9 "$d2")" range_case range_agents expect_reject "PR range (only a lower version)" \
   "lint:pr: agent office-writer version decreased (1.0.0 -> 0.9.9)"
 agents_new="$(writer 1.0 "$d3")" range_case range_agents expect_reject "PR range (version 1.0)" "$unreadable_agents"
+agents_old="$(agents_doc office-general 1.0.0 "$d1" Office_Writer 1.0.0 "$d2")" \
+  agents_new="$(agents_doc office-general 1.0.0 "$d1" Office_Writer 1.0.1 "$d3")" \
+  range_case range_agents expect_reject "PR range (agent id Office_Writer)" "$unreadable_agents"
 agents_new="$(agents_doc office-general 1.0.0 "$d1" office-writer 1.0.0 "$d2" office-writer 1.0.1 "$d3")" \
   range_case range_agents expect_reject "PR range (duplicate agent id)" "$unreadable_agents"
 agents_new="$(printf '%s' "$sample_agents" | sed 's/,"digest":"[0-9]*"}/}/')" \
@@ -752,6 +755,15 @@ agents_subject="$long_subject" agents_new="$(writer 1.0.0 "$d3")" range_case ran
   "PR range (overlong subject beside an agent change)" "subject-max-length"
 agents_subject="$long_subject" agents_new="$(writer 1.0.0 "$d3")" range_case range_agents expect_reject \
   "PR range (agent change beside an overlong subject)" "lint:pr: agent office-writer $higher (1.0.0 -> 1.0.0)"
+# One commit breaks both naming and the version gate: neither hides the other.
+range_agents_suffix() {
+  agents_base && agents_write "$(writer 1.0.0 "$d3")" && mkdir -p platform/src &&
+    printf 'fixture\n' >platform/src/session_v2.ts &&
+    git add -- "$agents_file" platform/src/session_v2.ts && fixture_commit "feat(platform): add a session fixture"
+}
+range_case range_agents_suffix expect_reject "PR range (session_v2.ts beside an agent change)" "forbidden naming suffix"
+range_case range_agents_suffix expect_reject "PR range (agent change beside session_v2.ts)" \
+  "lint:pr: agent office-writer $higher (1.0.0 -> 1.0.0)"
 
 # Unreadable ranges fail closed with the fixed reason; never read as empty.
 if ! orphan="$(printf 'chore: unrelated root\n' |
