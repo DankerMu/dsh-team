@@ -5,19 +5,19 @@
       "id": "office-general",
       "name": "综合办公",
       "description": "理解办公任务、选择专业能力、核对并汇总结果",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "disableable": false,
-      "skillDirs": ["skills"],
-      "digest": "42c1cbdf99e08cc2fc57ceca77d059bbe2def021efafeb83724addffa018daa0"
+      "skillDirs": ["skills/shared"],
+      "digest": "36444ecd952ca166dae84639bc7f6b8967785d88cc0d924235b4efc1396ca0b6"
     },
     {
       "id": "office-writer",
       "name": "公文与材料写作",
       "description": "起草和修订中文通知、请示、说明及材料，遵循用户提供的模板",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "disableable": true,
-      "skillDirs": ["skills"],
-      "digest": "045c62fb2f428b82acf5e28f12c5e3dcf274b7a2c641cf519d399110a7d23200"
+      "skillDirs": ["skills/shared"],
+      "digest": "20c429087be18388b299bf9485bab7e479f857c8f35a20b74bd9c84c23c28835"
     }
   ]
 }

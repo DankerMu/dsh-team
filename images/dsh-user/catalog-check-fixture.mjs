@@ -158,7 +158,14 @@ export function imageTree(registered = true) {
     // Delivered files are read-only, like the image's COPY --chmod=0444.
     chmodSync(join(root, OPT, id, 'index.js'), 0o444);
   }
-  write(root, `${OPT}/office-agents/skills/official-writing/SKILL.md`, '# 公文写作\n');
+  write(root, `${OPT}/office-agents/skills/shared/official-writing/SKILL.md`, '# 公文写作\n');
+  // The repository manifest and presets, as the image copies them for `catalog-check.mjs agents`.
+  for (const name of ['agents.json', 'cordis.patch.yml'])
+    write(
+      root,
+      `${OPT}/office-agents/${name}`,
+      readFileSync(join(repository, 'plugins/office-agents', name), 'utf8'),
+    );
   // A third-party entry carries its nested dependency closure, which is never a catalog item.
   write(root, `${OPT}/dsh-better-sidebar/node_modules/@deepseek-ai/schemastery/package.json`, {
     name: '@deepseek-ai/schemastery',

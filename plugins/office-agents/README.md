@@ -51,9 +51,11 @@ because no `send_message` is needed to obtain the result. General's persona
 asks it to verify the real file after that settlement and not to claim
 completion before receiving it.
 
-The image copies `package.json`, `docx-construction.js`, `cordis.patch.yml`
-and `skills/official-writing/SKILL.md` into the canonical root-owned, mode `0444`
-copy `/opt/dsh-team/office-agents/`. `catalog-check.mjs register` then copies it to
+The image copies `package.json`, `docx-construction.js`, `cordis.patch.yml`,
+`agents.json` and the whole `skills/` directory into the canonical root-owned copy
+`/opt/dsh-team/office-agents/` (files `0444`, directories `0555`);
+`catalog-check.mjs agents` fails the build unless `agents.json` lists exactly the
+`cordis.patch.yml` preset ids in order. `catalog-check.mjs register` then copies it to
 `$DSH_HOME/profiles/web/node_modules/@dsh-team/office-agents/` (uid1001, files
 `0644`, directories `0755`), records `file:/opt/dsh-team/office-agents` in the
 profile `dependencies` and selects the bundle after the released base/Web bundles,
@@ -97,8 +99,8 @@ associated skills. No test-side preset or model request supplies this evidence.
 
 The existing `managed-policy-observer.js` is the deployed eight-field checker:
 it checks native ID/name/role, mounted persona instruction, actual scoped tools,
-successfully loaded model-invocable skill bodies, installed package version
-(shared by both presets), and native Loader enabled state. Instruction/skill
+successfully loaded model-invocable skill bodies, the preset's version in the
+registered copy's `agents.json`, and native Loader enabled state. Instruction/skill
 hashes retain readable-body identity, not proof of model adherence. The oracle
 rejects missing required capabilities or metadata and any network tool, both
 before and after employee edits/restart. Unrelated tool-less presets remain valid.
