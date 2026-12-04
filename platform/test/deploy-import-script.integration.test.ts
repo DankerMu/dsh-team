@@ -107,44 +107,32 @@ function run(root: string, args: string[], idMap: Record<string, string> = {}, f
 
 type Mutation = (dir: string) => void;
 type Change = (text: string) => string;
-const steps =
-  (...mutations: Mutation[]): Mutation =>
-  (dir) => {
-    for (const mutate of mutations) mutate(dir);
-  };
-const put =
-  (path: string, body = ''): Mutation =>
-  (dir) => {
-    writeFileSync(join(dir, path), body);
-  };
-const edit =
-  (path: string, change: Change): Mutation =>
-  (dir) => {
-    writeFileSync(join(dir, path), change(readFileSync(join(dir, path), 'utf8')));
-  };
-const remove =
-  (path: string): Mutation =>
-  (dir) => {
-    rmSync(join(dir, path));
-  };
-const link =
-  (path: string): Mutation =>
-  (dir) => {
-    symlinkSync('user.tar', join(dir, path));
-  };
+const put = (path: string, body: string) => (dir: string) => {
+  writeFileSync(join(dir, path), body);
+};
+const edit = (path: string, change: Change) => (dir: string) => {
+  writeFileSync(join(dir, path), change(readFileSync(join(dir, path), 'utf8')));
+};
+const remove = (path: string) => (dir: string) => {
+  rmSync(join(dir, path));
+};
+const link = (path: string) => (dir: string) => {
+  symlinkSync('user.tar', join(dir, path));
+};
 const manifest = (change: Change) => edit(M, change);
 const append = (line: string) => manifest((text) => `${text}${line}`);
 const firstLine = (text: string) => text.slice(0, text.indexOf('\n') + 1);
 /** Rewrites images.json and its manifest digest, so only the layout check can reject it. */
-const reseal = (json: string) =>
-  steps(
-    put('images.json', json),
-    manifest((t) => t.replace(sha256(imagesJson()), sha256(json))),
-  );
-const noImagesJson = steps(
-  remove('images.json'),
-  manifest((t) => t.replace(/^.* images.json\n/m, '')),
-);
+const reseal = (json: string) => (dir: string) => {
+  put('images.json', json)(dir);
+  manifest((t) => t.replace(sha256(imagesJson()), sha256(json)))(dir);
+};
+/** Removes a file together with its manifest line. */
+const unlist = (path: string) => (dir: string) => {
+  const line = `${sha256(readFileSync(join(dir, path), 'utf8'))}  ${path}\n`;
+  manifest((t) => t.replace(line, ''))(dir);
+  remove(path)(dir);
+};
 const userByte = edit('images/user.tar', (t) => `${t.slice(0, -1)}X`);
 const upperHex = manifest((t) => t.replace(/^\S+/, (hex) => hex.toUpperCase()));
 const otherSha12 = reseal(imagesJson({ ...TAGS, user: 'dsh-team-user:0123456789ac' }));
@@ -173,12 +161,13 @@ it('verifies a sound package without calling docker under --verify-only', () => 
 it.each<[string, Mutation, string]>([
   ['a changed archive byte', userByte, 'digest mismatch: images/user.tar'],
   ['a deleted listed file', remove(FONT), `missing ${FONT}`],
-  ['an unlisted file', put('extra.txt'), 'unlisted extra.txt'],
+  ['an unlisted file', put('extra.txt', ''), 'unlisted extra.txt'],
   ['a symlink', link('images/link.tar'), 'not a regular file: images/link.tar'],
-  ['a file name with a newline', put('a\nb'), 'a file name contains a newline'],
-  ['a file name with a control byte', put('a\u0001b'), 'package: forbidden byte in a path'],
+  ['a file name with a newline', put('a\nb', ''), 'a file name contains a newline'],
+  ['a file name with a control byte', put('a\u0001b', ''), 'package: forbidden byte in a path'],
   ['no manifest.sha256', remove(M), `missing ${M}`],
-  ['no images.json', noImagesJson, 'missing images.json'],
+  ['no images.json', unlist('images.json'), 'missing images.json'],
+  ['no archive at all', unlist('images/user.tar'), 'missing images/user.tar'],
   ['an empty manifest', manifest(() => ''), `${M} is empty`],
   ['a CRLF line', manifest((t) => t.replace('\n', '\r\n')), `${M}: forbidden byte`],
   ['a backslash', append(`${HEX}  a\\b\n`), `${M}: forbidden byte`],
