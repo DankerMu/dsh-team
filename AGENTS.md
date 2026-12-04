@@ -101,7 +101,7 @@ All commands route through the root `package.json` scripts. Do not invent ad-hoc
 - Trusted giap-vps lanes: `pnpm test:docker` (user image), `pnpm test:deploy` (Compose), `pnpm test:model` (real model), `pnpm --silent verify:docker start <reviewed-sha>` (durable Docker owner).
 - Parent-side exact-head VPS lane: `pnpm lane:vps <label> <sha> <branch>`, then `pnpm lane:vps:post <pr> <label>` (`scripts/README.md` § Parent-side VPS lane).
 - Local full stack: `pnpm seed:stack` seeds the local RAGFlow stack; `pnpm test:stack` runs the lane.
-- CI gates: `pnpm verify:docker-evidence` (Docker evidence), `pnpm lint:ci` (event concurrency), `pnpm lint:pr <base> <head>` (PR commit messages and added paths).
+- CI gates: `pnpm verify:docker-evidence` (Docker evidence), `pnpm lint:ci` (event concurrency), `pnpm lint:pr <base> <head>` (PR commit messages, added paths and agent versions).
 
 ### Environment
 
@@ -263,6 +263,7 @@ Strictness profile: **L3** (see `constraints.yaml`). Levels: `advice` < `review-
 | Integration-test deadlines   | `eslint.config.mjs` (`no-restricted-syntax`)             | `pnpm lint` + pre-commit + CI                         | block       |
 | Forbidden naming, scratchpad | `.git-hooks/check-naming.sh` via `.husky/pre-commit`     | pre-commit hook + `pnpm lint:pr` in CI                | block       |
 | Conventional commits         | `commitlint.config.cjs` via `.husky/commit-msg`          | commit-msg hook + `pnpm lint:pr` in CI                | block       |
+| Agent version bump           | `plugins/office-agents/agents.json`                      | `pnpm lint:pr` in CI                                  | block       |
 | Secrets in commits           | gitleaks                                                 | pre-commit + CI                                       | block       |
 | Static security analysis     | Semgrep in `.github/workflows/ci.yml`                    | CI                                                    | block       |
 | API contract drift           | `schemas/openapi.json`                                   | `pnpm contract:check` + CI                            | block       |
