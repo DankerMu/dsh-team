@@ -126,40 +126,42 @@ Each entry has exactly these seven fields; `agents.test.js` checks them all:
 - `skillDirs`: bundle-relative, each `skills` or one level below it
   (`^skills(/[a-z0-9][a-z0-9-]*)?$`); no repeats, none inside another, each a real
   directory (not a link). The preset's `skill-filesystem` row mounts exactly these,
-  in order, as its `customSkillDirs` `!!js` paths.
+  in order, as its `customSkillDirs`; each entry must match the existing entries'
+  `!!js` expression text exactly, with only the directory name changed.
 - `digest`: the hex sha256 described below.
 
 The digest hashes frames of `<header>\n<byte length>\n<bytes>`, as `agents.test.js`
-computes it: first `preset`, over the preset's whole row (the `    - id: preset-<id>`
-line to the end of its indented block, each line ending in `\n`), then one
-`file <path>` frame per regular file under the `skillDirs`, ordered by
-bundle-relative path in JavaScript string order. `pnpm test` recomputes every
-digest and fails on a mismatch, printing the recomputed value as the expected one.
-Files are read from disk, git-ignored ones included: a stray `skills/.DS_Store`
-fails `pnpm test` locally although `git status` is clean. Delete the file;
-`git clean -fd` keeps ignored files. A symbolic link or other non-regular file
-under a skill directory fails the test. Nothing else is hashed: the registry
-default at the top of `cordis.patch.yml`, `docx-construction.js`, `package.json`
-and other files outside `skillDirs` are in no Agent's digest, so changing them
-needs no Agent version change (design decision 3).
+computes it: first a frame with header `preset` over the preset's whole row
+(the `    - id: preset-<id>` line to the end of its indented block, each line
+ending in `\n`), then one `file <path>` frame per regular file under the
+`skillDirs`, ordered by bundle-relative path in JavaScript string order.
+`pnpm test` recomputes every digest and fails on a mismatch, printing the
+recomputed value as the expected one. Files are read from disk, git-ignored ones
+included: a stray `skills/.DS_Store` fails `pnpm test` locally although
+`git status` is clean. Delete the file; `git clean -fd` keeps ignored files. A
+symbolic link or other non-regular file under a skill directory fails the test.
+Nothing else is hashed: the registry default at the top of `cordis.patch.yml`,
+`docx-construction.js`, `package.json` and other files outside `skillDirs` are
+in no Agent's digest, so changing them needs no Agent version change (design
+decision 3).
 
 When a change alters an Agent's digest, raise its `version` (semver) and record
 the new `digest`. `pnpm lint:pr` compares the `id`, `version` and `digest` of
 every Agent present both in the head's `agents.json` and in the file at each
 merge base, and rejects a changed digest at the same version and any lower
 version; it does not recompute digests. A skill directory shared by several
-Agents is in each of their digests, so changing it bumps every Agent that mounts
-it. A `git revert` of an Agent change is rejected too: bring the old content
-back under a higher version. Details and known limits: `scripts/README.md`
-§ PR gates judge the PR's own range.
+Agents is in each of their digests, so changing it requires raising the version
+of every Agent that mounts it. A `git revert` of an Agent change is rejected
+too: bring the old content back under a higher version. Details and known
+limits: `scripts/README.md` § PR gates judge the PR's own range.
 
 `preinstalled-version-pin`: the bundle's `package.json` version stays `0.3.0`
 until every existing volume has a platform sync record; Agent versions change
-only in `agents.json`. The sync rule set by design decision 12
-(`openspec/changes/stage-3-agents-offline-capacity/design.md`) treats a volume
-without a sync record as an original copy only when the package's `package.json`
-version in it equals the seed's; after a package version change, such volumes
-would be skipped.
+only in `agents.json`. The start-up sync planned by design decision 12
+(`openspec/changes/stage-3-agents-offline-capacity/design.md`, not yet
+implemented) will treat a volume without a sync record as an original copy only
+when the package's `package.json` version in it equals the seed's; after a
+package version change, such volumes would be skipped.
 
 ## Runtime environment
 
