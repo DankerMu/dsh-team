@@ -3,6 +3,7 @@ import { expect } from 'vitest';
 import type { PanelNeedles } from './knowledge-panel-stack-fixture.ts';
 import { readScope, scopeSession } from './knowledge-scope-stack-fixture.ts';
 import type { ScopeDriver, ScopeSelection, ScopeValue } from './knowledge-scope-stack-fixture.ts';
+import { callsNamed, resultOf } from './native-history.ts';
 import { sessionEvents } from './owned-completion-fixture.ts';
 import type { SessionAddress, SessionRpc } from './owned-completion-fixture.ts';
 import { until } from './stack-browser-fixture.ts';
@@ -18,26 +19,6 @@ const TOOL = 'knowledge_base_search';
 // released subagent catalog lists the child under it.
 const CHILD_TITLE = '检索知识库';
 const STARTED = /^started subagent (\S+)$/;
-
-/** The calls named `name` in a history, and the native result of one call ID. */
-export const callsNamed = (events: readonly HistoryEvent[], name: string) =>
-  events.filter((event) => event.type === 'tool/call' && dataOf(event).name === name);
-export function resultOf(events: readonly HistoryEvent[], callId: unknown) {
-  const found = events.find(
-    (event) =>
-      event.type === 'tool/result' &&
-      isRecord(dataOf(event).message) &&
-      (dataOf(event).message as Record<string, unknown>).toolCallId === callId,
-  );
-  if (found === undefined) return undefined;
-  const data = dataOf(found);
-  const message = data.message as Record<string, unknown>;
-  const content = Array.isArray(message.content) ? message.content : [];
-  const text = content
-    .map((block: unknown) => (isRecord(block) && typeof block.text === 'string' ? block.text : ''))
-    .join('');
-  return { text, meta: data.meta, isError: message.isError === true };
-}
 
 const DELEGATION_MALFORMED = 'Root subagent delegation malformed';
 

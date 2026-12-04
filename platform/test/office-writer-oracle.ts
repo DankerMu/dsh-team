@@ -76,7 +76,10 @@ interface OfficeDelegation {
   contribution: unknown;
 }
 
-function historyEvents(input: OfficeHistory) {
+type HistoryRecords = Pick<OfficeHistory, 'records' | 'cursor' | 'hasMore'>;
+
+/** The events of a complete native history read: every record, in order, none still pending. */
+export function historyEvents(input: HistoryRecords) {
   const events = input.records.map((row) => record(record(row).event));
   assert(
     !input.hasMore &&
