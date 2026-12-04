@@ -60,6 +60,20 @@ it.each([
   expect(() => officeDocxEvidence({ ...PARSED, ...change }, NOTICE)).toThrow();
 });
 
+it.each([
+  { change: { status: 'missing' }, code: 'office-docx-identity' },
+  { change: { path: '/data/work/other.docx' }, code: 'office-docx-identity' },
+  { change: { uid: 0 }, code: 'office-docx-identity' },
+  { change: { uid: 0, bytes: 0 }, code: 'office-docx-identity' },
+  { change: { bytes: 0 }, code: 'office-docx-size' },
+  { change: { bytes: 1_048_577 }, code: 'office-docx-size' },
+  { change: { sha256: '' }, code: 'office-docx-hash' },
+  { change: { paragraphs: null }, code: 'office-docx-text' },
+  { change: { paragraphs: [1] }, code: 'office-docx-text' },
+])('names the first broken DOCX property: $code %#', ({ change, code }) => {
+  expect(() => officeDocxEvidence({ ...PARSED, ...change }, NOTICE)).toThrow(code);
+});
+
 const PROMPT = '请生成指定通知 DOCX。';
 const EVENTS = [
   { type: 'session/create', data: {} },
@@ -120,6 +134,36 @@ it.each([
   { records: TURN.records.slice(1) },
 ])('rejects mismatched or incomplete native writer history %#', (change) => {
   expect(() => officeTurnEvidence({ ...TURN, ...change })).toThrow();
+});
+
+const OTHER_PRESET = { type: 'agent-preset/selected', data: { agentPreset: 'office-general' } };
+const history = (events: readonly object[], change: object = {}) => ({
+  ...TURN,
+  cursor: events.length - 1,
+  records: events.map((event, seq) => ({ event: { seq, ...event } })),
+  ...change,
+});
+const writerEvents = (...indices: number[]) => indices.map((index) => EVENTS[index] ?? {});
+
+it.each([
+  { events: EVENTS, change: { hasMore: true }, code: 'office-history-incomplete' },
+  { events: EVENTS, change: { preset: 'office-general' }, code: 'office-preset-binding' },
+  {
+    events: writerEvents(0, 2, 3, 4, 5, 6),
+    change: { preset: 'office-general' },
+    code: 'office-preset-binding',
+  },
+  { events: writerEvents(0, 2, 3, 4, 5, 6), code: 'office-turn-count' },
+  { events: writerEvents(0, 1, 1, 2, 3, 4, 5, 6), code: 'office-turn-count' },
+  { events: writerEvents(0, 1, 3, 4, 5, 6), code: 'office-turn-count' },
+  { events: writerEvents(0, 2, 1, 2, 3, 4, 5, 6), code: 'office-turn-count' },
+  { events: writerEvents(0, 2, 1, 3, 4, 5, 6), code: 'office-preset-selection' },
+  {
+    events: [...writerEvents(0), OTHER_PRESET, ...EVENTS.slice(2)],
+    code: 'office-preset-selection',
+  },
+])('names the first broken writer history property: $code %#', ({ events, change, code }) => {
+  expect(() => officeTurnEvidence(history(events, change))).toThrow(code);
 });
 
 it.each([
