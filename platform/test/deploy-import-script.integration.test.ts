@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -45,26 +46,18 @@ const sha256 = (data: string) => createHash('sha256').update(data).digest('hex')
 const digest = (role: Role, field: string) => `sha256:${sha256(`${role} ${field}`)}`;
 const ids = (field: string) => Object.fromEntries(ROLES.map((r) => [TAGS[r], digest(r, field)]));
 /** The group-26 layout of tasks.md, transcribed. */
+const entry = (role: Role, tag: string) =>
+  `    {"role": "${role}", "archive": "images/${role}.tar", "tag": "${tag}", ` +
+  `"manifest": "${digest(role, 'manifest')}", "config": "${digest(role, 'config')}"}`;
 const imagesJson = (tags = TAGS) =>
-  [
-    '{',
-    '  "images": [',
-    ...ROLES.map(
-      (role, i) =>
-        `    {"role": "${role}", "archive": "images/${role}.tar", "tag": "${tags[role]}", ` +
-        `"manifest": "${digest(role, 'manifest')}", "config": "${digest(role, 'config')}"}` +
-        (i < 2 ? ',' : ''),
-    ),
-    '  ]',
-    '}',
-    '',
-  ].join('\n');
+  `{\n  "images": [\n${ROLES.map((role) => entry(role, tags[role])).join(',\n')}\n  ]\n}\n`;
 
 /** A sound package: three archives, a font whose path has a space and non-ASCII, images.json. */
 function pack() {
   const root = mkdtempSync(join(tmpdir(), 'dsh-team-import-'));
   roots.push(root);
-  const dir = join(root, 'package');
+  // Named like an option: from root, the relative argument reaches the usage's `-*` branch.
+  const dir = join(root, '-package');
   const files: Record<string, string> = { 'images.json': imagesJson(), [FONT]: 'font bytes' };
   for (const role of ROLES) files[`images/${role}.tar`] = `${role} archive`;
   for (const [path, body] of Object.entries(files)) {
@@ -84,13 +77,10 @@ function run(root: string, args: string[], idMap: Record<string, string> = {}, f
   if (!existsSync(SCRIPT)) throw new Error(`${SCRIPT} does not exist`);
   const [log, idFile] = [join(root, 'log'), join(root, 'ids')];
   writeFileSync(log, '');
-  writeFileSync(
-    idFile,
-    Object.entries(idMap)
-      .map(([tag, id]) => `${tag} ${id}\n`)
-      .join(''),
-  );
+  const idLines = Object.entries(idMap).map(([tag, id]) => `${tag} ${id}\n`);
+  writeFileSync(idFile, idLines.join(''));
   const result = spawnSync('/bin/dash', [SCRIPT, ...args], {
+    cwd: root,
     encoding: 'utf8',
     env: {
       // macOS keeps sha256sum in /sbin.
@@ -106,6 +96,7 @@ function run(root: string, args: string[], idMap: Record<string, string> = {}, f
 }
 
 type Mutation = (dir: string) => void;
+type Row = [string, Mutation, string];
 type Change = (text: string) => string;
 const put = (path: string, body: string) => (dir: string) => {
   writeFileSync(join(dir, path), body);
@@ -118,6 +109,9 @@ const remove = (path: string) => (dir: string) => {
 };
 const link = (path: string) => (dir: string) => {
   symlinkSync('user.tar', join(dir, path));
+};
+const unreadable = (path: string) => (dir: string) => {
+  chmodSync(join(dir, path), 0);
 };
 const manifest = (change: Change) => edit(M, change);
 const append = (line: string) => manifest((text) => `${text}${line}`);
@@ -137,7 +131,11 @@ const userByte = edit('images/user.tar', (t) => `${t.slice(0, -1)}X`);
 const upperHex = manifest((t) => t.replace(/^\S+/, (hex) => hex.toUpperCase()));
 const otherSha12 = reseal(imagesJson({ ...TAGS, user: 'dsh-team-user:0123456789ac' }));
 const badLayout = reseal(imagesJson().replace(': [', ':['));
+const upperSha12 = reseal(imagesJson().replace(/0123456789ab/g, '0123456789AB'));
+const nonHex = reseal(imagesJson().replace(digest('user', 'config'), `sha256:${'g'.repeat(64)}`));
+const LAYOUT = 'images.json does not match the layout';
 const CALLS = [...LOADS, ...INSPECTS];
+const ROOT = process.getuid?.() === 0;
 
 it.each(['manifest', 'config'])(
   'loads the three archives in order and accepts image IDs equal to the recorded %s digests',
@@ -158,14 +156,18 @@ it('verifies a sound package without calling docker under --verify-only', () => 
   expect(result).toEqual({ status: 0, stderr: '', calls: [] });
 });
 
-it.each<[string, Mutation, string]>([
+it.each<Row>([
   ['a changed archive byte', userByte, 'digest mismatch: images/user.tar'],
   ['a deleted listed file', remove(FONT), `missing ${FONT}`],
   ['an unlisted file', put('extra.txt', ''), 'unlisted extra.txt'],
   ['a symlink', link('images/link.tar'), 'not a regular file: images/link.tar'],
+  ['a symlink forging a line', link('x\\nimport: ok'), 'not a regular file: xnimport: ok'],
+  ['a symlink with an ESC', link('e\u001b[2J'), 'not a regular file: e[2J'],
   ['a file name with a newline', put('a\nb', ''), 'a file name contains a newline'],
   ['a file name with a control byte', put('a\u0001b', ''), 'package: forbidden byte in a path'],
   ['no manifest.sha256', remove(M), `missing ${M}`],
+  // Root reads a mode-000 file, so this row runs only as non-root (as on the CI runner).
+  ...(ROOT ? [] : [['an unreadable manifest', unreadable(M), `cannot read ${M}`] satisfies Row]),
   ['no images.json', unlist('images.json'), 'missing images.json'],
   ['no archive at all', unlist('images/user.tar'), 'missing images/user.tar'],
   ['an empty manifest', manifest(() => ''), `${M} is empty`],
@@ -180,7 +182,9 @@ it.each<[string, Mutation, string]>([
   ['the path ../x', append(`${HEX}  ../x\n`), `${M}: invalid path`],
   ['a repeated path', manifest((t) => t + firstLine(t)), `${M}: duplicate path images.json`],
   ['a self-listing', append(`${HEX}  ${M}\n`), `${M} lists itself`],
-  ['a layout change', badLayout, 'images.json does not match the layout'],
+  ['a layout change', badLayout, LAYOUT],
+  ['an uppercase <sha12>', upperSha12, LAYOUT],
+  ['a non-hex digest', nonHex, LAYOUT],
   ['two <sha12>', otherSha12, 'images.json: platform and user tags differ'],
 ])('rejects %s before any docker call', (_case, mutate, reason) => {
   const { root, dir } = pack();
@@ -211,6 +215,7 @@ it.each<[string, (dir: string) => string[]]>([
   ['a file instead of a directory', (d) => [join(d, 'images.json')]],
   ['--verify-only alone', () => ['--verify-only']],
   ['an unknown option', (d) => ['--bogus', d]],
+  ['a directory named like an option', () => ['-package']],
 ])('prints the usage and exits 2 on %s', (_case, args) => {
   const { root, dir } = pack();
 
