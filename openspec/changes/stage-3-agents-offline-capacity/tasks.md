@@ -50,9 +50,9 @@ Governing invariant (2.1–2.2): `cordis.patch.yml` 的每个预设在清单里�
 Build shape (2.1–2.2):
 
 - 清单格式与 `images/dsh-user/catalog.json` 同构：顶层 `{"version": 1, "agents": [...]}`，`agents` 的顺序必须与 `cordis.patch.yml` 里预设出现的顺序相同（本次 `office-general`、`office-writer`），测试核对顺序。每项字段恰为 `id`、`name`、`description`、`version`、`disableable`、`skillDirs`、`digest`，多一个或少一个都失败。`name`、`description` 必须等于该预设行 `config.name`、`config.description`（防止两处漂移）；`version` 是 `MAJOR.MINOR.PATCH` 纯数字 semver，本次两项均为 `1.0.0`；`skillDirs` 是相对 bundle 根的 POSIX 路径，形如 `skills` 或 `skills/<子目录>`（design 决定 3 的「`skills/` 下子目录」按此解读：现在挂载的是整个 `skills/`，只有相对 bundle 根才写得出来；4.1 起为 `skills/shared`、`skills/<agent-id>`），本次两项均为 `["skills"]`，不得重复、不得互相包含，且必须是 bundle 内的真实目录；`digest` 为 64 位小写十六进制。
-- 预设整行（摘要的第一部分）按文本取：`cordis.patch.yml` 按 `\n` 分行，文件末尾 `\n` 之后的空串不算一行。起点是恰好等于 `    - id: preset-<id>` 的一行（该行必须恰好出现一次）；之后缩进超过 4 个空格的行属于这一行，中间的空行只有在其后还有属于这一行的行时才计入，行尾的连续空行不计入；遇到第一行缩进不超过 4 个空格的非空行或文件末尾为止。取这些行的 UTF-8 字节，每行带 `\n`。这样在某个预设之后追加预设或空行，不改变它的摘要。
+- 预设整行（摘要的第一部分）按文本取：`cordis.patch.yml` 按 `\n` 分行，文件末尾 `\n` 之后的空串不算一行。起点是恰好等于 `    - id: preset-<id>` 的一行（该行必须恰好出现一次）；之后缩进超过 4 个空格的行属于这一行，中间的空行只有在其后还有属于这一行的行时才计入，行尾的连续空行不计入；遇到第一行缩进不超过 4 个空格的非空行或文件末尾为止。取这些行的 UTF-8 字节，每行带 `\n`。这样在某个预设之后追加预设或空行，不改变它的摘要。覆盖：从第一行 `    - id: preset-` 到文件末尾，每个非空行都必须属于某个预设整行，否则失败并列出行号（挡住预设内部列 0 的注释提前截断，以及文件末尾对已插入预设的顶层覆盖 `- id: preset-<id>`；DSH 的补丁会让后者改写该预设）。`cordis.patch.yml` 里出现任何 YAML 锚点或别名即失败（否则一个预设的内容会取决于另一个预设的文本）。
 - 预设集合两路核对：文本上所有形如 `    - id: preset-<id>` 的行；YAML 解析结果里 `insert` 列表中每个 `name` 为 `@deepseek-ai/dsh-agent-preset` 的条目，其 `id` 必须为 `preset-<config.id>`，且恰好对应一个文本行。两边集合不同即失败。
-- 结构检查用根依赖 `yaml`（2.9.1）解析整个文件，为 `!!js`（`tag:yaml.org,2002:js`）注册自定义标签，解析结果是带标签的对象并保留表达式源文本；解析有任何 errors 或 warnings 即失败（未注册或去掉标签的值不能冒充）。`skill-filesystem` 行按插件 `id: skill-filesystem` 识别，每个预设最多一个；`customSkillDirs` 取它的 `config.customSkillDirs`，每一项必须是带 `!!js` 标签的值，源文本逐项等于 `process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@dsh-team/office-agents/package.json')), '<skillDir>')`。没有 `skill-filesystem` 行时 `skillDirs` 必须为空。
+- 结构检查用根依赖 `yaml`（2.9.1）解析整个文件，为 `!!js`（`tag:yaml.org,2002:js`）注册自定义标签，解析结果是带标签的对象并保留表达式源文本；解析有任何 errors 或 warnings 即失败（未注册或去掉标签的值不能冒充）。`skill-filesystem` 行按插件 `name: "@deepseek-ai/dsh-skill-filesystem"` 识别，每个预设最多一个；`customSkillDirs` 取它的 `config.customSkillDirs`，每一项必须是带 `!!js` 标签的值，源文本逐项等于 `process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@dsh-team/office-agents/package.json')), '<skillDir>')`。没有 `skill-filesystem` 行时 `skillDirs` 必须为空。
 - 摘要：`sha256` 依次喂入 `preset\n<行字节长度>\n<行字节>`（长度为十进制 ASCII，下同），再对 `skillDirs` 下递归找到的每个文件，按相对 bundle 根的 POSIX 路径做 JavaScript 字符串比较升序，喂入 `file <路径>\n<字节长度>\n<文件字节>`。遇到符号链接或非常规文件直接失败，不跟随；路径含 `\n` 时失败。
 - 每个失败消息点名出错的 Agent id（摘要不一致时同时给出期望值和清单值）；清单文件缺失时以读文件错误失败，不得跳过。
   Sibling surfaces (2.1–2.2): `vitest.config.ts` 已收录 `plugins/**/*.test.js`，不改；`plugins/office-agents/package.json` 的 `exports`、Dockerfile 里逐文件的 `COPY`（`agents.json` 本次不进镜像）、`platform/test/managed-policy-observer.js` 都不改；`knip`、`lint:tests` 对新增 JSON 和测试文件不应报错。
@@ -73,6 +73,9 @@ Build shape (2.1–2.2):
   - 把 `office-writer` 的 `customSkillDirs` 一项的 `'skills'` 改为 `'skills/x'`：失败消息点名 `customSkillDirs`（不只是摘要）。
   - 去掉 `office-writer` 的 `customSkillDirs` 一项的 `!!js` 标签：失败。
   - 在 `skills/` 下放一个符号链接：失败。
+  - 在 `office-writer` 整行内部 `config.id` 之后插入列 0 的 `# note`：覆盖检查失败并报出该行号。
+  - 文件末尾追加 `- id: preset-office-writer` 和 `  disabled: true`：覆盖检查失败。
+  - 在 `office-general` 写 `cli: &cli false`、`office-writer` 写 `cli: *cli`：失败并点名锚点或别名。
   - 不变性：在 `office-writer` 整行之后追加一个空行再追加一个新预设行，计算出的 `office-writer` 摘要与清单一致（只因新预设缺清单而失败，失败消息不点名 `office-writer`）。
 - ④ giap-vps：本 PR 改了 `plugins/` 下的非 Markdown 文件，按 Docker 证据门禁走 `pnpm lane:vps`；不需要真实模型（不改镜像内容和任何预设）。
 
