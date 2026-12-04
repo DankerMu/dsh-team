@@ -42,17 +42,18 @@ Review focus (1.1–1.2): pip 卸载后四个库仍可导入；哈希钉定没�
 - [ ] 2.2 新增 `plugins/office-agents/agents.json`，先只列 `office-general`、`office-writer`（版本 1.0.0，`skillDirs` 为当前挂载的整个 `skills/`，`digest` 为当前内容）（观察器版本来源移到 4.2，用户决定 2026-12-03：清单要到 4.2 才进镜像，观察器在容器里读不到）；验证：2.1 通过
 - [ ] 2.3 README 写明清单字段、摘要范围、版本规则，以及「在每个现有卷都有同步记录之前预装包版本保持不变」的约束（`preinstalled-version-pin`）；验证：`pnpm lint:agents` 通过
 
-Suggested fixture level: expanded - 新的文件格式，之后被两个镜像和平台读取，并改变共享观察器的版本来源
+Suggested fixture level: expanded - 新的文件格式，之后被两个镜像和平台读取（共享观察器的版本来源随 4.2 改，用户决定 2026-12-03）
 Minimal mergeable slice: 2.1–2.2 同一 PR（测试和清单互为前提），2.3 随后
 
 Risk packs (2.1–2.2): fixture level expanded（与 issue 建议一致）。selected - 新文件格式（`agents.json` 之后被用户镜像 4.2、平台 12.1、版本门禁第 3 组和 `ci:model --agents` 6.1 读取，字段名和含义此后不能随意改）、Canonicality（清单是 Agent 元数据的唯一来源；摘要算法只在 `agents.test.js` 里实现一次）、Legacy compatibility（`cordis.patch.yml`、`skills/`、`package.json` 0.3.0 和镜像一字不改，见 `preinstalled-version-pin`）。not selected - Auth / permissions、数据迁移、运行时代码路径（本 PR 不进镜像、不改平台）。
 Governing invariant (2.1–2.2): `cordis.patch.yml` 的每个预设在清单里恰有一项同 id，清单没有多余项；每项的 `digest` 等于按下文算法对该预设整行和 `skillDirs` 下全部文件算出的值；预设行 `customSkillDirs` 的列表恰为 `skillDirs` 逐项生成的规范表达式；只有 `office-general` 的 `disableable` 为 `false`。
 Build shape (2.1–2.2):
 
-- 清单格式与 `images/dsh-user/catalog.json` 同构：顶层 `{"version": 1, "agents": [...]}`，`agents` 按委派顺序排列（`office-general`、`office-writer`）。每项字段恰为 `id`、`name`、`description`、`version`、`disableable`、`skillDirs`、`digest`，多一个或少一个都失败。`name`、`description` 必须等于该预设行 `config.name`、`config.description`（防止两处漂移）；`version` 是 `MAJOR.MINOR.PATCH` 纯数字 semver，本次两项均为 `1.0.0`；`skillDirs` 是相对 bundle 根的 POSIX 路径，形如 `skills` 或 `skills/<子目录>`，本次两项均为 `["skills"]`，不得重复、不得互相包含，且必须是 bundle 内的真实目录；`digest` 为 64 位小写十六进制。
-- 预设整行（摘要的第一部分）按文本取：`cordis.patch.yml` 按 `\n` 分行，起点是恰好等于 `    - id: preset-<id>` 的一行（该行必须恰好出现一次），之后连续的空行或缩进超过 4 个空格的行都属于这一行，遇到第一行缩进不超过 4 个空格的非空行或文件末尾为止；取这些行的 UTF-8 字节，每行带 `\n`。预设集合是所有形如 `    - id: preset-<id>` 的行，且该行之下 `config.id` 必须等于 `<id>`。
-- 结构检查用根依赖 `yaml`（2.9.1）解析整个文件，为 `!!js` 注册自定义标签，解析结果保留表达式源文本；`customSkillDirs` 取该预设 `skill-filesystem` 行的 `config.customSkillDirs`，必须逐项等于 `process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@dsh-team/office-agents/package.json')), '<skillDir>')`。没有 `skill-filesystem` 行时 `skillDirs` 必须为空。
-- 摘要：`sha256` 依次喂入 `preset\n<行字节长度>\n<行字节>`，再对 `skillDirs` 下递归找到的每个文件，按相对 bundle 根的 POSIX 路径做 JavaScript 字符串比较升序，喂入 `file <路径>\n<字节长度>\n<文件字节>`。遇到符号链接或非常规文件直接失败，不跟随。
+- 清单格式与 `images/dsh-user/catalog.json` 同构：顶层 `{"version": 1, "agents": [...]}`，`agents` 的顺序必须与 `cordis.patch.yml` 里预设出现的顺序相同（本次 `office-general`、`office-writer`），测试核对顺序。每项字段恰为 `id`、`name`、`description`、`version`、`disableable`、`skillDirs`、`digest`，多一个或少一个都失败。`name`、`description` 必须等于该预设行 `config.name`、`config.description`（防止两处漂移）；`version` 是 `MAJOR.MINOR.PATCH` 纯数字 semver，本次两项均为 `1.0.0`；`skillDirs` 是相对 bundle 根的 POSIX 路径，形如 `skills` 或 `skills/<子目录>`（design 决定 3 的「`skills/` 下子目录」按此解读：现在挂载的是整个 `skills/`，只有相对 bundle 根才写得出来；4.1 起为 `skills/shared`、`skills/<agent-id>`），本次两项均为 `["skills"]`，不得重复、不得互相包含，且必须是 bundle 内的真实目录；`digest` 为 64 位小写十六进制。
+- 预设整行（摘要的第一部分）按文本取：`cordis.patch.yml` 按 `\n` 分行，文件末尾 `\n` 之后的空串不算一行。起点是恰好等于 `    - id: preset-<id>` 的一行（该行必须恰好出现一次）；之后缩进超过 4 个空格的行属于这一行，中间的空行只有在其后还有属于这一行的行时才计入，行尾的连续空行不计入；遇到第一行缩进不超过 4 个空格的非空行或文件末尾为止。取这些行的 UTF-8 字节，每行带 `\n`。这样在某个预设之后追加预设或空行，不改变它的摘要。
+- 预设集合两路核对：文本上所有形如 `    - id: preset-<id>` 的行；YAML 解析结果里 `insert` 列表中每个 `name` 为 `@deepseek-ai/dsh-agent-preset` 的条目，其 `id` 必须为 `preset-<config.id>`，且恰好对应一个文本行。两边集合不同即失败。
+- 结构检查用根依赖 `yaml`（2.9.1）解析整个文件，为 `!!js`（`tag:yaml.org,2002:js`）注册自定义标签，解析结果是带标签的对象并保留表达式源文本；解析有任何 errors 或 warnings 即失败（未注册或去掉标签的值不能冒充）。`skill-filesystem` 行按插件 `id: skill-filesystem` 识别，每个预设最多一个；`customSkillDirs` 取它的 `config.customSkillDirs`，每一项必须是带 `!!js` 标签的值，源文本逐项等于 `process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@dsh-team/office-agents/package.json')), '<skillDir>')`。没有 `skill-filesystem` 行时 `skillDirs` 必须为空。
+- 摘要：`sha256` 依次喂入 `preset\n<行字节长度>\n<行字节>`（长度为十进制 ASCII，下同），再对 `skillDirs` 下递归找到的每个文件，按相对 bundle 根的 POSIX 路径做 JavaScript 字符串比较升序，喂入 `file <路径>\n<字节长度>\n<文件字节>`。遇到符号链接或非常规文件直接失败，不跟随；路径含 `\n` 时失败。
 - 每个失败消息点名出错的 Agent id（摘要不一致时同时给出期望值和清单值）；清单文件缺失时以读文件错误失败，不得跳过。
   Sibling surfaces (2.1–2.2): `vitest.config.ts` 已收录 `plugins/**/*.test.js`，不改；`plugins/office-agents/package.json` 的 `exports`、Dockerfile 里逐文件的 `COPY`（`agents.json` 本次不进镜像）、`platform/test/managed-policy-observer.js` 都不改；`knip`、`lint:tests` 对新增 JSON 和测试文件不应报错。
   Must preserve (2.1–2.2): `cordis.patch.yml`、`skills/`、`package.json`（含版本 0.3.0）、`docx-construction.*`、镜像和全部 Docker 用例不变。
@@ -60,7 +61,19 @@ Build shape (2.1–2.2):
 
 - ① 红：只有 `agents.test.js`、尚无 `agents.json` 时，`pnpm exec vitest run --project unit plugins/office-agents/agents.test.js` 以非零状态失败，错误点名 `agents.json` 不存在。
 - ② 绿：加入 `agents.json` 后同一命令通过，`pnpm check` 退出 0。
-- ③ 变异，每项单独在工作区临时修改、运行同一命令、记录失败消息后还原（`git diff --exit-code` 证明已还原）：改 `skills/official-writing/SKILL.md` 一个字节，失败点名 `office-general` 和 `office-writer`；只改 `office-writer` 的人设一个字，失败只点名 `office-writer`；复制出一个新的预设行（id 改为 `office-extra`），失败指出清单缺少它；清单多一项不存在的预设，失败；把 `office-writer` 的 `disableable` 改为 `false`，失败；把某行 `customSkillDirs` 的 `'skills'` 改为 `'skills/x'`，失败；在 `skills/` 下放一个符号链接，失败。
+- ③ 变异，每项单独在工作区临时修改、运行同一命令、记录失败消息后还原（`git diff --exit-code` 证明已还原）：
+  - 改 `skills/official-writing/SKILL.md` 一个字节：失败点名 `office-general` 和 `office-writer` 的摘要。
+  - 只改 `office-writer` 的人设一个字：失败只点名 `office-writer`。
+  - 复制 `office-writer` 整行为 `preset-office-extra`，并把 `config.id` 改为 `office-extra`：失败指出清单缺少 `office-extra`。
+  - 清单多一项不存在的预设：失败。
+  - 清单某项多一个字段、少一个字段：各自失败并点名该 Agent。
+  - 清单 `office-writer` 的 `name` 改一个字：失败点名 `office-writer` 的 `name`。
+  - 把 `office-writer` 的 `disableable` 改为 `false`：失败。
+  - 交换清单里两项的顺序：失败。
+  - 把 `office-writer` 的 `customSkillDirs` 一项的 `'skills'` 改为 `'skills/x'`：失败消息点名 `customSkillDirs`（不只是摘要）。
+  - 去掉 `office-writer` 的 `customSkillDirs` 一项的 `!!js` 标签：失败。
+  - 在 `skills/` 下放一个符号链接：失败。
+  - 不变性：在 `office-writer` 整行之后追加一个空行再追加一个新预设行，计算出的 `office-writer` 摘要与清单一致（只因新预设缺清单而失败，失败消息不点名 `office-writer`）。
 - ④ giap-vps：本 PR 改了 `plugins/` 下的非 Markdown 文件，按 Docker 证据门禁走 `pnpm lane:vps`；不需要真实模型（不改镜像内容和任何预设）。
 
 Non-goals (2.1–2.2): 观察器版本来源（移到 4.2）、2.3 的 README、镜像、平台读取清单（12.1）、`lint:pr` 版本门禁（第 3 组）、Skill 分目录（第 4 组）、其余八个 Agent。
@@ -79,8 +92,8 @@ Minimal mergeable slice: atomic - 门禁和它的拒绝样例同一 PR，否则�
 
 依赖：第 2、3 组。
 
-- [ ] 4.1 `skills/official-writing/` 移到 `skills/shared/official-writing/`；`office-general` 和 `office-writer` 的 `customSkillDirs` 只指向 `skills/shared`，清单 `skillDirs` 同步为 `["shared"]`；约定此后每个专业 Agent 只挂 `skills/<agent-id>/`；两个 Agent 的摘要因此变化，版本升为 1.1.0（第 3 组门禁在本 PR 上生效）；`managed-policy-observer.js` 的 Skill 目录期望随之更新；验证：`pnpm test`、`pnpm lint:pr origin/main HEAD` 通过
-- [ ] 4.2 `images/dsh-user/Dockerfile` 把逐个 Skill 文件的 `COPY` 改为整个 `skills/` 目录一次复制、统一设置文件 0444 和目录 0555（此后新增 Skill 不再改 Dockerfile），把 `agents.json` 复制进 `/opt/dsh-team/office-agents/`（0444），构建期核对清单 id 与预设 id 一致；`platform/test/managed-policy-observer.js` 的版本字段改为取清单中该预设的版本，不再取包版本（自 2.2 移入，用户决定 2026-12-03）；验证：`pnpm test:integration platform/test/managed-policy-observer.integration.test.ts` 通过，giap-vps `pnpm test:docker platform/test/user-image.docker.test.ts platform/test/office-agents.docker.test.ts platform/test/managed-policy.docker.test.ts` 通过；Skill 布局属共享改动，giap-vps 不带参数的 `pnpm test:model` 通过
+- [ ] 4.1 `skills/official-writing/` 移到 `skills/shared/official-writing/`；`office-general` 和 `office-writer` 的 `customSkillDirs` 只指向 `skills/shared`，清单 `skillDirs` 同步为 `["skills/shared"]`；约定此后每个专业 Agent 只挂 `skills/<agent-id>/`（`skillDirs` 为 `["skills/<agent-id>"]`）；两个 Agent 的摘要因此变化，版本升为 1.1.0（第 3 组门禁在本 PR 上生效）；`managed-policy-observer.js` 的 Skill 目录期望随之更新；验证：`pnpm test`、`pnpm lint:pr origin/main HEAD` 通过
+- [ ] 4.2 `images/dsh-user/Dockerfile` 把逐个 Skill 文件的 `COPY` 改为整个 `skills/` 目录一次复制、统一设置文件 0444 和目录 0555（此后新增 Skill 不再改 Dockerfile），把 `agents.json` 复制进 `/opt/dsh-team/office-agents/`（0444），构建期核对清单 id 与预设 id 一致；`platform/test/managed-policy-observer.js` 的版本字段改为取清单中该预设的版本，不再取包版本（自 2.2 移入，用户决定 2026-12-03）：读员工 profile 副本 `/data/home/profiles/web/node_modules/@dsh-team/office-agents/agents.json`（与现在读的 `package.json` 同目录；`catalog-check.mjs register` 整目录复制 `/opt/dsh-team/office-agents/`，所以 `COPY agents.json` 必须在 Dockerfile 的 `register` 之前），按预设 id 查找，查不到即 `fail()`；Docker 用例加一条断言：观察到的 office 版本等于清单里该预设的值（`managed-policy-oracle.ts` 现在只做形状检查）；验证：giap-vps `pnpm test:docker platform/test/user-image.docker.test.ts platform/test/office-agents.docker.test.ts platform/test/managed-policy.docker.test.ts` 通过；Skill 布局属共享改动，giap-vps 不带参数的 `pnpm test:model` 通过
 
 Suggested fixture level: expanded - 关键路径 Dockerfile 行，改两个现有 Agent 的 Skill 挂载位置和版本
 Minimal mergeable slice: atomic - Skill 路径移动和 Dockerfile 的复制必须同一 PR，否则镜像构建找不到 Skill 文件
