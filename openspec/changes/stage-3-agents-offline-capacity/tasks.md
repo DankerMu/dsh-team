@@ -356,6 +356,43 @@ Minimal mergeable slice: atomic - 一次文档更新
 Suggested fixture level: expanded - 部署主机上的新脚本，决定部署目录的布局
 Minimal mergeable slice: 26.1–26.2 单独合入（导入脚本和拒绝测试，尚未被任何流程调用）
 
+Risk packs (26.1–26.2): fixture level expanded（与 issue 建议一致）。selected - Release / packaging（包的完整性是离线部署唯一的信任来源：先全部核对再动 Docker）、Input validation（清单和 `images.json` 来自包目录，按严格文法解析，不符即拒绝）、Portability（部署主机只保证 POSIX sh、Docker、coreutils；开发机 macOS 的 BSD 工具也要能跑测试）。not selected - Auth、数据迁移、运行时平台代码。
+Governing invariant (26.1–26.2): 只要包目录与 `manifest.sha256` 有任何不一致（缺失、多出、摘要不符、清单本身不合文法），脚本在调用任何 `docker` 之前以非零状态退出；全部一致时才逐个 `docker load`，并且每个标签解析到的镜像 ID 都等于 `images.json` 记录的值，否则非零退出。
+Build shape (26.1–26.2):
+
+- 用法 `deploy/import.sh <包目录>`，恰好一个参数且是已存在的目录，否则以状态 2 退出并打印用法；其余拒绝以状态 1 退出，stderr 一行 `import: <原因>`，摘要不符和缺失、多出时点名该相对路径。`#!/bin/sh`、`set -eu`，只用 POSIX sh 和 `find`、`sort`、`sed`、`grep`、`cut`、`wc`、`sha256sum`、`docker`；`sha256sum` 只用 `sha256sum -- <文件>` 输出的第一个字段（不用 `-c`、`--strict`：macOS 的 BSD 版没有），不用 `jq`、Python、Node。
+- `manifest.sha256` 文法：每行 `<64 位小写十六进制><两个空格><相对路径>`，以 `\n` 结尾；路径不以 `/` 开头，不含空组件、`.` 或 `..` 组件、反斜杠和控制字符，每个路径只出现一次，不列 `manifest.sha256` 自身。任何一行不合文法即整体拒绝。
+- 文件集合：包目录下（不含 `manifest.sha256`）全部常规文件的相对路径集合必须恰等于清单路径集合；出现符号链接或其他非常规、非目录条目即拒绝（不跟随）。先比较集合，再逐个算摘要。
+- `images.json` 由打包（28.2）按下面的固定排版写出，导入按行做严格匹配，不做通用 JSON 解析：
+
+  ```
+  {
+    "images": [
+      {"role": "platform", "archive": "images/platform.tar", "tag": "dsh-team-platform:<sha12>", "id": "sha256:<64hex>"},
+      {"role": "user", "archive": "images/user.tar", "tag": "dsh-team-user:<sha12>", "id": "sha256:<64hex>"},
+      {"role": "documentserver", "archive": "images/documentserver.tar", "tag": "onlyoffice/documentserver:9.4.0", "id": "sha256:<64hex>"}
+    ]
+  }
+  ```
+
+  恰好这五类行、这个顺序和缩进（两格），`<sha12>` 为 12 位小写十六进制且两行相同，三个 `archive` 都必须在清单里。不合即拒绝。
+
+- 加载：按上面顺序对每个归档 `docker load --input <包目录>/<archive>`（任一失败即非零退出），全部加载后对每个标签 `docker image inspect --format '{{.Id}}' <tag>`，与 `id` 比较，不等即非零退出并点名该标签。不删除、不改标签、不拉取。
+- 集成测试 `platform/test/deploy-import-script.integration.test.ts`，照 `document-server-net-script.integration.test.ts`：在临时目录建一个最小的合规包（三个小文件充当归档），`PATH` 前置一个记录每次调用参数的 `docker` 替身（`load` 成功；`image inspect` 按环境变量给出镜像 ID），用 `/bin/dash` 运行脚本，没有 dash 时用例失败而不是换 shell。
+  Sibling surfaces (26.1–26.2): `package.json` 的 `lint:shell` 已含 `deploy/*.sh`，不改；`deploy/README.md` 只在「部署目录与脚本」列出新脚本一行（详细说明属 26.3/后续文档任务）；`scripts/check-test-pairing.sh` 不扫描 `deploy/`，不改。
+  Must preserve (26.1–26.2): `deploy/compose.yml`、`document-server-net.sh` 和现有部署流程不变；脚本不被任何流程调用。
+  Required evidence (26.1–26.2):
+
+- ① 红：只有测试、没有脚本时，`pnpm test:integration platform/test/deploy-import-script.integration.test.ts` 失败并点名脚本不存在。
+- ② 绿：同一命令通过：合规包退出 0，替身日志恰为三次 `load`（按顺序）和三次 `image inspect`。
+- ③ 拒绝（每项单独用例，退出码为 1，`docker` 替身调用数为 0，stderr 点名原因或路径）：改用户镜像归档一个字节；删掉一个已列文件；多出一个未列文件；包里出现符号链接；清单一行文法错（大写十六进制、一个空格、`../x` 路径、重复路径、列出自身）；`images.json` 排版不合、`archive` 不在清单里。
+- ④ 加载后拒绝：替身让一个标签的 `image inspect` 返回不同的 ID，退出 1 并点名该标签（此时已有 `load` 调用）；`load` 失败时退出非零。
+- ⑤ 用法：零个、两个参数，或参数不是目录，以状态 2 退出且 `docker` 调用数为 0。
+- ⑥ `pnpm lint:shell` 通过；`pnpm check` 退出 0；giap-vps `pnpm lane:vps`（`platform/test/` 和 `deploy/` 下的非 Markdown 改动）。
+
+Non-goals (26.1–26.2): 26.3 的安装脚本、打包（28.2）、真实 `docker load`（第 29 组离线证明）、通用 JSON 解析、删除或回滚已加载的镜像。
+Review focus (26.1–26.2): 是否任何不一致都在第一个 `docker` 调用之前拒绝；路径文法能否被构造的清单绕过（`..`、绝对路径、换行、空格）；只用 BSD 与 GNU 共有的选项；`images.json` 的严格匹配是否真的严格。
+
 ## 27. compose 镜像配置（`deploy/`、`scripts/check-config.mjs`、`platform/test/`）
 
 - [ ] 27.1 compose 三个服务加 `pull_policy: never`；平台和 `documentserver-net` 的镜像改为 `${PLATFORM_IMAGE:?}`；`.env.example` 加 `PLATFORM_IMAGE`；`scripts/check-config.mjs` 把它归为 compose 插值的 `PLATFORM_*` 例外（与 `DOCUMENT_SERVER_JWT_SECRET` 同类）；共享夹具 `platform/test/deployment-compose-fixture.ts` 显式设置 `PLATFORM_IMAGE` 并在 `compose up` 前确认本地已有 Document Server 镜像；更新 `deploy/README.md`、`docs/DEPLOY.md` 的启动步骤；验证：`pnpm lint:config` 通过，giap-vps `pnpm test:deploy` 通过，本机 `pnpm test:stack` 通过，缺镜像或缺 `PLATFORM_IMAGE` 时 `compose up` 在创建容器前失败
