@@ -21,7 +21,8 @@ const sheetWith = (change: object) => ({
   sheets: [{ ...openpyxl.sheets[0], ...change }],
 });
 const withEntries = (entries: unknown[]) => ({ ...files, entries });
-const [text, link, folder, nested] = files.entries;
+// `wide` is two files whose names sort differently by UTF-16 code unit and by code point.
+const [text, link, folder, nested, ...wide] = files.entries;
 // Embedded through JSON.stringify, so a section appears in its escaped form.
 const escaped = (source: string) => JSON.stringify(source).slice(1, -1);
 
@@ -108,6 +109,10 @@ it.each([
   ],
   ['a malformed hash', withEntries([{ ...text, sha256: 'A'.repeat(64) }]), 'office-files-entry'],
   ['a negative size', withEntries([{ ...text, size: -1 }]), 'office-files-entry'],
+  ['a fractional size', withEntries([{ ...text, size: 1.5 }]), 'office-files-entry'],
+  ['a 63-digit hash', withEntries([{ ...text, sha256: 'a'.repeat(63) }]), 'office-files-entry'],
+  ['a 65-digit hash', withEntries([{ ...text, sha256: 'a'.repeat(65) }]), 'office-files-entry'],
+  ['a kind that is not text', withEntries([{ ...text, kind: ['file'] }]), 'office-files-entry'],
   ['a symlink with a size', withEntries([{ ...link, size: 0 }]), 'office-files-entry'],
   ['a numeric symlink target', withEntries([{ ...link, target: 1 }]), 'office-files-entry'],
   ['a directory with a target', withEntries([{ ...folder, target: 'x' }]), 'office-files-entry'],
@@ -115,6 +120,8 @@ it.each([
   ['a numeric path', withEntries([{ ...folder, path: 1 }]), 'office-files-entry'],
   ['an absolute path', withEntries([{ ...folder, path: '/sub' }]), 'office-files-entry'],
   ['a parent segment', withEntries([{ ...folder, path: 'sub/../x' }]), 'office-files-entry'],
+  ['a current segment', withEntries([{ ...folder, path: 'sub/./x' }]), 'office-files-entry'],
+  ['code-point order', withEntries([...wide].reverse()), 'office-files-order'],
   ['an entry that is not an object', withEntries(['a.txt']), 'office-files-entry'],
 ])('rejects a file-set reading with %s', (_name, value, code) => {
   expect(() => fileSetEvidence(value)).toThrow(code);
@@ -129,19 +136,21 @@ it.each([
       { ...link, target: 'a.txt' },
       folder,
       { path: 'z', kind: 'other' },
+      ...wide,
     ],
     { added: ['c', 'z'], removed: ['sub/b.txt'], changed: ['a.txt', 'link'] },
   ],
   [
     // A changed size alone, and a changed kind alone.
-    [{ ...text, size: 0 }, link, { path: 'sub', kind: 'other' }, nested],
+    [{ ...text, size: 0 }, link, { path: 'sub', kind: 'other' }, nested, ...wide],
     { added: [], removed: [], changed: ['a.txt', 'sub'] },
   ],
-  [[text, link, folder, nested], { added: [], removed: [], changed: [] }],
+  [files.entries, { added: [], removed: [], changed: [] }],
 ])('reports added, removed and changed paths in path order %#', (entries, diff) => {
   expect(diffFileSets(files, withEntries(entries))).toEqual(diff);
 });
 
 it('rejects a file-set diff over an invalid reading', () => {
   expect(() => diffFileSets(files, withEntries([link, text]))).toThrow('office-files-order');
+  expect(() => diffFileSets(withEntries([link, text]), files)).toThrow('office-files-order');
 });

@@ -152,6 +152,9 @@ def walk(directory, prefix, entries, hashed):
             entry["kind"] = "other"
     return hashed
 def read(path):
+    # O_NOFOLLOW covers only the last component, which a trailing "/", "." or ".." would hide.
+    if path.endswith("/") or os.path.basename(path) in (".", ".."):
+        raise Failure("not-regular")
     try:
         root = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
     except FileNotFoundError:
@@ -212,7 +215,7 @@ for title in ("季度汇报", "工作进展", "下步计划"):
 deck.save("deck.pptx")
 rewrite("deck.pptx", "trimmed.pptx", "ppt/presentation.xml", rb"(<p:sldId [^>]*/>)<p:sldId [^>]*/>", rb"\1")
 os.makedirs("set/sub")
-for name, text in (("set/a.txt", "甲\n"), ("set/sub/b.txt", "乙\n")):
+for name, text in (("set/a.txt", "甲\n"), ("set/sub/b.txt", "乙\n"), ("set/\uff61.txt", "c"), ("set/\U0001f600.txt", "d")):
     with open(name, "wb") as file:
         file.write(text.encode())
 os.symlink("sub/b.txt", "set/link")
@@ -232,6 +235,7 @@ const RUNS = [
   ...[
     ['files', 'files', 'set'],
     ['linkedSet', 'files', 'linked-set'],
+    ['linkedSlash', 'files', 'linked-set/'],
   ],
 ];
 
@@ -308,9 +312,13 @@ export const officeArtifactsReadback = {
       { path: 'link', kind: 'symlink', target: 'sub/b.txt' },
       { path: 'sub', kind: 'dir' },
       file('sub/b.txt', '乙\n'),
+      // UTF-16 puts U+1F600's surrogate 0xD83D before U+FF61; code-point order would not.
+      file('\u{1F600}.txt', 'd'),
+      file('\uFF61.txt', 'c'),
     ],
   },
   linkedSet: failed('linked-set', 'not-regular'),
+  linkedSlash: failed('linked-set/', 'not-regular'),
   errors: {},
 };
 
@@ -390,7 +398,7 @@ interface FileEntry {
 function entryEvidence(value: unknown): FileEntry {
   const code = 'office-files-entry';
   const kind = typeof value === 'object' && value !== null ? (value as Fields).kind : undefined;
-  const entry = fields(value, ENTRY_FIELDS.get(String(kind)) ?? '', code);
+  const entry = fields(value, ENTRY_FIELDS.get(typeof kind === 'string' ? kind : '') ?? '', code);
   const { path, size, sha256, target } = entry;
   assert(typeof path === 'string', code);
   assert(
