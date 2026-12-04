@@ -91,6 +91,39 @@ Review focus (2.1–2.2): 摘要的分帧无歧义且覆盖整行和每个文件
 Suggested fixture level: expanded - 新的 PR 范围门禁，作用于之后每个改 Agent 的 PR
 Minimal mergeable slice: atomic - 门禁和它的拒绝样例同一 PR，否则无法证明门禁生效
 
+Risk packs (3.1): fixture level expanded（与 issue 建议一致）。selected - 门禁可信度（拒绝样例必须因所述原因被拒，接受样例证明门禁不是一律失败；读不懂的输入一律失败关闭）、Legacy compatibility（`lint:pr` 现有的参数、退出码 2 的 `unreadable range`、commitlint 与命名两道检查及其报告方式不变）、Canonicality（清单格式与摘要只在 `agents.test.js` 定义，门禁只比较两版清单的字段，不重算摘要）。not selected - Auth / permissions、镜像、运行时代码、`.github/workflows/`（CI 调用 `pnpm lint:pr "$BASE_SHA" "$HEAD_SHA"` 的方式不变）。
+Governing invariant (3.1): 对 `<base>` 与 `<head>` 的每个合并基点上的 `plugins/office-agents/agents.json` 和 `<head>` 上的同一文件，凡两边都有的 Agent id，`version` 不得按数字 semver 变小，`digest` 不同则 `version` 必须严格变大；否则 `pnpm lint:pr` 以非零状态失败并点名该 Agent。
+
+Build shape (3.1):
+
+- 改 `scripts/check-pr-range.sh`、`scripts/test-guardrails.sh`、`scripts/README.md`（`### PR gates judge the PR's own range` 的 `lint:pr` 条目）和 `AGENTS.md`（用户决定 2026-12-04：第 104 行 `lint:pr` 的说明补上 Agent 版本；`## Enforcement Index` 加一行「Agent version bump | `plugins/office-agents/agents.json` | `pnpm lint:pr` in CI | block」；`AGENTS.md` 的人工审查推迟到 Epic #780 统一签收，PR 写明目前未通过）。不新增文件。脚本仍须在 macOS bash 3.2 上运行。
+- 第三道检查与现有两道并列，三道都跑完再按 `status` 退出，一次报告范围内的全部违规；现有的参数校验与 `unreadable range`（退出 2）在它之前，不变。
+- 比较的版本：`git merge-base --all <base> <head>` 列出的每个基点各与 `<head>` 比较一次（criss-cross 时 git 只挑一个基点会掩盖违规，#734）；同一 Agent 只报一次，输出里的 `<旧>` 取 `--all` 输出顺序中第一个报告它的基点。基点与 `<head>` 上的清单都用 `git show <commit>:plugins/office-agents/agents.json` 读取，不读工作区；是否存在先用 `git ls-tree <commit> -- plugins/office-agents/agents.json` 判断（输出为空即不存在），存在而读取失败为 `unreadable agents.json`。基点上不存在时对该基点跳过；基点上存在而 `<head>` 上不存在时失败：`lint:pr: agents.json removed`（否则移走清单就能静默关掉门禁）。
+- `node` 契约：程序体是单引号包起的 `node -e '<程序>' -- <基点清单> <head 清单>`，不做 shell 插值，两版清单作为 `--` 之后的 argv 传入（不用标准输入，不写临时文件到仓库）；调用处写 `|| status=1`，node 崩溃或找不到（127）都计为失败。只读每项的 `id`、`version`、`digest`；格式的完整校验仍由 `agents.test.js` 负责。任一版不能解析为 `{"agents": [...]}`、某项缺 `id`/`version`/`digest` 或它们不是字符串、`id` 不匹配 `^[a-z0-9]+(-[a-z0-9]+)*$`（排除控制字符和输出注入）、`version` 不匹配 `^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`、同一版里 id 重复时，以 `lint:pr: unreadable agents.json` 失败（退出 1，与提交信息和命名失败同级）。
+- 判定，对两版都有的每个 id，按 MAJOR、MINOR、PATCH 逐段数字比较：
+  - `version` 变小：`lint:pr: agent <id> version decreased (<旧> -> <新>)`。
+  - `version` 不变而 `digest` 不同：`lint:pr: agent <id> changed without a higher version (<旧> -> <新>)`。
+  - 每个违规 Agent 各一行，按 `<head>` 清单顺序。只在 `<head>` 里有的新 Agent、只在基点里有的已删 Agent 不检查。`git revert` 一次 Agent 改动也会被拒，只能以更高版本带回旧内容；这句写进 `scripts/README.md`。
+- 已知限制写进 `scripts/README.md`：CI 传入的 `base.sha` 可能早于当前 main。只有当 `<head>` 包含 `base.sha` 之后的 main 提交、且这些提交给 PR 也改了的同一个 Agent 升过版时，PR 自己没升版的修改会被掩盖；这只会漏报，不会误拒。commitlint 的 `base..head` 范围有同样的局限。
+  Sibling surfaces (3.1): `.github/workflows/ci.yml` 的 `pnpm lint:pr "$BASE_SHA" "$HEAD_SHA"` 和 job 名不改（job 名「commit messages + naming」随之不完整，接受）；`plugins/office-agents/agents.json`、`agents.test.js` 不改；`commitlint.config.cjs`、`.git-hooks/check-naming.sh` 不改。
+  Must preserve (3.1): `lint:pr` 现有全部 guardrail 用例的结论与原因文本、参数个数校验、`base == head` 的 `unreadable range`（退出 2）、bash 3.2 兼容、三道检查之间互不短路。
+
+Required evidence (3.1):
+
+- ① `pnpm test:guardrails` 通过，新增用例沿用 `range_case`。样例不依赖仓库里 `agents.json` 的现值（第 4 组会把它升到 1.1.0）：每个用例先用一个合规提交在 `range_base` 写入自带的两项清单（`office-general`、`office-writer`，`1.0.0`，占位 64 位十六进制摘要），再在其上提交被测改动；改清单的提交与接受样例共用同一个 helper，提交信息形如 `feat(plugins): …`，只修改已跟踪的 `agents.json`，所以拒绝不可能来自 commitlint 或命名。每个拒绝用例断言上面的固定原因文本：
+  - 拒绝：改 `office-writer` 的 `digest`、`version` 不变；改 `digest` 且 `1.0.0 -> 0.9.9`；只把 `version` 降为 `0.9.9`（`version decreased`）；`version` 改成 `1.0`；id 重复；某项缺 `digest`；`version` 是数字而非字符串；`<head>` 上不能解析的 JSON；基点一侧不能解析的 JSON（`unreadable agents.json`）；删除 `agents.json`（`agents.json removed`）。
+  - 数字比较：`1.9.0 -> 1.10.0` 并改 `digest` 时接受；`1.10.0 -> 1.9.0` 时拒绝。
+  - 接受：改 `digest` 并升为 `1.0.1`；只升 `version`；新增一个 Agent 项；基点没有清单而 `<head>` 新增清单。
+  - 合并基点语义：`range_base` 在分叉后给 `office-writer` 升版并改 `digest`，PR 从更早的提交分出且不碰清单：接受（直接与 `<base>` 比较会误拒）。范围内先改 `digest` 不升版、后一个提交再升版：接受（只看净改动）。
+  - 每个合并基点都检查（照 `criss_cross` 的拓扑）：main 的 m1 把 `office-writer` 从 `1.0.0`/d1 升到 `1.1.0`/d2；分支 a 的 A1 提交日期晚于 m1、保持 `1.0.0`/d1；PR 从 A1 出发合并 main，再把 `digest` 改成 d3、`version` 不变；`<base>` 为 main 合并 a 之后的提交，`<head>` 为 PR 的 tip。两个基点 {m1, A1} 中 git 默认挑 A1（`1.0.0 -> 1.1.0` 会被放过），逐基点检查时 m1 一侧必须拒绝：断言 `agent office-writer changed without a higher version`。
+  - 多条原因：两个 Agent 同时违规时，同一 setup 跑两次 `range_case`，各断言一个 Agent 的原因行；三道互不短路：一个提交同时带超长标题和未升版的改动，同一 setup 跑两次，分别断言 `subject-max-length` 和 `agent office-writer changed without a higher version`。
+- ② 现有 `lint:pr` 用例（`unreadable range` 五例、超长标题、命名等）全部照旧通过。
+- ③ `pnpm lint:shell`、`pnpm fmt:check`、`pnpm lint:agents` 退出 0；在本 PR 自己的范围上 `pnpm lint:pr origin/main HEAD` 退出 0。
+- ④ giap-vps `pnpm lane:vps` 通过（改了非 Markdown 文件，不在 docs-only 豁免内）。
+
+Non-goals (3.1): 重算或校验摘要（`agents.test.js`）、`preinstalled-versions.json`（第 21 组）、README 的版本规则说明（2.3）、改 CI 工作流或 `lint:pr` 的参数、逐提交检查版本。
+Review focus (3.1): 拒绝用例是否因版本检查本身而不是提交信息或命名被拒；读不懂的清单是否失败关闭；数字 semver 比较；三道检查互不短路；每个合并基点都检查；bash 3.2 下 `node -e` 的引用与传参；`AGENTS.md` 改动只限上述两处。
+
 ## 4. Skill 按 Agent 分目录与镜像随附清单（`plugins/office-agents/`、`images/dsh-user/`，关键路径）
 
 依赖：第 2、3 组。

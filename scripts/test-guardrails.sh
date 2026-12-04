@@ -653,6 +653,118 @@ range_history() {
 }
 range_case range_history expect_accept "PR range (base history is not the range's)"
 
+# Agent versions (#785): every sample pins its own two-item manifest on
+# range_base, never the repository's, then commits the change under test (or the
+# accepted one) through the same helper, so only the version gate can reject it.
+agents_file=plugins/office-agents/agents.json
+d1="$(printf '%064d' 1)" d2="$(printf '%064d' 2)" d3="$(printf '%064d' 3)" d4="$(printf '%064d' 4)"
+# agents_doc <id> <version> <digest>...: a manifest of these entries.
+agents_doc() {
+  entries=""
+  while [ "$#" -ge 3 ]; do
+    entries="$entries${entries:+,}{\"id\":\"$1\",\"version\":\"$2\",\"digest\":\"$3\"}"
+    shift 3
+  done
+  printf '{"agents":[%s]}\n' "$entries"
+}
+writer() { agents_doc office-general 1.0.0 "$d1" office-writer "$1" "$2"; }
+sample_agents="$(writer 1.0.0 "$d2")"
+agents_write() { mkdir -p "$(dirname "$agents_file")" && printf '%s\n' "$1" >"$agents_file"; }
+# agents_commit <subject> <manifest>
+agents_commit() { agents_write "$2" && git add -- "$agents_file" && fixture_commit "$1"; }
+agents_base() {
+  agents_commit "feat(plugins): pin the sample agents" "${agents_old:-$sample_agents}" &&
+    range_base="$(git rev-parse HEAD)"
+}
+# range_agents: range_base holds $agents_old (default the sample); the range commits $agents_new.
+range_agents() {
+  agents_base && agents_commit "${agents_subject:-feat(plugins): update the sample agents}" "${agents_new:?}"
+}
+higher="changed without a higher version"
+unreadable_agents="lint:pr: unreadable agents.json"
+agents_new="$(writer 1.0.0 "$d3")" range_case range_agents expect_reject "PR range (digest without a version bump)" \
+  "lint:pr: agent office-writer $higher (1.0.0 -> 1.0.0)"
+agents_new="$(writer 0.9.9 "$d3")" range_case range_agents expect_reject "PR range (digest and a lower version)" \
+  "lint:pr: agent office-writer version decreased (1.0.0 -> 0.9.9)"
+agents_new="$(writer 0.9.9 "$d2")" range_case range_agents expect_reject "PR range (only a lower version)" \
+  "lint:pr: agent office-writer version decreased (1.0.0 -> 0.9.9)"
+agents_new="$(writer 1.0 "$d3")" range_case range_agents expect_reject "PR range (version 1.0)" "$unreadable_agents"
+agents_old="$(agents_doc office-general 1.0.0 "$d1" Office_Writer 1.0.0 "$d2")" \
+  agents_new="$(agents_doc office-general 1.0.0 "$d1" Office_Writer 1.0.1 "$d3")" \
+  range_case range_agents expect_reject "PR range (agent id Office_Writer)" "$unreadable_agents"
+agents_new="$(agents_doc office-general 1.0.0 "$d1" office-writer 1.0.0 "$d2" office-writer 1.0.1 "$d3")" \
+  range_case range_agents expect_reject "PR range (duplicate agent id)" "$unreadable_agents"
+agents_new="$(printf '%s' "$sample_agents" | sed 's/,"digest":"[0-9]*"}/}/')" \
+  range_case range_agents expect_reject "PR range (an agent without a digest)" "$unreadable_agents"
+agents_new="$(printf '%s' "$sample_agents" | sed 's/"version":"1.0.0"/"version":1/')" \
+  range_case range_agents expect_reject "PR range (a numeric version)" "$unreadable_agents"
+agents_new='{"agents":[' range_case range_agents expect_reject "PR range (head agents.json is not JSON)" \
+  "$unreadable_agents"
+agents_old='{"agents":[' agents_new="$sample_agents" range_case range_agents expect_reject \
+  "PR range (base agents.json is not JSON)" "$unreadable_agents"
+range_agents_removed() { agents_base && git rm --quiet "$agents_file" && fixture_commit "feat(plugins): drop the agents"; }
+range_case range_agents_removed expect_reject "PR range (removes agents.json)" "lint:pr: agents.json removed"
+agents_old="$(writer 1.9.0 "$d2")" agents_new="$(writer 1.10.0 "$d3")" \
+  range_case range_agents expect_accept "PR range (1.9.0 -> 1.10.0 with a new digest)"
+agents_old="$(writer 1.10.0 "$d2")" agents_new="$(writer 1.9.0 "$d3")" range_case range_agents expect_reject \
+  "PR range (1.10.0 -> 1.9.0)" "lint:pr: agent office-writer version decreased (1.10.0 -> 1.9.0)"
+agents_new="$(writer 1.0.1 "$d3")" range_case range_agents expect_accept "PR range (digest with a version bump)"
+agents_new="$(writer 1.0.1 "$d2")" range_case range_agents expect_accept "PR range (only a version bump)"
+agents_new="$(agents_doc office-general 1.0.0 "$d1" office-writer 1.0.0 "$d2" office-data 1.0.0 "$d3")" \
+  range_case range_agents expect_accept "PR range (adds an agent)"
+range_agents_fresh() {
+  git rm --quiet "$agents_file" && fixture_commit "chore(plugins): drop the agents" &&
+    range_base="$(git rev-parse HEAD)" && agents_commit "feat(plugins): add the agents" "$sample_agents"
+}
+range_case range_agents_fresh expect_accept "PR range (adds agents.json to a base without one)"
+# The base bumps the writer after the PR branched; the PR never touches the manifest.
+range_agents_fork() {
+  agents_base && range_commit "docs(repo): add a pr note" docs/guardrails-pr.md && pr_tip="$(git rev-parse HEAD)" &&
+    git reset --quiet --hard "$range_base" && agents_commit "feat(plugins): bump the writer" "$(writer 1.0.1 "$d3")" &&
+    range_base="$(git rev-parse HEAD)" && git reset --quiet --hard "$pr_tip"
+}
+range_case range_agents_fork expect_accept "PR range (the base bumped an agent after the fork)"
+range_agents_net() {
+  agents_base && agents_commit "feat(plugins): retune the writer" "$(writer 1.0.0 "$d3")" &&
+    agents_commit "feat(plugins): bump the writer" "$(writer 1.0.1 "$d3")"
+}
+range_case range_agents_net expect_accept "PR range (a later commit bumps the version)"
+# criss_cross's topology by SHA: main's m1 bumps the writer to 1.1.0; branch a's A1,
+# dated after m1, keeps 1.0.0; the PR starts at A1, syncs main and changes the digest
+# at 1.1.0. range_base is main after merging a, so the merge bases are m1 and A1, and
+# git alone picks A1, where 1.0.0 -> 1.1.0 passes.
+range_merge() { git -c user.name=guardrails -c user.email=guardrails@localhost merge --quiet --no-ff -m "$1" "$2" >/dev/null; }
+range_agents_criss() {
+  agents_base && agents_commit "feat(plugins): bump the writer" "$(writer 1.1.0 "$d3")" &&
+    m1="$(git rev-parse HEAD)" && git reset --quiet --hard "$range_base" && mkdir -p docs &&
+    echo a1 >docs/guardrails-a1.md && git add docs/guardrails-a1.md &&
+    GIT_COMMITTER_DATE="$(($(git log -1 --format=%ct "$m1") + 1)) +0000" fixture_commit "docs(repo): add a1" &&
+    a1="$(git rev-parse HEAD)" && git reset --quiet --hard "$m1" && range_merge "Merge branch 'a'" "$a1" &&
+    range_base="$(git rev-parse HEAD)" && git reset --quiet --hard "$a1" && range_merge "Merge branch 'main'" "$m1" &&
+    agents_commit "feat(plugins): retune the writer" "$(writer 1.1.0 "$d4")"
+}
+range_case range_agents_criss expect_reject "PR range (an agent change hidden by git's merge base)" \
+  "lint:pr: agent office-writer $higher (1.1.0 -> 1.1.0)"
+# Two agents in one range: each is named on its own line.
+agents_new="$(agents_doc office-general 1.0.0 "$d3" office-writer 0.9.9 "$d2")" range_case range_agents \
+  expect_reject "PR range (two agents, office-general)" "lint:pr: agent office-general $higher (1.0.0 -> 1.0.0)"
+agents_new="$(agents_doc office-general 1.0.0 "$d3" office-writer 0.9.9 "$d2")" range_case range_agents \
+  expect_reject "PR range (two agents, office-writer)" "lint:pr: agent office-writer version decreased (1.0.0 -> 0.9.9)"
+# One commit breaks both commitlint and the version gate: neither hides the other.
+agents_subject="$long_subject" agents_new="$(writer 1.0.0 "$d3")" range_case range_agents expect_reject \
+  "PR range (overlong subject beside an agent change)" "subject-max-length"
+agents_subject="$long_subject" agents_new="$(writer 1.0.0 "$d3")" range_case range_agents expect_reject \
+  "PR range (agent change beside an overlong subject)" "lint:pr: agent office-writer $higher (1.0.0 -> 1.0.0)"
+# One commit breaks both naming and the version gate: neither hides the other.
+range_agents_suffix() {
+  agents_base && agents_write "$(writer 1.0.0 "$d3")" && mkdir -p platform/src &&
+    printf 'fixture\n' >platform/src/session_v2.ts &&
+    git add -- "$agents_file" platform/src/session_v2.ts && fixture_commit "feat(platform): add a session fixture"
+}
+range_case range_agents_suffix expect_reject "PR range (session_v2.ts beside an agent change)" "forbidden naming suffix"
+range_case range_agents_suffix expect_reject "PR range (agent change beside session_v2.ts)" \
+  "lint:pr: agent office-writer $higher (1.0.0 -> 1.0.0)"
+
 # Unreadable ranges fail closed with the fixed reason; never read as empty.
 if ! orphan="$(printf 'chore: unrelated root\n' |
   git -c user.name=guardrails -c user.email=guardrails@localhost commit-tree "$baseline^{tree}")"; then
