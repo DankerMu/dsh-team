@@ -50,20 +50,26 @@ def load(path):
 
 // A reader runs as `/usr/bin/python3 -I -c <reader> <path>` and prints one ASCII JSON object of at
 // most 1 MiB: `parsed`, or a fixed failure status with the path only (no exception text, no
-// partial result).
+// partial result). 1 GiB of address space and 10 s of CPU bound expansions inside the libraries.
 const RUN = String.raw`
-import json, sys
+import json, resource, signal, sys
+def exhausted(*_):
+    raise Failure("too-large")
 def run(read):
     path = sys.argv[1]
     try:
+        signal.signal(signal.SIGXCPU, exhausted)
+        resource.setrlimit(resource.RLIMIT_CPU, (10, 12))
+        resource.setrlimit(resource.RLIMIT_AS, (1073741824, 1073741824))
         text = json.dumps({"status": "parsed", "path": path, **read(path)}, allow_nan=False)
+        status = "too-large" if len(text) > 1048576 else None
     except Failure as failure:
-        text = json.dumps({"status": failure.args[0], "path": path})
+        status = failure.args[0]
+    except MemoryError:
+        status = "too-large"
     except Exception:
-        text = json.dumps({"status": "unreadable", "path": path})
-    if len(text) > 1048576:
-        text = json.dumps({"status": "too-large", "path": path})
-    print(text)
+        status = "unreadable"
+    print(json.dumps({"status": status, "path": path}) if status else text)
 `;
 
 /** Every worksheet in workbook order: rows from openpyxl, charts by following the ZIP's drawings. */
@@ -139,27 +145,25 @@ os.symlink("openpyxl.xlsx", "linked.xlsx")
 sprawling = openpyxl.Workbook()
 sprawling.active["XFD1048576"] = 1
 sprawling.save("sprawling.xlsx")
+rewrite("openpyxl.xlsx", "merged.xlsx", "xl/worksheets/sheet1.xml", rb"</sheetData>", rb'</sheetData><mergeCells count="1"><mergeCell ref="A1:XFD1048576"/></mergeCells>')
+rewrite("xlsxwriter.xlsx", "wordy.xlsx", "xl/sharedStrings.xml", rb"<t>[^<]*</t>", b"<t>" + b"x" * 1100000 + b"</t>")
 `;
 
-const SAMPLES = {
-  ...{ openpyxl: ['xlsx', 'openpyxl.xlsx'], xlsxwriter: ['xlsx', 'xlsxwriter.xlsx'] },
-  ...{ undrawn: ['xlsx', 'undrawn.xlsx'], dangling: ['xlsx', 'dangling.xlsx'] },
-  ...{ linked: ['xlsx', 'linked.xlsx'], inflated: ['xlsx', 'inflated.xlsx'] },
-  sprawling: ['xlsx', 'sprawling.xlsx'],
-};
+const SAMPLES = ['openpyxl', 'xlsxwriter', 'undrawn', 'dangling', 'linked'];
+// Over the expanded cap, the cell cap, the process limits and the output cap, in that order.
+const TOO_LARGE = ['inflated', 'sprawling', 'merged', 'wordy'];
 
 /** One stdout JSON: the effective uid and every sample's reading; any error exits 1. */
 export const officeArtifactsScript = String.raw`
 import json, os, subprocess, sys
-readers = ${JSON.stringify({ xlsx: READ_XLSX })}
 def python(*args):
     return subprocess.run(["/usr/bin/python3", "-I", "-c", *args], capture_output=True, text=True)
 readback, errors = {"effectiveUid": os.geteuid()}, {}
 run = python(${JSON.stringify(GENERATE)})
 if run.returncode != 0:
     errors["generate"] = run.stderr.strip().splitlines()[-1:]
-for name, (reader, file) in ({} if errors else ${JSON.stringify(SAMPLES)}).items():
-    run = python(readers[reader], "/data/work/artifacts/" + file)
+for name in [] if errors else ${JSON.stringify([...SAMPLES, ...TOO_LARGE])}:
+    run = python(${JSON.stringify(READ_XLSX)}, "/data/work/artifacts/" + name + ".xlsx")
     if run.returncode == 0:
         readback[name] = json.loads(run.stdout)
     else:
@@ -195,8 +199,7 @@ export const officeArtifactsReadback = {
   undrawn: workbook('undrawn.xlsx', []),
   dangling: failed('dangling.xlsx', 'broken-reference'),
   linked: failed('linked.xlsx', 'not-regular'),
-  inflated: failed('inflated.xlsx', 'too-large'),
-  sprawling: failed('sprawling.xlsx', 'too-large'),
+  ...Object.fromEntries(TOO_LARGE.map((name) => [name, failed(`${name}.xlsx`, 'too-large')])),
   errors: {},
 };
 
