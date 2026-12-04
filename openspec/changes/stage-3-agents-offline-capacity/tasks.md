@@ -381,7 +381,7 @@ Build shape (26.1–26.2):
 - 镜像 ID 的判据：`docker image inspect --format '{{.Id}}' <tag>` 在 containerd 镜像存储上是 manifest 摘要，在经典存储上是配置摘要（giap-vps 是 Docker 29.1.3 的 containerd snapshotter）；两者都由归档内容决定，所以导入接受等于该镜像 `manifest` 或 `config` 之一，不接受其他值。design 决定 16 的「镜像 ID（配置摘要）」按此解读；真实存储上的行为由第 29 组的离线证明验证，本 PR 用替身。
 - 加载：按上面顺序对每个归档 `docker load --input <archive>`，任一失败即以状态 1 退出且不再继续；全部加载后对每个标签 `docker image inspect --format '{{.Id}}' <tag>`，失败或不等都以状态 1 退出并点名该标签。不删除、不改标签、不拉取。
 - 集成测试 `platform/test/deploy-import-script.integration.test.ts`，照 `document-server-net-script.integration.test.ts` 的写法，拒绝用例用 `it.each` 表驱动：在临时目录建一个最小的合规包（三个小文件充当归档，另有字体 `assets/fonts/思源 黑体.ttf`，路径含空格和非 ASCII），`PATH` 为 `<替身目录>:/usr/bin:/bin:/usr/sbin:/sbin`（macOS 的 `sha256sum` 在 `/sbin`；找不到时用例失败，不换工具），替身 `docker` 记录每次调用参数，`load` 成功或按环境变量失败，`image inspect` 按环境变量给出 ID 或失败；用 `/bin/dash` 运行脚本，没有 dash 时用例失败而不是换 shell。
-- `deploy/README.md` 在 `Compose deployment` 一节末尾加一行，说明 `deploy/import.sh` 的用途与 `--verify-only`（详细安装说明属 26.3 和文档任务）；28.2 写 `images.json` 时引用本组的排版并按逐字节相等断言（在 28.2 的契约里补一个指针）。
+- `deploy/README.md` 在 `## Evidence required: Compose deployment` 之前新建 `## Offline package import` 一节，写一到三行，说明 `deploy/import.sh` 的用途与 `--verify-only`（详细安装说明属 26.3 和文档任务）；28.2 写 `images.json` 时引用本组的排版并按逐字节相等断言（在 28.2 的契约里补一个指针）。
   Sibling surfaces (26.1–26.2): `package.json` 的 `lint:shell` 已含 `deploy/*.sh`，不改；`scripts/check-test-pairing.sh` 不扫描 `deploy/`，不改；`platform/Dockerfile` 只复制 `document-server-net.sh`，`import.sh` 不进镜像。
   Must preserve (26.1–26.2): `deploy/compose.yml`、`document-server-net.sh` 和现有部署流程不变；脚本不被任何流程调用。
   Required evidence (26.1–26.2):
