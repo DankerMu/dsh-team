@@ -1,15 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -39,6 +31,7 @@ const M = 'manifest.sha256';
 const roots: string[] = [];
 
 afterEach(() => {
+  spawnSync('chmod', ['-R', 'u+rwx', ...roots]); // a mode-000 directory would block rmSync
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
@@ -113,6 +106,7 @@ const link = (path: string) => (dir: string) => {
 const unreadable = (path: string) => (dir: string) => {
   chmodSync(join(dir, path), 0);
 };
+const lockedDir = (dir: string) => mkdirSync(join(dir, 'locked'), { mode: 0, recursive: true });
 const manifest = (change: Change) => edit(M, change);
 const append = (line: string) => manifest((text) => `${text}${line}`);
 const firstLine = (text: string) => text.slice(0, text.indexOf('\n') + 1);
@@ -135,7 +129,14 @@ const upperSha12 = reseal(imagesJson().replace(/0123456789ab/g, '0123456789AB'))
 const nonHex = reseal(imagesJson().replace(digest('user', 'config'), `sha256:${'g'.repeat(64)}`));
 const LAYOUT = 'images.json does not match the layout';
 const CALLS = [...LOADS, ...INSPECTS];
-const ROOT = process.getuid?.() === 0;
+// Root reads mode-000 entries, so these rows run only as non-root (as on the CI runner).
+const UNREADABLE = (
+  [
+    ['an unreadable manifest', unreadable(M), `cannot read ${M}`],
+    ['an unreadable archive', unreadable('images/user.tar'), 'cannot read images/user.tar'],
+    ['an unreadable directory', lockedDir, 'cannot list the package'],
+  ] satisfies Row[]
+).filter(() => process.getuid?.() !== 0);
 
 it.each(['manifest', 'config'])(
   'loads the three archives in order and accepts image IDs equal to the recorded %s digests',
@@ -166,8 +167,7 @@ it.each<Row>([
   ['a file name with a newline', put('a\nb', ''), 'a file name contains a newline'],
   ['a file name with a control byte', put('a\u0001b', ''), 'package: forbidden byte in a path'],
   ['no manifest.sha256', remove(M), `missing ${M}`],
-  // Root reads a mode-000 file, so this row runs only as non-root (as on the CI runner).
-  ...(ROOT ? [] : [['an unreadable manifest', unreadable(M), `cannot read ${M}`] satisfies Row]),
+  ...UNREADABLE,
   ['no images.json', unlist('images.json'), 'missing images.json'],
   ['no archive at all', unlist('images/user.tar'), 'missing images/user.tar'],
   ['an empty manifest', manifest(() => ''), `${M} is empty`],

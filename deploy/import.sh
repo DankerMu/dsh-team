@@ -60,7 +60,7 @@ case $1 in -*) usage ;; esac
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
-CDPATH='' cd "$1" || fail "cannot enter $1"
+CDPATH='' cd "$1" 2> /dev/null || fail "cannot enter $1"
 
 [ -f manifest.sha256 ] || fail 'missing manifest.sha256'
 [ -f images.json ] || fail 'missing images.json'
@@ -68,13 +68,13 @@ CDPATH='' cd "$1" || fail "cannot enter $1"
 # The file set: no newline in any name, only directories and regular files (links never followed).
 nl='
 '
-find . -name "*$nl*" -print > "$tmp/newline" || fail 'cannot list the package'
+find . -name "*$nl*" -print 2> /dev/null > "$tmp/newline" || fail 'cannot list the package'
 [ ! -s "$tmp/newline" ] || fail 'a file name contains a newline'
-find . ! -type d ! -type f -print > "$tmp/other" || fail 'cannot list the package'
+find . ! -type d ! -type f -print 2> /dev/null > "$tmp/other" || fail 'cannot list the package'
 # Such a name has passed no grammar check: drop control bytes and backslashes before printing it.
 other=$(sed -n -e '1s|^\./||p' "$tmp/other" | tr -d '\000-\037\134\177')
 [ ! -s "$tmp/other" ] || fail "not a regular file: $other"
-find . -type f ! -path ./manifest.sha256 -print > "$tmp/found" || fail 'cannot list the package'
+find . -type f ! -path ./manifest.sha256 -print 2> /dev/null > "$tmp/found" || fail 'cannot list the package'
 sed -e 's|^\./||' "$tmp/found" > "$tmp/files" || fail 'cannot list the package'
 paths "$tmp/files" package
 
@@ -96,7 +96,7 @@ comm -13 "$tmp/listed.sorted" "$tmp/files.sorted" > "$tmp/extra" || fail 'cannot
 [ ! -s "$tmp/extra" ] || fail "unlisted $(sed -n -e 1p "$tmp/extra")"
 while IFS= read -r line; do
   path=${line#*  }
-  sum=$(sha256sum < "$path") || fail "cannot read $path"
+  sum=$(sha256sum 2> /dev/null < "$path") || fail "cannot read $path"
   [ "${sum%% *}" = "${line%%  *}" ] || fail "digest mismatch: $path"
 done < "$tmp/manifest"
 
