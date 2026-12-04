@@ -3,13 +3,15 @@ import { lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { parseDocument } from 'yaml';
+import { isAlias, parseDocument, visit } from 'yaml';
 
 // agents.json is the single source of Agent metadata; this file is the one implementation
 // of its digest (tasks.md group 2, Build shape 2.1–2.2).
 const BUNDLE = fileURLToPath(new URL('.', import.meta.url));
 const FIELDS = ['id', 'name', 'description', 'version', 'disableable', 'skillDirs', 'digest'];
 const PRESET_PLUGIN = '@deepseek-ai/dsh-agent-preset';
+const SKILL_PLUGIN = '@deepseek-ai/dsh-skill-filesystem';
+const PRESET_START = /^ {4}- id: preset-(.+)$/;
 
 /** A `!!js` value: the parsed result keeps the expression's source text and its tag. */
 class JsExpression {
@@ -24,7 +26,7 @@ const manifest = JSON.parse(readFileSync(join(BUNDLE, 'agents.json'), 'utf8'));
 
 const lines = patchText.split('\n');
 if (lines.at(-1) === '') lines.pop();
-const textIds = lines.flatMap((line) => /^ {4}- id: preset-(.+)$/.exec(line)?.slice(1) ?? []);
+const textIds = lines.flatMap((line) => PRESET_START.exec(line)?.slice(1) ?? []);
 
 const patch = parseDocument(patchText, {
   customTags: [{ tag: 'tag:yaml.org,2002:js', resolve: (source) => new JsExpression(source) }],
@@ -36,18 +38,24 @@ const presets = patch
 const presetIds = presets.map((row) => row.config.id);
 const presetById = new Map(presets.map((row) => [row.config.id, row]));
 
-/** The preset's whole row as text: its start line plus every deeper-indented line after it. */
-function presetRow(id) {
-  const starts = lines.flatMap((line, index) => (line === `    - id: preset-${id}` ? [index] : []));
-  if (starts.length !== 1)
-    throw new Error(`${id}: preset row start line appears ${starts.length} times`);
-  const [start] = starts;
+/** End (exclusive) of the row starting at `start`: every deeper-indented line after it. */
+function rowEnd(start) {
   let end = start + 1;
   for (let i = end; i < lines.length; i += 1) {
     if (lines[i].trim() === '') continue;
     if (!lines[i].startsWith('     ')) break;
     end = i + 1;
   }
+  return end;
+}
+
+/** The preset's whole row as text. */
+function presetRow(id) {
+  const starts = lines.flatMap((line, index) => (line === `    - id: preset-${id}` ? [index] : []));
+  if (starts.length !== 1)
+    throw new Error(`${id}: preset row start line appears ${starts.length} times`);
+  const [start] = starts;
+  const end = rowEnd(start);
   return Buffer.from(
     lines
       .slice(start, end)
@@ -110,6 +118,29 @@ describe('cordis.patch.yml presets', () => {
     expect(notOnce, 'preset row start line is not exactly once in the text').toEqual([]);
     expect(textOnly, 'preset row start line without a YAML preset').toEqual([]);
   });
+
+  it('puts every non-blank line from the first preset to the end inside a preset row', () => {
+    const starts = lines.flatMap((line, index) => (PRESET_START.test(line) ? [index] : []));
+    const covered = new Set(
+      starts.flatMap((start) => lines.slice(start, rowEnd(start)).map((_, i) => start + i)),
+    );
+    const uncovered = lines
+      .map((line, index) => ({ line, index }))
+      .filter(({ line, index }) => index >= starts[0] && line.trim() !== '' && !covered.has(index))
+      .map(({ line, index }) => `${index + 1}: ${line}`);
+
+    expect(uncovered, 'cordis.patch.yml lines outside every preset row').toEqual([]);
+  });
+
+  it('uses no YAML anchors or aliases, so no preset borrows another preset text', () => {
+    const found = [];
+    visit(patch, (_key, node) => {
+      if (isAlias(node)) found.push(`alias *${node.source}`);
+      else if (node?.anchor) found.push(`anchor &${node.anchor}`);
+    });
+
+    expect(found, 'cordis.patch.yml anchors and aliases').toEqual([]);
+  });
 });
 
 describe('agents.json', () => {
@@ -168,7 +199,7 @@ describe('agents.json', () => {
       });
 
       it('mounts exactly its skillDirs through customSkillDirs', () => {
-        const rows = presetOf(id).config.plugins.filter((row) => row.id === 'skill-filesystem');
+        const rows = presetOf(id).config.plugins.filter((row) => row.name === SKILL_PLUGIN);
         const dirs = rows[0]?.config?.customSkillDirs ?? [];
 
         expect(rows.length, `${id} skill-filesystem rows`).toBeLessThanOrEqual(1);
