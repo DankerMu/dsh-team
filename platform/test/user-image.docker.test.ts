@@ -787,7 +787,7 @@ it.each([
         `RUN node -e 'const fs = require("node:fs"); const path = "/data/home/profiles/web/package.json"; ` +
           `const manifest = JSON.parse(fs.readFileSync(path, "utf8")); ` +
           `delete manifest.dependencies["@dsh-team/platform-nav"]; ` +
-          `fs.writeFileSync(path, JSON.stringify(manifest));'`,
+          `fs.writeFileSync(path, JSON.stringify(manifest, null, 2) + "\\n");'`,
       );
     },
     'catalog entries not registered: @dsh-team/platform-nav',
