@@ -111,7 +111,8 @@ export function historyEvents(input: HistoryRecords) {
 
 /**
  * The preset of a Session's one `agent-preset/selected`, which precedes its first `turn/start`;
- * later turns are legal, DSH never rebinds a created Session's preset.
+ * later turns are legal. Callers must expect `office-turn-count` where a child inherits its
+ * parent's preset (no selection record) or a root switches presets before its first turn.
  */
 export function selectedPreset(input: HistoryRecords) {
   const events = historyEvents(input);
