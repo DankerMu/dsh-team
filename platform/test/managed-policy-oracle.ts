@@ -51,6 +51,8 @@ export interface ManagedPolicyRuntimeExpectation {
   readonly retainedTools?: Readonly<Record<string, readonly string[]>>;
   readonly readLimits?: Readonly<Record<string, number>>;
   readonly officeNames?: Readonly<Record<string, string>>;
+  /** Each office preset's agents.json version; judged only where `officeNames` names the preset. */
+  readonly officeVersions?: Readonly<Record<string, string>>;
   /** The overlay's web tools switch; absent or false forbids web tools on every preset. */
   readonly webToolsEnabled?: boolean;
 }
@@ -226,11 +228,16 @@ function retainsExpectedTools(
   return retained === undefined || retained.every((name) => preset.toolNames.includes(name));
 }
 
-function matchesOffice(preset: ManagedPolicyPresetObservation, name: string | undefined): boolean {
+function matchesOffice(
+  preset: ManagedPolicyPresetObservation,
+  name: string | undefined,
+  version: string | undefined,
+): boolean {
   if (name === undefined) return true;
   return (
     preset.description.trim() !== '' &&
     preset.office?.name === name &&
+    (version === undefined || preset.office.version === version) &&
     preset.office.enabled &&
     sameStrings(preset.office.skills.map((skill) => skill.name).sort(), [
       'office-docx',
@@ -259,7 +266,7 @@ function matchesExpectedPreset(
     (description === undefined || preset.description === description) &&
     (readLimit === undefined || preset.readLimit === readLimit) &&
     retainsExpectedTools(preset, expected) &&
-    matchesOffice(preset, expected.officeNames?.[preset.id])
+    matchesOffice(preset, expected.officeNames?.[preset.id], expected.officeVersions?.[preset.id])
   );
 }
 

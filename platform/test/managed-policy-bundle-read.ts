@@ -11,6 +11,15 @@ const MISSING_ID = 'no-such-bundle';
 type Run = (name: string, script: string) => string;
 type JsonRecord = Record<string, unknown>;
 
+/** Each repository office Agent's version by id: the value the observer must read in the image. */
+export const AGENT_VERSIONS: Readonly<Record<string, string>> = Object.fromEntries(
+  (
+    JSON.parse(
+      readFileSync(new URL('../../plugins/office-agents/agents.json', import.meta.url), 'utf8'),
+    ) as { agents: { id: string; version: string }[] }
+  ).agents.map((agent) => [agent.id, agent.version]),
+);
+
 export function loaderExpression(value: unknown): string | undefined {
   if (typeof value !== 'object' || value === null || !('__jsExpr' in value)) return undefined;
   const expr = value.__jsExpr;

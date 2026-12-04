@@ -220,6 +220,27 @@ it('refuses to count a complete enabled office preset as rejected policy', () =>
   }).toThrow('Invalid managed policy runtime observation');
 });
 
+const versioned = (officeNames: Record<string, string>, version: string) => ({
+  ...OFFICE_EXPECTED,
+  officeNames,
+  officeVersions: { 'office-writer': version },
+});
+
+it.each([
+  ['its manifest version', OFFICE_EXPECTED.officeNames, '0.2.0'],
+  ['any version where officeNames does not name it', {}, '1.1.0'],
+])('accepts an office preset at %s', (_name, officeNames, version) => {
+  expect(() => {
+    assertManagedPolicyRuntime(OFFICE_RUNTIME, versioned(officeNames, version));
+  }).not.toThrow();
+});
+
+it('rejects a named office preset whose version differs from its manifest version', () => {
+  expect(() => {
+    assertManagedPolicyRuntime(OFFICE_RUNTIME, versioned(OFFICE_EXPECTED.officeNames, '1.1.0'));
+  }).toThrow('Invalid managed policy runtime observation');
+});
+
 it.each([
   { id: 'unexpected-office' },
   { description: '' },

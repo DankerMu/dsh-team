@@ -27,6 +27,8 @@ const PERSONA_MODULE = '@deepseek-ai/dsh-persona';
 const PLUGIN_PAGE_ID = 'ui-plugin-manager';
 // The knowledge-base bundle's insert row (plugins/knowledge-base/cordis.patch.yml).
 const KNOWLEDGE_BASE_ID = 'knowledge-base';
+// The office bundle's Agent manifest in the employee profile's registered copy of the image.
+const OFFICE_AGENTS = '/data/home/profiles/web/node_modules/@dsh-team/office-agents/agents.json';
 // Catalog rows whose loader state is reported (#409): the office presets, the forced-on knowledge
 // base and the overlay's required inserts.
 const STATE_ENTRY_IDS = [
@@ -294,12 +296,11 @@ async function officeMetadata(ctx, lease, row, composition) {
     (entry) => entry.options.id === `preset-${row.id}`,
   );
   if (!declaration || declaration.disabled || declaration.fiber === undefined) fail();
-  const manifest = JSON.parse(
-    readFileSync(
-      '/data/home/profiles/web/node_modules/@dsh-team/office-agents/package.json',
-      'utf8',
-    ),
-  );
+  // The preset's own manifest version, never the package version shared by both presets.
+  const { agents } = JSON.parse(readFileSync(OFFICE_AGENTS, 'utf8'));
+  if (!Array.isArray(agents)) fail();
+  const agent = agents.find((entry) => entry?.id === row.id);
+  if (agent === undefined) fail();
   const prefix = await personaPrefix(ctx, lease, composition);
   const skills = [];
   for (const name of ['office-docx', 'official-writing']) {
@@ -309,7 +310,7 @@ async function officeMetadata(ctx, lease, row, composition) {
   }
   return {
     name: row.name,
-    version: manifest.version,
+    version: agent.version,
     enabled: !declaration.disabled,
     instructionSha256: textHash(prefix),
     skills,

@@ -58,7 +58,7 @@ import {
 import { createProfileRecorder, PROFILE_EDITOR_SERIALIZATION } from './managed-policy-profile.ts';
 import type { ProfileRecorder } from './managed-policy-profile.ts';
 import { MANAGED_BOOT_ROSTER } from './managed-boot-roster.ts';
-import { loaderExpression, proveBundleRead } from './managed-policy-bundle-read.ts';
+import { AGENT_VERSIONS, loaderExpression, proveBundleRead } from './managed-policy-bundle-read.ts';
 
 const USER_ID = 'managedpol01';
 const MANAGED_ADDRESS = 'http://127.0.0.1:9/v1';
@@ -122,6 +122,7 @@ export const MANAGED_POLICY_EXPECTED: ManagedPolicyRuntimeExpectation = {
   registryProbeEnabled: MIGRATION_OVERLAY_SETTINGS.registryProbeEnabled,
   retainedTools: RETAINED_TOOLS,
   officeNames: { 'office-general': '综合办公', 'office-writer': '公文与材料写作' },
+  officeVersions: AGENT_VERSIONS,
 };
 
 const RESTART_EXPECTED: ManagedPolicyRuntimeExpectation = {
