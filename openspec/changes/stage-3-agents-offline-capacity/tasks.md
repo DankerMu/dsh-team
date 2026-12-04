@@ -376,9 +376,9 @@ Build shape (26.1–26.2):
   }
   ```
 
-  恰好这五类行、这个顺序和缩进（两格），`<sha12>` 为 12 位小写十六进制且两行相同。`manifest` 和 `config` 是该归档自身记录的镜像 manifest 摘要和配置摘要（28.2 从归档里读出）。
+  恰好这五类行、这个顺序和缩进（两格），`<sha12>` 为 12 位小写十六进制且两行相同。`manifest` 是归档 `index.json` 中该标签条目的 `digest`（可能是 index，也可能是单个 manifest，例如 Buildx 带 attestation 时、按 index 摘要拉取的 Document Server），`config` 是归档 `manifest.json` 中该镜像的 `Config` 摘要；28.2 照此从归档读出。
 
-- 镜像 ID 的判据：`docker image inspect --format '{{.Id}}' <tag>` 在 containerd 镜像存储上是 manifest 摘要，在经典存储上是配置摘要（giap-vps 是 Docker 29.1.3 的 containerd snapshotter）；两者都由归档内容决定，所以导入接受等于该镜像 `manifest` 或 `config` 之一，不接受其他值。design 决定 16 的「镜像 ID（配置摘要）」按此解读；真实存储上的行为由第 29 组的离线证明验证，本 PR 用替身。
+- 镜像 ID 的判据：`docker image inspect --format '{{.Id}}' <tag>` 在 containerd 镜像存储上是镜像目标描述符的摘要（即上面的 `manifest`），在经典存储上是配置摘要（2026-12-03 在 giap-vps 上 `docker info` 实测为 Docker 29.1.3、`driver-type io.containerd.snapshotter.v1`）；两者都由归档内容决定，所以导入接受等于该镜像 `manifest` 或 `config` 之一，不接受其他值。design 决定 16 的「镜像 ID（配置摘要）」按此解读；真实存储上的行为由第 29 组的离线证明验证，本 PR 用替身。
 - 加载：按上面顺序对每个归档 `docker load --input <archive>`，任一失败即以状态 1 退出且不再继续；全部加载后对每个标签 `docker image inspect --format '{{.Id}}' <tag>`，失败或不等都以状态 1 退出并点名该标签。不删除、不改标签、不拉取。
 - 集成测试 `platform/test/deploy-import-script.integration.test.ts`，照 `document-server-net-script.integration.test.ts` 的写法，拒绝用例用 `it.each` 表驱动：在临时目录建一个最小的合规包（三个小文件充当归档，另有字体 `assets/fonts/思源 黑体.ttf`，路径含空格和非 ASCII），`PATH` 为 `<替身目录>:/usr/bin:/bin:/usr/sbin:/sbin`（macOS 的 `sha256sum` 在 `/sbin`；找不到时用例失败，不换工具），替身 `docker` 记录每次调用参数，`load` 成功或按环境变量失败，`image inspect` 按环境变量给出 ID 或失败；用 `/bin/dash` 运行脚本，没有 dash 时用例失败而不是换 shell。
 - `deploy/README.md` 在 `## Evidence required: Compose deployment` 之前新建 `## Offline package import` 一节，写一到三行，说明 `deploy/import.sh` 的用途与 `--verify-only`（详细安装说明属 26.3 和文档任务）；28.2 写 `images.json` 时引用本组的排版并按逐字节相等断言（在 28.2 的契约里补一个指针）。
@@ -390,7 +390,7 @@ Build shape (26.1–26.2):
 - ② 绿：同一命令通过。合规包退出 0，替身日志恰为三次 `load`（按顺序）和三次 `image inspect`；`image inspect` 返回 `manifest` 或 `config` 都通过；`--verify-only` 退出 0 且 `docker` 调用数为 0。
 - ③ 拒绝（每项一个表行，退出码 1，`docker` 调用数为 0，stderr 点名原因或路径）：改用户镜像归档一个字节；删掉一个已列文件；多出一个未列文件；包里出现符号链接；缺 `manifest.sha256`；缺 `images.json`；空清单；清单含 CRLF 行、末行没有 `\n`、大写十六进制、一个空格、路径 `/x`、`a//b`、`./a`、`../x`、重复路径、列出自身；`images.json` 排版不合、两行 `<sha12>` 不同。
 - ④ 加载后拒绝（退出 1）：一个 `load` 失败时日志在该次 `load` 后停止（没有后续 `load` 和 `inspect`）；一个标签的 `image inspect` 返回第三个值时点名该标签；一个标签 `image inspect` 失败时点名该标签。
-- ⑤ 用法：零个、两个包目录参数，或参数不是目录，以状态 2 退出且 `docker` 调用数为 0。
+- ⑤ 用法：零个、两个包目录参数，参数不是目录，只有 `--verify-only` 没有包目录，或未知选项，都以状态 2 退出且 `docker` 调用数为 0。
 - ⑥ `git ls-files -s deploy/import.sh` 为 100755；`pnpm lint:shell` 通过；`pnpm check` 退出 0；giap-vps `pnpm lane:vps`（`platform/test/` 和 `deploy/` 下的非 Markdown 改动）。PR 不超过 400 行。
 
 Non-goals (26.1–26.2): 26.3 的安装脚本、打包（28.2）、真实 `docker load`（第 29 组离线证明）、通用 JSON 解析、删除或回滚已加载的镜像。
