@@ -61,24 +61,13 @@ function expectNoRemoteMutation(lane: Lane) {
 
 const ROLES = ['platform', 'user', 'browser'] as const;
 type Tags = Record<(typeof ROLES)[number], string>;
+const PLUGINS = ['--build-context', 'alpha=plugins/alpha', '--build-context', 'beta=plugins/beta'];
+const RUNTIME = ['--build-context', 'browser-runtime=../browser-context'];
+const BROWSER = 'images/browser-verification';
 const ROLE_ARGS: Record<string, string[]> = {
   platform: ['-f', 'platform/Dockerfile', '.'],
-  user: [
-    '-f',
-    'images/dsh-user/Dockerfile',
-    '--build-context',
-    'alpha=plugins/alpha',
-    '--build-context',
-    'beta=plugins/beta',
-    'images/dsh-user',
-  ],
-  browser: [
-    '-f',
-    'images/browser-verification/Dockerfile',
-    '--build-context',
-    'browser-runtime=../browser-context',
-    'images/browser-verification',
-  ],
+  user: ['-f', 'images/dsh-user/Dockerfile', ...PLUGINS, 'images/dsh-user'],
+  browser: ['-f', `${BROWSER}/Dockerfile`, ...RUNTIME, BROWSER],
 };
 const sha256 = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex');
 
@@ -335,6 +324,39 @@ it(
     const built = result.stdout.indexOf(` build images from ${lane.sha}\n`);
     expect(built).toBeGreaterThan(-1);
     expect(built).toBeLessThan(result.stdout.indexOf(' upload to '));
+  },
+  CASE_MS,
+);
+
+it(
+  'buildImages builds with only the caller tags and labels and removes exactly those tags',
+  async () => {
+    const lane = await fixture();
+    const tags = { platform: '', user: '', browser: '' };
+    for (const role of ROLES) tags[role] = `dsh-team-${role}:0123456789ab`;
+    const build = join(lane.local, 'pack');
+    const call = { root: lane.repo, sha: lane.sha, build, tags };
+    const url = new URL('../../scripts/vps-lane-build.mjs', import.meta.url).href;
+    const script = `process.umask(0o022);
+      const { buildImages } = await import(${JSON.stringify(url)});
+      const call = { ...${JSON.stringify(call)}, labels: { 'dsh-team.source-sha': ${JSON.stringify(lane.sha)} } };
+      process.stdout.write(JSON.stringify(await buildImages(call)));`;
+
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+      cwd: lane.repo,
+      encoding: 'utf8',
+      env: { PATH: `${lane.bin}:/usr/bin:/bin`, HOME: join(lane.local, 'home'), LANG: 'C.UTF-8' },
+      timeout: LANE_MS,
+    });
+
+    expect(result.stderr).toBe('');
+    expect(result.status).toBe(0);
+    expectImageCalls(lane, tags, [`dsh-team.source-sha=${lane.sha}`]);
+    expect(JSON.parse(result.stdout)).toEqual(expectedImages(lane, tags));
+    const { oci } = JSON.parse(readFileSync(join(lane.state, 'scenario.json'), 'utf8')) as Scenario;
+    for (const role of ROLES)
+      expect(readFileSync(join(build, `${role}-image.tar`))).toEqual(readFileSync(oci[role] ?? ''));
+    expect(ownImages(lane)).toEqual([]);
   },
   CASE_MS,
 );
