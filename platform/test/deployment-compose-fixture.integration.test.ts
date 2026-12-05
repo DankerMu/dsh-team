@@ -5,9 +5,13 @@ import { fileURLToPath } from 'node:url';
 import { parseEnv } from 'node:util';
 import { afterEach, expect, it } from 'vitest';
 import { parse } from 'yaml';
-import { writeComposeConfiguration } from './deployment-compose-fixture.ts';
+import {
+  requireDocumentServerImage,
+  writeComposeConfiguration,
+} from './deployment-compose-fixture.ts';
 import type { ComposeConfiguration } from './deployment-compose-fixture.ts';
 import { OWNER_LABEL } from './docker-cleanup.ts';
+import type { DockerCommandResult } from './docker-command.ts';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const KEY = 'DOCUMENT_SERVER_JWT_SECRET';
@@ -93,14 +97,110 @@ it.each([
   },
 );
 
-it('labels the bundled Document Server and runs its namespace holder from the captured platform image', async () => {
-  const { override } = await configure();
+it('writes the captured platform image only as PLATFORM_IMAGE, never as an override image', async () => {
+  const { text, override } = await configure();
 
+  expect(text.split('\n').filter((line) => line.startsWith('PLATFORM_IMAGE='))).toEqual([
+    'PLATFORM_IMAGE="sha256:platform"',
+  ]);
   expect(override.services).toEqual({
-    platform: { image: 'sha256:platform', labels: { [OWNER_LABEL]: RUN } },
-    'documentserver-net': { image: 'sha256:platform', labels: { [OWNER_LABEL]: RUN } },
+    platform: { labels: { [OWNER_LABEL]: RUN } },
+    'documentserver-net': { labels: { [OWNER_LABEL]: RUN } },
     documentserver: { labels: { [OWNER_LABEL]: RUN } },
   });
+});
+
+it('drops the example PLATFORM_IMAGE for the rejection case', async () => {
+  const { environment, text } = await configure({ platformImage: null });
+
+  expect(Object.hasOwn(environment, 'PLATFORM_IMAGE')).toBe(false);
+  expect(text.split('\n').some((line) => line.startsWith('PLATFORM_IMAGE'))).toBe(false);
+});
+
+it('delivers all three services never pulled, the platform and holder images from PLATFORM_IMAGE', async () => {
+  const delivered = parse(await readFile(join(root, 'deploy/compose.yml'), 'utf8')) as {
+    services: Record<string, Record<string, unknown>>;
+  };
+
+  expect(
+    Object.fromEntries(
+      Object.entries(delivered.services).map(([name, service]) => [
+        name,
+        [service.image, service.pull_policy],
+      ]),
+    ),
+  ).toEqual({
+    platform: ['${PLATFORM_IMAGE:?}', 'never'],
+    'documentserver-net': ['${PLATFORM_IMAGE:?}', 'never'],
+    // The baseline's pinned release (docs/REQUIREMENTS_BASELINE.md §4).
+    documentserver: ['onlyoffice/documentserver:9.4.0', 'never'],
+  });
+});
+
+/** A recording Docker boundary answering every call with one result. */
+function recorder(result: DockerCommandResult) {
+  const calls: string[][] = [];
+  const command = (args: readonly string[]) => {
+    calls.push([...args]);
+    return Promise.resolve(result);
+  };
+  return { calls, command };
+}
+
+const PRESENT = { status: 0, stdout: 'sha256:present\n', stderr: '' };
+
+it('proves the delivered Document Server image local with one inspect and no compose call', async () => {
+  const { calls, command } = recorder(PRESENT);
+
+  await requireDocumentServerImage(command, { repositoryRoot: root });
+
+  expect(calls).toEqual([
+    ['image', 'inspect', '--format', '{{.Id}}', 'onlyoffice/documentserver:9.4.0'],
+  ]);
+});
+
+it('proves the stand-in image instead of the delivered one', async () => {
+  const { calls, command } = recorder(PRESENT);
+
+  await requireDocumentServerImage(command, {
+    repositoryRoot: root,
+    documentServer: { image: 'sha256:stand-in', fontsDir: '/private/owned/fonts' },
+  });
+
+  expect(calls).toEqual([['image', 'inspect', '--format', '{{.Id}}', 'sha256:stand-in']]);
+});
+
+it.each([
+  [
+    'absent',
+    {
+      status: 1,
+      stdout: '',
+      stderr: 'Error response from daemon: No such image: sha256:stand-in\n',
+    },
+    'Document Server image sha256:stand-in is not local; compose never pulls it',
+  ],
+  [
+    'another image absent',
+    { status: 1, stdout: '', stderr: 'Error response from daemon: No such image: sha256:other\n' },
+    'Document Server image presence unproven',
+  ],
+  [
+    'interrupted',
+    { status: null, stdout: '', stderr: '', error: new Error('Docker process failed: ETIMEDOUT') },
+    'Document Server image presence unproven',
+  ],
+] as const)('rejects a stand-in image whose inspect is %s', async (_case, result, message) => {
+  const { calls, command } = recorder(result);
+
+  await expect(
+    requireDocumentServerImage(command, {
+      repositoryRoot: root,
+      documentServer: { image: 'sha256:stand-in', fontsDir: '/private/owned/fonts' },
+    }),
+  ).rejects.toThrow(new Error(message));
+
+  expect(calls).toEqual([['image', 'inspect', '--format', '{{.Id}}', 'sha256:stand-in']]);
 });
 
 it('replaces the Document Server with the captured image answering on 80 and 8000 and private fonts', async () => {
@@ -173,7 +273,7 @@ it('runs the Document Server in the firewall holder namespace the platform attac
   const { platform, documentserver } = delivered.services;
 
   expect(delivered.services['documentserver-net']).toMatchObject({
-    image: 'dsh-team-platform:local',
+    image: '${PLATFORM_IMAGE:?}',
     container_name: 'dsh-team-documentserver-net',
     user: 'root',
     cap_add: ['NET_ADMIN'],

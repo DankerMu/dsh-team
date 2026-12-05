@@ -169,6 +169,9 @@ function deploymentDaemon(
       const result = inspectProxy(args, name) ?? inspectPlatform(args, name);
       if (result !== undefined) return result;
     }
+    // The Document Server stand-in runs the built platform image, proven local by its ID.
+    const built = [...images.keys()].some((tag) => tag.endsWith(':platform'));
+    if (kind === 'image' && built && name === `sha256:${platformId}`) return ok(`${name}\n`);
     if (kind === 'image' && images.has(name)) {
       if (!args.includes('{{.Id}}')) return ok(`${images.get(name) ?? ''}\n`);
       // Distinct identities prove which built image the observation receives.
@@ -581,6 +584,12 @@ it('publishes no setup evidence for a completed TLS deployment', async () => {
   expect(observed).toBeUndefined();
   expect(reports).toEqual([]);
   expect(ups(daemon.calls).map((args) => args.includes('proxy'))).toEqual([true, false]);
+  // The stand-in's built image is proven local once, before the proxy's `up` reads the file.
+  const id = `sha256:${'b'.repeat(64)}`;
+  const first = daemon.calls.findIndex((args) => args[0] === 'compose' && args.includes('up'));
+  expect(daemon.calls.slice(0, first).filter((args) => args.at(-1) === id)).toEqual([
+    ['image', 'inspect', '--format', '{{.Id}}', id],
+  ]);
   expect(daemon.calls.at(-1)).toEqual(['observer', 'finish:true']);
   expect(daemon.proxyPresent()).toBe(false);
   expect(daemon.platformPresent()).toBe(false);

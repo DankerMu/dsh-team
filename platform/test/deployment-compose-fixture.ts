@@ -3,7 +3,10 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual, parseEnv } from 'node:util';
+import { parse } from 'yaml';
 import { OWNER_LABEL } from './docker-cleanup.ts';
+import { isAbsentResource } from './docker-command.ts';
+import type { AsyncDockerCommand } from './docker-command.ts';
 
 /** Docker CLI boundary of one owned invocation: rejects unless the command succeeded. */
 export type DockerOutput = (args: string[], timeout?: number) => Promise<string>;
@@ -47,7 +50,11 @@ export interface ComposeConfiguration {
   readonly managedDir: string;
   readonly port: number;
   readonly userImage: string;
-  readonly platformImage: string;
+  /**
+   * `PLATFORM_IMAGE`, the delivered compose's only source of the platform and holder image. `null`
+   * only for the rejection case: the env file then has no such line, not even the example's.
+   */
+  readonly platformImage: string | null;
   readonly dockerGid: number;
   readonly runId: string;
   readonly project: string;
@@ -119,6 +126,7 @@ export async function writeComposeConfiguration(
     PLATFORM_MANAGED_CONFIG_DIR: configuration.managedDir,
     PLATFORM_DOCKER_SOCKET: '/var/run/docker.sock',
     PLATFORM_USER_IMAGE: configuration.userImage,
+    PLATFORM_IMAGE: configuration.platformImage ?? undefined,
     PLATFORM_SECCOMP_PROFILE: '/app/images/seccomp/dsh-user.json',
     PLATFORM_PUBLIC_URL: base,
     PLATFORM_UPSTREAM_MODE: 'network',
@@ -130,6 +138,7 @@ export async function writeComposeConfiguration(
   if (documentServerJwt !== undefined) environment.DOCUMENT_SERVER_JWT_SECRET = documentServerJwt;
   else if (configuration.documentServerJwt === 'unset')
     delete environment.DOCUMENT_SERVER_JWT_SECRET;
+  if (configuration.platformImage === null) delete environment.PLATFORM_IMAGE;
   const environmentPath = join(directory, 'compose.env');
   const override = join(directory, 'compose.json');
   await writeFile(
@@ -143,8 +152,8 @@ export async function writeComposeConfiguration(
     override,
     JSON.stringify({
       services: {
-        platform: { image: configuration.platformImage, labels: ownership },
-        'documentserver-net': { image: configuration.platformImage, labels: ownership },
+        platform: { labels: ownership },
+        'documentserver-net': { labels: ownership },
         documentserver: documentServerOverride(ownership, configuration.documentServer),
       },
       networks: { default: { name: network, labels: ownership } },
@@ -166,6 +175,33 @@ export async function writeComposeConfiguration(
     project,
   ];
   return { base, compose, documentServerJwt };
+}
+
+/**
+ * Compose never pulls, so the Document Server image the deployment runs (the stand-in, else the
+ * delivered reference) must be local before any `up` reading the delivered file; checking first
+ * names the image and leaves no network or container behind.
+ */
+export async function requireDocumentServerImage(
+  command: AsyncDockerCommand,
+  configuration: Pick<ComposeConfiguration, 'repositoryRoot' | 'documentServer'>,
+): Promise<void> {
+  let image = configuration.documentServer?.image;
+  if (image === undefined) {
+    // Compose YAML is untyped; the one consumed field is checked below.
+    const delivered = parse(
+      await readFile(join(configuration.repositoryRoot, 'deploy/compose.yml'), 'utf8'),
+    ) as { services: Record<string, { image?: unknown }> };
+    const reference = delivered.services.documentserver?.image;
+    if (typeof reference !== 'string')
+      throw new Error('Delivered Document Server image unreadable');
+    image = reference;
+  }
+  const result = await command(['image', 'inspect', '--format', '{{.Id}}', image], 30_000);
+  if (isAbsentResource(result, 'image', image))
+    throw new Error(`Document Server image ${image} is not local; compose never pulls it`);
+  if (result.error !== undefined || result.status !== 0)
+    throw new Error('Document Server image presence unproven');
 }
 
 /**
