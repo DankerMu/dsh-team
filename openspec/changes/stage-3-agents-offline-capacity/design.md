@@ -235,7 +235,7 @@ PR 顺序（`pr-order`）：每个专业 Agent 的 PR 只加它自己的预设�
 
   seccomp 配置在平台镜像里（`images/seccomp/`，平台以 `PLATFORM_SECCOMP_PROFILE` 读取），不单独放进包。不含 RAGFlow、模型、密钥和 `.env`。包内文件清单在 `scripts/offline-pack.mjs` 里只有一处；后续组新增包内文件时同一 PR 加进清单，第 39 组在最后复核整棵树。
 
-- 部署目录与包目录分开：包目录是校验过的只读输入，部署目录放 `.env` 和 compose 运行时的文件。`deploy/install.sh <部署目录>` 在包目录里运行：调用导入，把除镜像归档和清单之外的文件复制进部署目录，部署目录已有 `.env` 时拒绝（那是升级），否则由 `.env.example` 生成 0600 的 `.env` 并写入本包的两个镜像标签；运营方再按 `docs/INSTALL.md` 填写其余项、启动、创建管理员。
+- 部署目录与包目录分开：包目录是校验过的只读输入，部署目录放 `.env` 和 compose 运行时的文件。`deploy/install.sh <部署目录>` 在包目录里运行：调用导入，把包内的 `deploy/`、`assets/fonts/`、`scripts/capacity.mjs`、`docs/` 和 `.env.example` 复制进部署目录，部署目录已有 `.env` 时拒绝（那是升级），否则由 `.env.example` 生成 0600 的 `.env` 并写入本包的两个镜像标签；运营方再按 `docs/INSTALL.md` 填写其余项、启动、创建管理员。
 - `deploy/import.sh <包目录>`：先逐项核对 sha256，任何一项不符、缺失或多出未列文件都整体拒绝，此时不调用 `docker load`；全部通过后才 `docker load`，再核对加载后的标签解析到 `images.json` 里的镜像 ID。
 - compose 三个服务加 `pull_policy: never`。共享夹具 `deployment-compose-fixture.ts` 同时设置 `PLATFORM_IMAGE` 并在 `compose up` 前确认 Document Server 镜像已在本地，`pnpm test:deploy` 和本机 `pnpm test:stack` 都经它启动。
 
