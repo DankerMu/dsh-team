@@ -50,7 +50,7 @@ seccomp 配置在平台镜像内，不单独放进包。包里 SHALL NOT 有 RAG
 
 ### Requirement: 安装脚本与部署目录
 
-`deploy/install.sh <部署目录>` SHALL 在包目录里运行：先执行导入（含全部校验），再把包内除镜像归档和清单之外的文件复制进部署目录（先写临时名再改名），然后由 `.env.example` 生成权限 0600 的 `.env` 并写入本包的 `PLATFORM_IMAGE`、`PLATFORM_USER_IMAGE`。部署目录已有 `.env` 时 SHALL 拒绝并说明应使用升级脚本，不改动任何文件。包目录 SHALL 保持只读输入，`.env` 和运行时文件只在部署目录里。
+`deploy/install.sh <部署目录>` SHALL 在包目录里运行：先执行导入（含全部校验），再把包内的 `deploy/`、`assets/fonts/`、`scripts/capacity.mjs`、`docs/` 和 `.env.example` 复制进部署目录（先写临时名再改名），然后由 `.env.example` 生成权限 0600 的 `.env` 并写入本包的 `PLATFORM_IMAGE`、`PLATFORM_USER_IMAGE`。部署目录已有 `.env` 时 SHALL 拒绝并说明应使用升级脚本，不改动任何文件。包目录 SHALL 保持只读输入，`.env` 和运行时文件只在部署目录里。
 
 #### Scenario: 全新安装到空目录
 
