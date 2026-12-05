@@ -591,6 +591,115 @@ Review focus (26.3): 每一种拒绝是否真在第一次写入之前（`.env`�
 Suggested fixture level: expanded - 改生产部署配置、配置清单规则和两条部署车道共用的夹具
 Minimal mergeable slice: atomic - compose、配置检查和共享夹具同一 PR，否则两条车道在插值时失败
 
+Risk packs (27.1): fixture level expanded（与 issue 建议一致）。selected - Config（`.env.example` 新必填项；`lint:config` 的分类规则；Compose 读取交付文件的命令都要插值：`up`、`down`，以及不带 `--project-name` 的 `exec`）、Release / packaging（`pull_policy: never` 决定部署主机会不会访问镜像仓库；26.3 的安装和第 33 组的升级都写这一项）、Legacy compatibility（BREAKING：阶段 2 的 `.env` 没有 `PLATFORM_IMAGE`，任何 compose 命令都会失败；从检出目录在线部署时，Document Server 镜像不再被自动拉取）、共享测试夹具（`deployment-compose-fixture.ts` 是 `test:deploy` 和 `test:stack` 两条车道唯一的 compose 入口）、Error handling（两种缺失各自在哪一步失败、留下哪些资源）。not selected - Auth、Schema、数据迁移、运行时平台代码（`platform/src/` 不改；`config.ts` 不读也不枚举 `PLATFORM_*` 键，`.env` 里多一项对 `pnpm dev` 没有影响）、Public API、关键路径（不碰 `platform/src/orchestrator/`、`images/`）。
+Governing invariant (27.1): 交付的 compose 里，平台和 `documentserver-net` 的镜像只来自 `.env` 的 `PLATFORM_IMAGE`，三个服务都不拉取镜像。`PLATFORM_IMAGE` 缺失或为空时，读取交付文件的 compose 命令（`up`、`down`，以及不带 `--project-name` 的 `exec`）都在加载项目（插值）时以 1 退出并点名该变量；这时还没有调用 Docker API，所以没有网络、没有容器。本地缺镜像时，`up` 以非零状态退出，错误点名缺的镜像，不访问镜像仓库。两条部署车道经共享夹具以显式的 `PLATFORM_IMAGE` 启动；夹具在 `compose up` 之前确认 Document Server 镜像（替身或交付值）已在本地，否则不调用 `compose`。
+Build shape (27.1):
+
+- 现状：
+  - compose 有三个服务：`platform`（`deploy/compose.yml:2-54`）、`documentserver-net`（`:55-76`）、`documentserver`（`:77-124`），都没有 `pull_policy`。平台和 `documentserver-net` 写死 `image: dsh-team-platform:local`（`:3`、`:58`）。`documentserver-net` 持有 Document Server 的网络命名空间（#624，`:55-56`）：它以 root 加 `NET_ADMIN` 运行平台镜像里的 `/app/deploy/document-server-net.sh`（`:60-64`，`platform/Dockerfile` 只复制这一个脚本），所以与平台共用一个镜像。`documentserver` 以 `network_mode: service:documentserver-net` 加入它，并等它 healthy（`:80-84`）。
+  - Document Server 只按标签 `onlyoffice/documentserver:9.4.0` 引用（`:78`），仓库里没有它的摘要。design 决定 16 的「固定 index 摘要」只用于 28.2 打包时拉取（`design.md:219,242`）；导入后按镜像 ID 核对（`deploy/import.sh:111`）。compose 不改用摘要引用：`docker load` 之后有没有 RepoDigest 取决于镜像存储（`design.md:242`）。
+  - `dsh-team-platform:local` 只由部署文档里的手工构建产生（`docs/DEPLOY.md:49-52`）。在 `openspec/` 之外，用到这个标签的只有 compose 的两行、`deploy/README.md:9`、`docs/DEPLOY.md:50,52,329`，以及断言交付文件内容的 `platform/test/deployment-compose-fixture.integration.test.ts:176`（`git grep`）。车道都不用它：
+    - VPS 车道在本机构建 `dsh-team-test-<run>:<role>`（`scripts/vps-lane-build.mjs:22,145`），部署夹具在 giap-vps 上把它装载为 `dsh-team-test-<runId>:platform`（`platform/test/deployment-fixture.ts:72-99`，`scripts/verification-image.mjs:72`）；
+    - 本机全栈车道自己构建同样格式的标签（`platform/test/platform-stack.stack.test.ts:652-654`，`deployment-compose-fixture.ts:15-40`）。
+    - 两条车道都把镜像 ID 交给 `writeComposeConfiguration`，由覆盖文件替换这两个服务的 `image`（`deployment-compose-fixture.ts:142-153`）。
+    - `pnpm e2e`（`scripts/e2e.sh`）不用 compose，也不构建平台镜像。
+    - 调用 `writeComposeConfiguration` 的恰好是：`deployment-fixture.ts:111`（`test:deploy` 的两个文件，`package.json:42`）、`deployment-document-server.docker.test.ts:134`（JWT 拒绝用例）、`platform-stack.stack.test.ts:667`（`test:stack`，`package.json:43`），以及夹具自己的集成测试。
+  - 车道里每次 `up` 都带 `--no-build --pull never`（`deployment-fixture.ts:144,166`、`platform-stack.stack.test.ts:682`、`document-server-net-fixture.ts:281`、`deployment-tls-fixture.ts:112-120`、`deployment-document-server.docker.test.ts:156`）。CLI 的 `--pull` 会覆盖每个服务的 `pull_policy`（Compose v2.33.1 `cmd/compose/create.go:146-155`：只在显式给出 `--pull` 时改写；不给时保持各服务自己的 `pull_policy`），所以车道测不到文件里的 `pull_policy`。没有任何服务有 `build:`，`--no-build` 对交付的 compose 不起作用。
+  - `scripts/check-config.mjs`：
+    - 平台类只比对 `config.ts` 的字面读取（`:5-37`、`:95`）。compose 只收集 `DEPLOY_*` 和 `DOCUMENT_SERVER_*` 的插值（`:69-79`，正则在 `:74`），`PLATFORM_*` 的插值一律不计。
+    - `DOCUMENT_SERVER_JWT_SECRET` 的「例外」不是按名字列出的例外：`DOCUMENT_SERVER_` 这一类直接用平台读取与 compose 插值的并集来比对（`:97-98`）。
+    - 所以只给 `.env.example` 加 `PLATFORM_IMAGE` 会报 `config inventory: unconsumed PLATFORM_IMAGE`（`:81-88`）。
+    - `scripts/test-guardrails.sh:1217-1223` 已有各类 `unused` 拒绝行，`expect_reject` 每行之后都会 `restore`（`:104-124`）；还没有 compose 专用 `PLATFORM_*` 的行。
+- Compose 语义。核对了 Compose v2.33.1 和当前 v5.8.1 的源码，两者在这里相同；v2.33.1 是仓库要求的最低版本（`deploy/README.md:15`、`scripts/test-stack-prerequisites.mjs:8`）。仓库没有记录 giap-vps 的确切版本，`deployment-fixture.ts:68-70` 只确认 `compose version --short` 能运行。
+  - 缺 `PLATFORM_IMAGE`，或它为空（`:?` 对两者一视同仁）：compose-go v2.4.8 加载项目时插值失败，以 1 退出，消息为 `error while interpolating services.<platform|documentserver-net>.image: required variable PLATFORM_IMAGE is missing a value`（`template/template.go:65-70`、`interpolation/interpolation.go:126`）。`${PLATFORM_IMAGE:?}` 不带说明文字，所以消息没有 `: <reason>` 后缀；路径里出现哪个服务不固定。这一步早于任何 Docker API 调用，所以没有网络、没有容器。给了 `-f` 的 `down`、`ps` 经 `projectOrName` 加载文件（`cmd/compose/compose.go:239-255`、`down.go:81`、`ps.go:95`），同样失败；`exec` 经 `toProjectName`（`compose.go:257-272`、`exec.go:85`），只在没有 `--project-name` 和 `COMPOSE_PROJECT_NAME` 时才加载文件，所以 `deploy/README.md:21` 的管理员命令会失败，带 `--project-name` 的 `exec` 不受影响。`platform/test/docker-command.ts:86-88` 的 `REQUIRED_VARIABLE` 只投影变量名，两种路径都能匹配。
+  - 缺镜像：`pull_policy: never` 只让 `pullRequiredImages` 跳过该服务（`pkg/compose/pull.go:291-306`），`ensureImagesExists` 不会因本地缺镜像报错（`pkg/compose/build.go:260-313`）。compose 随后先建项目网络（`create.go:84-92`），再按依赖顺序逐个 `ContainerCreate`（`convergence.go:95-110,687-690`）；daemon 以 `Error response from daemon: No such image: <ref>` 拒绝。结果分两种：
+    - 缺平台镜像：`platform` 和 `documentserver-net` 都建不出来，依赖后者的 `documentserver` 不会被创建；没有容器，但项目网络已经建好。
+    - 只缺 Document Server 镜像：`platform` 和 `documentserver-net` 的容器可能已经创建（`Created`，未启动），然后 `up` 才失败。
+    - spec「缺少镜像时启动」只要求非零退出、点名镜像、不拉取（`specs/deployment/spec.md:43-46`），compose 满足。27.1 任务行写「缺镜像…在创建容器前失败」，对第二种情况 compose 做不到；这一出入回到用户确认。
+- `deploy/compose.yml`：三个服务各在自己的 `image:` 下一行加 `pull_policy: never`；`:3`、`:58` 改为 `image: ${PLATFORM_IMAGE:?}`，与 issue 和 `design.md:210` 一字不差，不加说明文字。其他行不变。
+- `.env.example`：在 `PLATFORM_USER_IMAGE=dsh-team-user:local`（`:18`）之后插入下面五行。最后一行是顶格的有效赋值，不是注释：
+
+  ```
+  # Compose-only: the platform and documentserver-net image; the platform never reads it. Unset or
+  # empty fails compose up, down and exec without --project-name before anything is created.
+  # Compose never pulls (pull_policy: never): build, load or pull all three images first. The
+  # offline install writes the package tag dsh-team-platform:<sha12> here.
+  PLATFORM_IMAGE=dsh-team-platform:local
+  ```
+
+  - 取值与 `:18` 的 `dsh-team-user:local` 和 `docs/DEPLOY.md:50` 的构建标签一致，检出目录照原样复制就能启动。
+  - 赋值行必须顶格：写成注释时 `parseEnv` 读不到，`lint:config` 会报 `undocumented`；26.3 的安装也会因此走追加分支。PR #870 `deploy/install.sh:22-24,87-89` 的逻辑是：有 `^PLATFORM_IMAGE=` 行就就地换成包的标签，没有就追加一行。
+  - 本任务与 #870 互不依赖，谁先合入都对：#870 的证据 ③ 已用合成文本覆盖两种形状（26.3 证据 ③）。
+
+- `scripts/check-config.mjs`：
+  - `:74` 的正则改为 `/\$(?:\{((?:DEPLOY|DOCUMENT_SERVER)_[A-Z0-9_]+|PLATFORM_IMAGE)(?=[:?+\-}])|((?:DEPLOY|DOCUMENT_SERVER)_[A-Z0-9_]+|PLATFORM_IMAGE(?![A-Z0-9_])))/g`。它只多收字面名 `PLATFORM_IMAGE`：花括号形式靠原有的前瞻，裸 `$NAME` 形式靠 `(?![A-Z0-9_])`，防止把 `PLATFORM_IMAGE_X` 截短成它。
+  - `:95` 改为 `compare('PLATFORM_', new Set([...reads, ...compose]), example)`。`:97` 的注释改为同时说明两件事：`DOCUMENT_SERVER_JWT_SECRET` 两边都计；`PLATFORM_IMAGE` 是唯一只由 compose 插值的 `PLATFORM_*`。成功消息（`:101-103`）不变。不加「平台不得读取」的检查：spec 只要求把它计为已消费（`spec.md:61`）。
+  - `scripts/test-guardrails.sh` 在 `:1223` 之后加三条拒绝行，改文件的写法照现有行（node heredoc 或 `echo >>`）。`:138` 的接受行不变。
+    - ① compose 里两处 `${PLATFORM_IMAGE:?}` 换成字面 `dsh-team-platform:local`，应报 `unconsumed PLATFORM_IMAGE`：例外绑在插值上，不是一份名单。
+    - ② 删掉 `.env.example` 的 `PLATFORM_IMAGE=` 行，应报 `undocumented PLATFORM_IMAGE`。
+    - ③ `.env.example` 加 `PLATFORM_IMAGE_TAG=sentinel`，compose 末尾加 `    x-inventory: ${PLATFORM_IMAGE_TAG:?}`，应报 `unconsumed PLATFORM_IMAGE_TAG`：例外只有这一个名字，不是 `PLATFORM_*` 或 `PLATFORM_IMAGE*` 前缀。
+- `platform/test/deployment-compose-fixture.ts`：
+  - `ComposeConfiguration.platformImage` 改为 `string | null`，注释写明 `null` 只给拒绝用例用，这时 env 文件里没有这一行，示例的默认值也去掉。env 对象在 `PLATFORM_USER_IMAGE`（`:121`）后加 `PLATFORM_IMAGE: configuration.platformImage`，为 `null` 时 `delete`（同 `:131-132` 对 JWT 的写法）。必须显式设置，因为 env 由 `.env.example` 展开而来（`:113-114`），不设就会带进示例的 `dsh-team-platform:local`。
+  - 覆盖文件里 `platform` 和 `documentserver-net` 去掉 `image`，只留 `labels`（`:146-147`）。这样镜像只经 `${PLATFORM_IMAGE:?}` 一条路进入，车道真正走交付的插值；`deployment-observer-fixture.ts:205` 核对平台容器的 `Image`，就是证明。`documentserver` 替身的 `image` 不变（`:76-78`）。
+  - 新增导出函数 `requireDocumentServerImage(command, configuration)`，在任何 `compose` 调用之前执行：
+    - `command` 是返回 `DockerCommandResult` 的 `lifecycle.commandAsync`，不是 `DockerOutput`，因为要区分「镜像不存在」和其他失败。
+    - 要核对的镜像是 `configuration.documentServer?.image`；没有替身时读交付 compose 的 `services.documentserver.image`，照 `document-server-net-fixture.ts:146-157` 用 `yaml` 解析，不新增字面量。
+    - 执行 `image inspect --format {{.Id}} <ref>`。经 `isAbsentResource`（`docker-command.ts:327`）判为不存在时抛 `Document Server image <ref> is not local; compose never pulls it`；其他非零结果抛 `Document Server image presence unproven`。
+    - 先查再 `up` 的理由：车道带 `--pull never`，缺镜像时 compose 已经建好网络，可能还建了平台和防火墙容器（见上）；错误也只会投影成 `compose-failure: image-missing`（`docker-command.ts:103-116`）。预检给出点名镜像的错误，也不留资源。
+    - `writeComposeConfiguration` 仍不碰 Docker：它的集成测试和 JWT 拒绝用例都依赖这一点。
+  - 恰好两个调用处：`deployment-fixture.ts` 的 `compose-creation` 步骤里、`up`（`:144`）之前，不新增 setup 阶段名；`platform-stack.stack.test.ts:682` 之前。
+    - 不在 `recreateDeployment`（`:166`）、`document-server-net-fixture.ts:281` 和 TLS 代理的 `up`（只起代理）里调用：这些都发生在同一部署已经起来之后。
+    - `deployment-document-server.docker.test.ts` 的拒绝用例有意绕过它，因为要证明的是 compose 自己的行为。
+    - 本机车道在创建资源前已查过同一镜像（`scripts/test-stack.mjs:154`、`scripts/test-stack-prerequisites.mjs:91-96`），这一处保留：它是创建资源前的前置条件，预检则是共享夹具在 `up` 前守住的不变量。
+- `platform/test/deployment-document-server.docker.test.ts`：
+  - 拒绝用例（`:114`）改成表驱动：现有 JWT `unset`、`empty` 两行，再加一行「缺 `PLATFORM_IMAGE`」（JWT 照常生成，`platformImage: null`）。新行的断言与 JWT 两行相同：结果为 `{status: 1, stdout: '', stderr: 'required variable PLATFORM_IMAGE is missing a value'}`；三个固定名容器和项目网络都不存在；两个标签过滤都为空（`:159-196`）。
+  - 同一用例最后加「缺镜像」一步：
+    - `platformImage` 为 `127.0.0.1:9/dsh-team-test-<runId>:absent-platform`，`documentServer` 替身为 `127.0.0.1:9/dsh-team-test-<runId>:absent-documentserver`（加一个自有的空字体目录），三个服务都不指向公网仓库里的镜像；命令为 `[...compose, 'up', '-d', '--no-build']`，不带 `--pull`，让文件里的 `pull_policy` 生效。
+    - 经有界的 `commandAsync` 断言结果为 `{status: 1, stdout: '', stderr: 'Web Docker operation failed\ncompose-failure: image-missing'}`，三个固定名容器都不存在，两个标签过滤都为空。项目网络这时已由 compose 建出，它已登记、由清理删除，不做断言。
+    - 用回环端口 9 上的仓库名，是为了让断言真能咬住：没有 `pull_policy` 时 compose 会去拉它，连接被拒，类别是 `unknown`。如果用 `docker.io` 上的名字，会得到 `pull access denied`，它同样落进 `image-missing`，分不出拉没拉，还会让 giap-vps 访问公网仓库。
+  - 第一个用例（`:50`）加一条断言：防火墙容器的 `Image` 等于 `deployment.observation.imageId`（spec「换用另一版本」：两个服务都用 `PLATFORM_IMAGE`）。
+- `deployment-setup-lifecycle.integration.test.ts` 的替身 daemon 只按标签认镜像（`:166-178`），而替身 Document Server 的镜像是构建出来的 ID。要让 `image inspect sha256:<b…>` 能按 ID 答出「存在」（加几行），否则预检会让现有用例失败。`deployment-setup-account.integration.test.ts` 的替身也对 `image inspect` 答「不存在」（`:57-89`），但它直接构造 `Deployment`，不经 `startDeployment`，不受影响；其他经替身驱动 `withDeployment` 的集成测试没有（`git grep`）。
+- 文档。BREAKING 写在这里，也写在 PR 描述 Summary 的第一条：
+  - `docs/DEPLOY.md`：
+    - §2（`:49-52`）在两次构建之后加 `docker pull onlyoffice/documentserver:9.4.0`，`image inspect` 一行也加上它，并写明 compose 不拉取：缺任何一个镜像时 `up` 以 `No such image` 失败；只缺 Document Server 时平台和防火墙容器可能已被创建但未启动，所以先 inspect 三个镜像。
+    - §3 表在 `PLATFORM_USER_IMAGE` 行（`:100`）前加 `PLATFORM_IMAGE` 行：填 `dsh-team-platform:local`（§2 的构建标签），Compose 专用，平台不读。
+    - §3 表后加一段「破坏性部署变更」：已有部署（含阶段 2 检出目录）在下一次运行读取交付文件的 compose 命令（`up`、`down`，以及不带 `--project-name` 的 `exec`，例如 `deploy/README.md:21` 的管理员命令）之前，必须在 `.env` 加 `PLATFORM_IMAGE=dsh-team-platform:local`（或实际的平台镜像标签），否则命令以 `required variable PLATFORM_IMAGE is missing a value` 失败；Document Server 镜像也不再被自动拉取。
+    - spec 要求的「升级脚本写入、回滚换回旧标签」（`spec.md:27`）由第 33 组负责：33.1 的升级在 `.env` 写入或新增 `PLATFORM_IMAGE`（tasks.md:755），33.3 在 `docs/DEPLOY.md` 新增升级与回滚章节（tasks.md:757）。本任务不提还不存在的脚本。
+  - `deploy/README.md:9` 改为：消费 `PLATFORM_IMAGE` 指定的平台镜像（检出目录构建的是 `dsh-team-platform:local`）和配置的用户镜像，三个服务都设 `pull_policy: never`；再加一句 BREAKING。`:11` 描述 Document Server 的地方加上「必须已在本机」。
+  - `platform/README.md:24` 的三类消费者改为：平台字面读取的 `PLATFORM_*`，加上 compose 插值的 `PLATFORM_IMAGE`（唯一只由 compose 消费的 `PLATFORM_*`）。
+  - `AGENTS.md:110` 和 `.env.example:4` 的启动命令不变。
+- PR 拆分（行数按 `scripts/pr-diff-lines.sh` 计）：本块先单独合入一个只改文档的 PR（本分支，先例 #866；`openspec/` 下的 Markdown 属 docs-only，不需要车道）。实现 PR 本身是原子的：compose、配置检查和共享夹具在同一 PR（见契约行）。实现 PR 估算约 235 行（compose 7、`.env.example` 5、`check-config.mjs` 6、护栏 20、夹具 35、夹具集成测试 75、`deployment-fixture.ts` 3、全栈用例 2、setup 替身 5、Document Server 部署用例 55、三份文档 20、勾选 2），按 26.3 实测比估算多 25% 计约 295 行。如果与本块同一 PR，还要再加本块的 109 行（实测），共约 405 行，超过 400，所以分两个 PR。任何一个 PR 实测超过 400 行时停下回到用户，不删用例。
+  Sibling surfaces (27.1): 下列测试断言同 PR 改：`deployment-compose-fixture.integration.test.ts:176` 断言交付文件里 `documentserver-net` 的镜像是 `dsh-team-platform:local`，`:96-104` 断言覆盖文件含两个 `image`。同一标签还有几处字面量：`scripts/test-stack-prerequisites.mjs:10` 的 `DOCUMENT_SERVER_IMAGE`、`deploy/import.sh:111`、`platform/test/deploy-package-fixture.ts:21`、`platform-stack.stack.test.ts:223`，都不改（导入和包夹具属第 26 组，去重不在本任务）。`deploy/import.sh` 和 PR #870 的 `install.sh` 都不读 compose。`docker-command.ts` 的投影和类别不改。`docs/LOCAL_STACK.md:21` 已写明车道不拉取，不改。
+  Must preserve (27.1): 车道 `up` 的参数（`--no-build --pull never`）不变；JWT 拒绝行的断言和 setup 证据的阶段名不变；`writeComposeConfiguration` 不调 Docker；`platform/src/` 不改；平台、防火墙和 Document Server 容器的其余配置（名字、权限、健康检查、挂载、`gw_priority`）不变；`docker-command.ts` 只输出变量名或固定的类别码，不外露 compose 原文。
+  Required evidence (27.1):
+
+- ① 红（`integration` 项目，本机）：先只改测试，`pnpm test:integration platform/test/deployment-compose-fixture.integration.test.ts` 应失败。新断言是：
+  - 交付文件：三个服务的 `pull_policy` 为 `never`，平台和防火墙的 `image` 为 `'${PLATFORM_IMAGE:?}'`（替换 `:176`）。
+  - env 文件：恰有一行 `PLATFORM_IMAGE="sha256:platform"`；`platformImage: null` 时没有这一行。覆盖文件：两个服务只有 `labels`。
+  - `requireDocumentServerImage`，用记录调用的替身：
+    - 没有替身时只调一次 `image inspect --format {{.Id}} onlyoffice/documentserver:9.4.0`。期望值取基线钉定的版本（`docs/REQUIREMENTS_BASELINE.md:70`），不从 compose 读。
+    - 有替身时核对替身的 ID。
+    - 镜像不存在时以点名镜像的消息拒绝；非零但不是「不存在」时以 `presence unproven` 拒绝。
+    - 以上各种情况都没有 `compose` 调用。
+- ② 红（配置规则，本机）：
+  - compose 和 `.env.example` 已改、`check-config.mjs` 未改时，`pnpm lint:config` 以 1 退出，stderr 为 `config inventory: unconsumed PLATFORM_IMAGE`。
+  - 三条新护栏行各自在一个变异上失败（手工逐行执行并记录）：未改的 `check-config.mjs` 让 ② 行失败；把正则里的 `PLATFORM_IMAGE` 改成 `PLATFORM_[A-Z0-9_]+` 让 ③ 行失败；把 `:95` 改成 `new Set([...reads, 'PLATFORM_IMAGE'])` 让 ① 行失败。
+- ③ 绿（本机）：上述集成测试和 `deployment-setup-lifecycle.integration.test.ts` 通过；`pnpm lint:config` 输出 `Configuration inventories match: …`；`pnpm test:guardrails` 通过，三条新行都是 PASS；`pnpm check` 退出 0。
+- ④ giap-vps：受信父会话在冻结的 head 上跑 `pnpm lane:vps <label> <sha> <branch>`（包含 custody `pnpm test:docker` 和 `pnpm test:deploy`，`scripts/README.md:100-101`），再跑 `pnpm lane:vps:post`。要求 `test:deploy` 通过：
+  - 部署用例以构建出的镜像 ID 作为 `PLATFORM_IMAGE` 起栈，观察绑定到这个 ID（`deployment-observer-fixture.ts:205`），防火墙容器也是同一个 ID。
+  - 拒绝用例三行（JWT 两行、`PLATFORM_IMAGE` 一行）各自以 1 退出，投影恰为对应变量，零容器、零网络。
+  - 缺镜像一步投影为 `image-missing`，零容器。
+  - 这几个 VPS 用例的红不单独跑车道，回到用户确认。论证：在改动前的源码（compose 写死、覆盖文件仍写 `image`）上，第一条消息不可能点名 `PLATFORM_IMAGE`；缺镜像那一步会去拉回环仓库，类别是 `unknown`。
+- ⑤ 本机：受信父会话跑 `pnpm test:stack` 并通过，即交付的 Document Server 经预检后照常启动（`platform-stack.stack.test.ts:223`）。
+- ⑥ PR：
+  - `scripts/pr-diff-lines.sh origin/main HEAD` ≤ 400。
+  - PR 描述 Summary 第一条写 BREAKING（部署）：已有部署必须先在 `.env` 加 `PLATFORM_IMAGE`，才能运行 `up`、`down` 和不带 `--project-name` 的 `exec`；Document Server 镜像不再被自动拉取。
+  - `## Runtime evidence` 写出 ①–⑤ 的命令、退出码和相关输出。
+  - 写明没有测试的部分：真实部署「不访问仓库」的 `docker events` 证明属第 29 组；只缺 Document Server 镜像时 compose 的行为只有源码分析支持。
+
+Non-goals (27.1): 离线包、导入、安装、升级和回滚脚本（第 26、28、33 组；升级脚本写入 `PLATFORM_IMAGE` 和回滚说明属第 33 组）；Document Server 的摘要钉定（28.2）；用 `docker events` 证明真实部署不拉取（第 29 组）；让 `config.ts` 读取 `PLATFORM_IMAGE`；合并 `onlyoffice/documentserver:9.4.0` 的多处字面量；改 `docker-command.ts` 的投影或类别；对 compose 里其他 `PLATFORM_*` 插值的通用清点（今天它们不被核对，单独报告）。
+Review focus (27.1): 正则是否只多收了字面名 `PLATFORM_IMAGE`（`${PLATFORM_IMAGE_X}`、裸 `$PLATFORM_IMAGEX` 都不算）；`.env.example` 的新行是否顶格有效，与 #870 的 `sed` 和 `append` 对得上；夹具是否显式写入（不继承示例值），覆盖文件里是否不再有平台和防火墙的 `image`；预检是否核对实际生效的镜像（VPS 上是替身，本机是交付值），并且在任何 `compose` 调用之前；缺镜像那一步是否真的没带 `--pull`；拒绝用例是否在断言之前独立证明了零容器；文档的 BREAKING 是否覆盖 `down` 和不带 `--project-name` 的 `exec`；缺镜像那一步三个服务的镜像是否都在回环仓库下。
+
 ## 28. 离线打包（`scripts/`）
 
 依赖：第 26、27 组。
