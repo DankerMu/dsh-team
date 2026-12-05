@@ -130,6 +130,9 @@ Each entry has exactly these seven fields; `agents.test.js` checks them all:
   directory (not a link). The preset's `skill-filesystem` row mounts exactly these,
   in order, as its `customSkillDirs`; each entry must match the existing entries'
   `!!js` expression text exactly, with only the directory name changed.
+  Skill layout: each specialist Agent mounts only `skills/<agent-id>` (`skillDirs`
+  `["skills/<agent-id>"]`); `office-general` and `office-writer` mount only
+  `skills/shared`, the skills they share, so a change there changes both digests.
 - `digest`: the hex sha256 described below.
 
 The digest hashes frames of `<header>\n<byte length>\n<bytes>`, as `agents.test.js`
@@ -139,9 +142,11 @@ ending in `\n`), then one `file <path>` frame per regular file under the
 `skillDirs`, ordered by bundle-relative path in JavaScript string order.
 `pnpm test` recomputes every digest and fails on a mismatch, printing the
 recomputed value as the expected one. Files are read from disk, git-ignored ones
-included: a stray `skills/.DS_Store` fails `pnpm test` locally although
-`git status` is clean. Delete the file; `git clean -fd` keeps ignored files. A
-symbolic link or other non-regular file under a skill directory fails the test.
+included: a stray `skills/shared/.DS_Store` fails `pnpm test` locally although
+`git status` is clean. Delete the file; `git clean -fd` keeps ignored files.
+The image build also fails on any entry under `skills/` whose name starts with `.`
+(`catalog-check.mjs agents`). A symbolic link or other non-regular file under a
+skill directory fails the test.
 Nothing else is hashed: the registry default at the top of `cordis.patch.yml`,
 `docx-construction.js`, `package.json` and other files outside `skillDirs` are
 in no Agent's digest, so changing them needs no Agent version change (design
