@@ -19,6 +19,7 @@ import { dockerProxyEnvironment } from './docker-proxy-environment.mjs';
 import { buildFailureDiagnostic } from './docker-build-diagnostics.mjs';
 import { prepareVerificationImage } from './verification-image.mjs';
 import { runDockerCommand, selectDockerExecution } from './docker-command.mjs';
+import { MODEL_SELECTION_MESSAGES, selectModelAgents } from './model-agents.mjs';
 
 /** The pinned CfT headless-shell version; the parent-side VPS lane derives its toolchain from it. */
 export const CHROME_VERSION = '156.0.8078.80';
@@ -34,7 +35,12 @@ const commands = {
 };
 const command = commands[process.argv[2]];
 const forwardedArguments = process.argv.slice(3);
-if (command) command[1].push(...forwardedArguments);
+// A model command's non-option arguments are Agent ids: vitest gets them through the environment.
+const selecting = process.argv[2] === 'model';
+const isOption = (value) => value.startsWith('-');
+const agentIds = selecting ? forwardedArguments.filter((value) => !isOption(value)) : [];
+if (command)
+  command[1].push(...forwardedArguments.filter((value) => !selecting || isOption(value)));
 let status = 1;
 let buildStarted = false;
 let directory;
@@ -397,8 +403,12 @@ function trapSignals() {
 if (import.meta.main) {
   trapSignals();
   try {
+    // An inherited selection must not narrow a run without Agent ids, on either launch path.
+    delete process.env.DSH_TEAM_MODEL_AGENTS;
     if (process.argv[2] === 'model' && !process.env.DMXAPI_KEY?.trim())
       throw new Error('DMXAPI_KEY is required for real-model verification');
+    if (selecting && selectModelAgents(agentIds).length > 0)
+      process.env.DSH_TEAM_MODEL_AGENTS = agentIds.join(',');
     if (command && forwardedArguments.some((value) => value === '--help' || value === '-h'))
       status = await runVerificationChild(process.env);
     else await prepare();
@@ -423,6 +433,7 @@ if (import.meta.main) {
       'browser runtime invocation interrupted',
       'Verification image artifact input rejected',
       'Verification image artifact identity mismatch',
+      ...Object.values(MODEL_SELECTION_MESSAGES),
     ];
     process.stderr.write(
       `${known.includes(error.message) ? error.message : 'browser runtime invocation failed; inspect private lifecycle receipts'}\n`,

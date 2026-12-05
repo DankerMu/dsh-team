@@ -1,13 +1,20 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
-import { MODEL_SELECTION_MESSAGES } from '../../scripts/model-agents.mjs';
+import {
+  MODEL_AGENT_CASES,
+  MODEL_SELECTION_MESSAGES,
+  modelAgentSelection,
+  selectModelAgents,
+} from '../../scripts/model-agents.mjs';
+import { RUNNERS } from './model-agent-runners.ts';
 
 const model = fileURLToPath(new URL('../../scripts/verify-browser-runtime.mjs', import.meta.url));
 const operator = fileURLToPath(new URL('../../scripts/ci-vps-run.mjs', import.meta.url));
+const manifest = fileURLToPath(new URL('../../plugins/office-agents/agents.json', import.meta.url));
 
 function withoutProvisioning(entry: string, args: string[], env: Record<string, string> = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'dsh-team-model-entry-'));
@@ -59,6 +66,57 @@ it.each([
   ['an unknown Agent id without a credential', ['office-unknown'], {}, MISSING_KEY],
 ])('rejects %s before provisioning', (_, ids, env, message) => {
   expect(withoutProvisioning(model, ['model', ...ids], env)).toBe(`${message}\n`);
+});
+
+it('selects every case without ids and returns a valid selection unchanged', () => {
+  expect(selectModelAgents([])).toEqual([]);
+  const ids = ['office-writer'];
+  expect(selectModelAgents(ids)).toBe(ids);
+  expect(modelAgentSelection({})).toBeNull();
+  expect(modelAgentSelection({ DSH_TEAM_MODEL_AGENTS: 'office-writer' })).toEqual(ids);
+});
+
+it.each([[''], ['office-unknown'], ['plugins/office-agents']])(
+  'rejects the Agent id %j outside the manifest',
+  (id) => {
+    expect(() => selectModelAgents([id])).toThrow(MODEL_SELECTION_MESSAGES.unknownAgent);
+  },
+);
+
+it('rejects an empty inherited selection as an unknown Agent id', () => {
+  expect(() => modelAgentSelection({ DSH_TEAM_MODEL_AGENTS: '' })).toThrow(
+    MODEL_SELECTION_MESSAGES.unknownAgent,
+  );
+});
+
+it.each([
+  [
+    'a manifest Agent without a registered case',
+    '{"agents":[{"id":"office-absent"}]}',
+    'noAgentCase',
+  ],
+  ['a manifest that is not JSON', '{"agents":', 'manifestUnreadable'],
+  ['a manifest Agent without a string id', '{"agents":[{"id":1}]}', 'manifestUnreadable'],
+] as const)('rejects %s', (_, text, message) => {
+  const directory = mkdtempSync(join(tmpdir(), 'dsh-team-model-agents-'));
+  try {
+    writeFileSync(join(directory, 'agents.json'), text);
+    expect(() => selectModelAgents(['office-absent'], join(directory, 'agents.json'))).toThrow(
+      MODEL_SELECTION_MESSAGES[message],
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it('registers runners for exactly the registered cases of manifest Agents', () => {
+  const cases = Object.entries(MODEL_AGENT_CASES).flatMap(([id, entries]) =>
+    entries.map((entry) => `${id}/${entry.case}`),
+  );
+  expect(new Set(cases)).toEqual(new Set(Object.keys(RUNNERS)));
+  const { agents } = JSON.parse(readFileSync(manifest, 'utf8')) as { agents: { id: string }[] };
+  const ids = agents.map((agent) => agent.id);
+  for (const id of Object.keys(MODEL_AGENT_CASES)) expect(ids).toContain(id);
 });
 
 it.each([

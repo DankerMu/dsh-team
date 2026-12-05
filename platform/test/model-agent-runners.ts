@@ -1,0 +1,35 @@
+import type { CdpPage } from '../../scripts/probe-dsh-api-cdp.mjs';
+import type { ModelObserver } from './model-observer-fixture.ts';
+import { runOfficeWriterScenario } from './office-writer-model-fixture.mjs';
+
+/** What the shared real-model provisioning hands every Agent case. */
+interface ModelAgentContext {
+  readonly page: CdpPage;
+  readonly rpc: (method: string, args: unknown) => Promise<Record<string, unknown>>;
+  readonly exec: (script: string) => Promise<string>;
+  readonly evidence: string;
+  readonly officeObserver: ModelObserver;
+}
+
+type Runner = (context: ModelAgentContext) => Promise<void>;
+
+const manual: Runner = ({ page, rpc, exec, evidence }) =>
+  runOfficeWriterScenario({ page, rpc, exec, evidence, mode: 'manual' });
+const delegated: Runner = ({ page, rpc, exec, evidence, officeObserver }) =>
+  runOfficeWriterScenario({
+    page,
+    rpc,
+    exec,
+    evidence,
+    mode: 'delegated',
+    observer: officeObserver,
+  });
+
+/**
+ * One runner per `<id>/<case>` of `MODEL_AGENT_CASES` (`scripts/model-agents.mjs`); the
+ * integration project checks that both key sets are equal.
+ */
+export const RUNNERS: Readonly<Record<string, Runner>> = {
+  'office-writer/manual': manual,
+  'office-writer/delegated': delegated,
+};
