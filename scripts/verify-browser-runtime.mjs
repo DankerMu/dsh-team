@@ -35,12 +35,7 @@ const commands = {
 };
 const command = commands[process.argv[2]];
 const forwardedArguments = process.argv.slice(3);
-// A model command's non-option arguments are Agent ids: vitest gets them through the environment.
-const selecting = process.argv[2] === 'model';
-const isOption = (value) => value.startsWith('-');
-const agentIds = selecting ? forwardedArguments.filter((value) => !isOption(value)) : [];
-if (command)
-  command[1].push(...forwardedArguments.filter((value) => !selecting || isOption(value)));
+if (command) command[1].push(...forwardedArguments);
 let status = 1;
 let buildStarted = false;
 let directory;
@@ -407,8 +402,13 @@ if (import.meta.main) {
     delete process.env.DSH_TEAM_MODEL_AGENTS;
     if (process.argv[2] === 'model' && !process.env.DMXAPI_KEY?.trim())
       throw new Error('DMXAPI_KEY is required for real-model verification');
-    if (selecting && selectModelAgents(agentIds).length > 0)
-      process.env.DSH_TEAM_MODEL_AGENTS = agentIds.join(',');
+    if (process.argv[2] === 'model') {
+      const ids = forwardedArguments.filter((value) => !value.startsWith('-'));
+      if (selectModelAgents(ids).length > 0) process.env.DSH_TEAM_MODEL_AGENTS = ids.join(',');
+      // Agent ids reach vitest only through that variable; of the forwarded arguments keep options.
+      const options = forwardedArguments.filter((value) => value.startsWith('-'));
+      command[1].splice(command[1].length - forwardedArguments.length, Infinity, ...options);
+    }
     if (command && forwardedArguments.some((value) => value === '--help' || value === '-h'))
       status = await runVerificationChild(process.env);
     else await prepare();
