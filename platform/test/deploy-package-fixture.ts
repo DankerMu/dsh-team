@@ -1,6 +1,13 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -35,18 +42,24 @@ const entry = (role: Role, tag: string) =>
 export const imagesJson = (tags = TAGS) =>
   `{\n  "images": [\n${ROLES.map((role) => entry(role, tags[role])).join(',\n')}\n  ]\n}\n`;
 
-/** A sound package: three archives, a font whose path has a space and non-ASCII, images.json. */
-export function pack() {
+export type Extra = Record<string, { body: string; mode: number }>;
+
+/** A sound package: three archives, a font whose path has a space and non-ASCII, images.json,
+ * plus the extra files, each listed and given its own mode. */
+export function pack(extra: Extra = {}) {
   const root = mkdtempSync(join(tmpdir(), 'dsh-team-import-'));
   roots.push(root);
   // Named like an option: from root, the relative argument reaches the usage's `-*` branch.
   const dir = join(root, '-package');
   const files: Record<string, string> = { 'images.json': imagesJson(), [FONT]: 'font bytes' };
   for (const role of ROLES) files[`images/${role}.tar`] = `${role} archive`;
+  for (const [path, { body }] of Object.entries(extra)) files[path] = body;
   for (const [path, body] of Object.entries(files)) {
     mkdirSync(dirname(join(dir, path)), { recursive: true });
     writeFileSync(join(dir, path), body);
   }
+  // writeFileSync's mode is masked by the umask; chmod sets the exact one.
+  for (const [path, { mode }] of Object.entries(extra)) chmodSync(join(dir, path), mode);
   const lines = Object.entries(files).map(([path, body]) => `${sha256(body)}  ${path}\n`);
   writeFileSync(join(dir, M), lines.join(''));
   mkdirSync(join(root, 'bin'));
@@ -59,16 +72,19 @@ export function run(
   args: string[],
   idMap: Record<string, string> = {},
   failLoad = '',
+  { script = SCRIPT, cwd = root, umask = '' } = {},
 ) {
   // The deployment host's /bin/sh is dash; no fallback shell, and no silent pass without a script.
   if (!existsSync('/bin/dash')) throw new Error('/bin/dash is missing');
-  if (!existsSync(SCRIPT)) throw new Error(`${SCRIPT} does not exist`);
+  if (!existsSync(script)) throw new Error(`${script} does not exist`);
   const [log, idFile] = [join(root, 'log'), join(root, 'ids')];
   writeFileSync(log, '');
   const idLines = Object.entries(idMap).map(([tag, id]) => `${tag} ${id}\n`);
   writeFileSync(idFile, idLines.join(''));
-  const result = spawnSync('/bin/dash', [SCRIPT, ...args], {
-    cwd: root,
+  // spawnSync has no umask option: the child sets it, then execs the script.
+  const argv = umask ? ['-c', 'umask "$0" && exec /bin/dash "$@"', umask] : [];
+  const result = spawnSync('/bin/dash', [...argv, script, ...args], {
+    cwd,
     encoding: 'utf8',
     env: {
       // macOS keeps sha256sum in /sbin.
@@ -80,5 +96,7 @@ export function run(
     },
   });
   const calls = readFileSync(log, 'utf8').split('\n').filter(Boolean);
-  return { status: result.status, stderr: result.stderr, calls };
+  // Empty stdout is undefined, which toEqual ignores: an expectation without stdout means none.
+  const stdout = result.stdout || undefined;
+  return { status: result.status, stderr: result.stderr, stdout, calls };
 }
