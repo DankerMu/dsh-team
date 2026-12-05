@@ -40,6 +40,9 @@ Required evidence is actual health200, real TTY administrator creation without i
 
 `deploy/import.sh [--verify-only] <package-dir>` checks every file of an offline package against its `manifest.sha256` (no missing, unlisted or altered file) and the fixed `images.json` layout before any `docker` call, then loads the three image archives and requires each tag's image ID to equal the manifest or config digest `images.json` records. `--verify-only` stops after the checks without calling `docker`.
 
+`deploy/install.sh <deployment-dir>`, run in the package directory, imports the package and copies the files its manifest lists under `deploy/`, `assets/fonts/` and `docs/`, plus `scripts/capacity.mjs` and `.env.example`, into the existing deployment directory, then writes a 0600 `.env` from `.env.example` with the package's `PLATFORM_IMAGE` and `PLATFORM_USER_IMAGE`; a deployment directory that already has a `.env` is refused (use `deploy/upgrade.sh`).
+Known limitation: only the last path component of each target is checked, so an operator's symbolic link used as an intermediate directory (for example `docs` pointing elsewhere) is followed and writes can land outside the deployment directory, including in the package directory.
+
 ## Evidence required: Compose deployment
 
 Verify with: Delivered Compose and real images, external HTTP/WebSocket plus container CLI PTY. Command: `pnpm test:deploy`.
