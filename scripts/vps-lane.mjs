@@ -20,7 +20,7 @@ import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { buildImages } from './vps-lane-build.mjs';
+import { buildImages, ROLES } from './vps-lane-build.mjs';
 import { postLane } from './vps-lane-post.mjs';
 import {
   capture,
@@ -259,11 +259,13 @@ async function preUpload(lane) {
   lane.node = `${lane.home}/${layout.node}/node`;
   lane.build = join(lane.dir, 'build');
   log(`build images from ${lane.sha}`);
+  const run = randomUUID();
   const images = await buildImages({
     root: lane.root,
     sha: lane.sha,
     build: lane.build,
-    run: randomUUID(),
+    tags: Object.fromEntries(ROLES.map((role) => [role, `dsh-team-test-${run}:${role}`])),
+    labels: { 'dsh-team.test-run': run, 'dsh-team.source-sha': lane.sha },
   });
   lane.summary.images = images;
   capture('git', ['bundle', 'create', join(lane.build, 'source.bundle'), lane.branch], {
