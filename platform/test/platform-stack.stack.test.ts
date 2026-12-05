@@ -19,6 +19,7 @@ import {
   buildPlatformImage,
   platformImageId,
   pollHealth,
+  requireDocumentServerImage,
   writeComposeConfiguration,
   writeModelProviderOverride,
 } from './deployment-compose-fixture.ts';
@@ -664,7 +665,7 @@ async function composeScenario(
       directory,
       model.provider,
     );
-    const { base, compose, documentServerJwt } = await writeComposeConfiguration({
+    const configuration = {
       repositoryRoot: lifecycle.repositoryRoot,
       directory,
       dataDir,
@@ -677,7 +678,9 @@ async function composeScenario(
       project,
       network,
       overrides: [provider],
-    });
+    };
+    const { base, compose, documentServerJwt } = await writeComposeConfiguration(configuration);
+    await requireDocumentServerImage(lifecycle.commandAsync, configuration);
     submitted = true;
     await run([...compose, 'up', '-d', '--no-build', '--pull', 'never'], 120_000);
     health = sampleDocumentServerHealth(run, DOCUMENT_SERVER_STARTUP_MS);

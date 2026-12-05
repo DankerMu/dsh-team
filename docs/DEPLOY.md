@@ -49,10 +49,15 @@ docker build --label "dsh-team.deploy-run=$DEPLOY_RUN" \
 docker build --label "dsh-team.deploy-run=$DEPLOY_RUN" \
   -t dsh-team-platform:local -f platform/Dockerfile .
 
-docker image inspect --format '{{.Id}}' dsh-team-user:local dsh-team-platform:local
+docker pull onlyoffice/documentserver:9.4.0
+
+docker image inspect --format '{{.Id}}' dsh-team-user:local dsh-team-platform:local \
+  onlyoffice/documentserver:9.4.0
 ```
 
-记录两个不可变 image ID。用户镜像内 DSH 固定为 `0.2.1-rc.2`，包含中文界面、权限插件、办公预设、侧栏平台入口插件、python-docx，以及办公 Agent 离线生成和分析 XLSX、PPTX 用的 openpyxl 3.0.9、pandas 1.5.3（numpy 1.24.2）和 python-pptx 1.0.2；四个插件以 `engines.dsh` 声明兼容范围，镜像内 DSH 不满足任一范围，或 `dsh --profile web --dump-default-config` 在注册办公 bundle 后报告 `dsh: skipping profile bundle` 时，构建以非零状态失败（该命令不启动 DSH、不接受 `--patch`，不经过启动时打印 `dsh: disabling profile plugin` 的逐行检查，构建期不会出现该前缀；插入行的兼容性由 `engines.dsh` 检查保证）；平台多阶段镜像含编译服务、CLI、前端、迁移和 native SQLite 依赖，不依赖宿主源码挂载。不要省略四个插件 named context。用户镜像和验证浏览器镜像均保留已固定基础镜像的 Debian 官方普通源及安全更新源，不再使用额外的源切换上下文；archive keyring、签名/有效期校验、包列表和构建期限保持不变，获取失败不得自动换源或关闭校验。
+Compose 的三个服务都设 `pull_policy: never`，不拉取任何镜像：缺任何一个镜像时 `up` 以 `No such image` 失败；只缺 Document Server 镜像时，平台和防火墙容器可能已被创建但未启动。所以启动前先用上面的 `image inspect` 确认三个镜像都在本机。
+
+记录用户镜像和平台镜像两个不可变 image ID。用户镜像内 DSH 固定为 `0.2.1-rc.2`，包含中文界面、权限插件、办公预设、侧栏平台入口插件、python-docx，以及办公 Agent 离线生成和分析 XLSX、PPTX 用的 openpyxl 3.0.9、pandas 1.5.3（numpy 1.24.2）和 python-pptx 1.0.2；四个插件以 `engines.dsh` 声明兼容范围，镜像内 DSH 不满足任一范围，或 `dsh --profile web --dump-default-config` 在注册办公 bundle 后报告 `dsh: skipping profile bundle` 时，构建以非零状态失败（该命令不启动 DSH、不接受 `--patch`，不经过启动时打印 `dsh: disabling profile plugin` 的逐行检查，构建期不会出现该前缀；插入行的兼容性由 `engines.dsh` 检查保证）；平台多阶段镜像含编译服务、CLI、前端、迁移和 native SQLite 依赖，不依赖宿主源码挂载。不要省略四个插件 named context。用户镜像和验证浏览器镜像均保留已固定基础镜像的 Debian 官方普通源及安全更新源，不再使用额外的源切换上下文；archive keyring、签名/有效期校验、包列表和构建期限保持不变，获取失败不得自动换源或关闭校验。
 
 用户镜像的 Python 库（#781）：openpyxl、pandas、numpy 和 lxml、Pillow、xlsxwriter 来自 Debian 官方包；python-pptx 1.0.2（Debian 没有）和 typing_extensions 4.12.2（python-pptx 要求 4.9.0 以上，Debian bookworm 只有 4.4.0）构建期从 PyPI 下载（构建主机需能访问 `pypi.org` 和 `files.pythonhosted.org`），按 `images/dsh-user/python-requirements.txt` 里的 sha256 核对，以 `pip install --no-deps --require-hashes` 安装后卸掉 pip。下载的 wheel 与 sha256 不符、pip 步骤前后 Debian 包集合有变化，或 `/usr/bin/python3 -I` 导入这四个库失败、版本与上面不一致时，构建以非零状态失败。镜像里没有 `pip`、`pip3` 和 `python3 -m pip`，库文件归 root 且员工不可写；员工实例和 Agent 运行时不安装任何 Python 包，需要别的库只能改镜像。如果构建主机缓存了较早的 Debian 库层，而 Debian 之后发布了更新的 `python3-setuptools`，pip 步骤会把已缓存的 `python3-pkg-resources` 一起升级，包集合检查因此失败并列出变化的包：这是缓存过期，不是镜像缺陷，加 `--no-cache` 重新构建用户镜像即可，不要放宽检查。
 
@@ -97,6 +102,7 @@ stat -c %g /var/run/docker.sock
 | `PLATFORM_MANAGED_CONFIG_DIR` | `$DEPLOY_ROOT/managed` 的**展开后绝对路径** |
 | `PLATFORM_DOCKER_SOCKET` | `/var/run/docker.sock` |
 | `DEPLOY_DOCKER_GID` | 上一步 `stat` 返回的实际数字；只加补充组，不改变镜像用户 |
+| `PLATFORM_IMAGE` | `dsh-team-platform:local`（§2 的构建标签）；Compose 专用，平台和防火墙容器都用它，平台本身不读 |
 | `PLATFORM_USER_IMAGE` | `dsh-team-user:local` |
 | `PLATFORM_SECCOMP_PROFILE` | 平台镜像内 `/app/images/seccomp/dsh-user.json` |
 | `PLATFORM_SUBNET_POOL` | 经主机管理员检查无冲突的 canonical IPv4 网络 CIDR |
@@ -104,6 +110,8 @@ stat -c %g /var/run/docker.sock
 | `PLATFORM_COOKIE_SECURE` | HTTP 测试为 `false`；HTTPS 入口为 `true`，与对外 URL 独立配置 |
 | `PLATFORM_TRUSTED_PROXIES` | 直连留空；前置代理时填写精确代理 IP，逗号分隔，不接受 CIDR/通配符 |
 | `PLATFORM_LOG_LEVEL` | 正常运行 `info`；禁止为排障输出凭据或会话内容 |
+
+**破坏性部署变更**：已有部署（含阶段 2 的检出目录）的 `.env` 没有 `PLATFORM_IMAGE`。在下一次运行加载交付文件的 Compose 命令之前，必须先在 `.env` 加 `PLATFORM_IMAGE=dsh-team-platform:local`（或实际的平台镜像标签）。这些命令是：`up`；没有设置 `COMPOSE_PROJECT_NAME` 时的 `down`；既没有 `--project-name` 也没有 `COMPOSE_PROJECT_NAME` 的 `exec`，例如 [`deploy/README.md`](../deploy/README.md) 里创建管理员的命令。否则命令以 `required variable PLATFORM_IMAGE is missing a value` 失败。Document Server 镜像也不再被自动拉取，要按 §2 先 `docker pull`。
 
 两个目录在宿主与平台容器中必须是**同一绝对路径**，并且预先可由 uid1000 写入；Compose 不自动创建缺失的 bind 目录。不要把宿主路径 `/srv/...` 映射到不同的容器路径 `/data/...`。不要设置 `DMXAPI_KEY`、`CHROME_BIN` 或 CI channel/journal 作为平台部署输入。
 

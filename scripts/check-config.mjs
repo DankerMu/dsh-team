@@ -71,7 +71,7 @@ function composeReads() {
   for (const line of readFileSync('deploy/compose.yml', 'utf8').split('\n')) {
     const value = scalar(line).replaceAll('$$', '');
     for (const match of value.matchAll(
-      /\$(?:\{((?:DEPLOY|DOCUMENT_SERVER)_[A-Z0-9_]+)(?=[:?+\-}])|((?:DEPLOY|DOCUMENT_SERVER)_[A-Z0-9_]+))/g,
+      /\$(?:\{((?:DEPLOY|DOCUMENT_SERVER)_[A-Z0-9_]+|PLATFORM_IMAGE)(?=[:?+\-}])|((?:DEPLOY|DOCUMENT_SERVER)_[A-Z0-9_]+|PLATFORM_IMAGE(?![A-Z0-9_])))/g,
     ))
       names.add(match[1] ?? match[2]);
   }
@@ -92,9 +92,11 @@ try {
   const example = parseEnv(readFileSync('.env.example', 'utf8'));
   const compose = composeReads();
   const reads = platformReads();
-  const platform = compare('PLATFORM_', reads, example);
+  const platform = compare('PLATFORM_', new Set([...reads, ...compose]), example);
   const deployment = compare('DEPLOY_', compose, example);
   // Shared inputs: consumed when either the platform reads or compose interpolates them.
+  // DOCUMENT_SERVER_JWT_SECRET counts on both sides; PLATFORM_IMAGE is the one PLATFORM_* that
+  // only compose interpolates.
   const documentServer = compare('DOCUMENT_SERVER_', new Set([...reads, ...compose]), example);
   if (!platform || !deployment || !documentServer) process.exitCode = 1;
   else

@@ -1221,6 +1221,23 @@ echo 'DEPLOY_UNUSED=sentinel' >>.env.example
 expect_reject "unused deployment setting" "unconsumed DEPLOY_UNUSED" pnpm lint:config
 echo 'DOCUMENT_SERVER_UNUSED=sentinel' >>.env.example
 expect_reject "unused Document Server setting" "unconsumed DOCUMENT_SERVER_UNUSED" pnpm lint:config
+# PLATFORM_IMAGE counts only through its compose interpolation, and only that one name does.
+node --input-type=module <<'NODE'
+import { readFileSync, writeFileSync } from 'node:fs';
+const path = 'deploy/compose.yml';
+writeFileSync(path, readFileSync(path, 'utf8').replaceAll('${PLATFORM_IMAGE:?}', 'dsh-team-platform:local'));
+NODE
+expect_reject "platform image not interpolated" "unconsumed PLATFORM_IMAGE" pnpm lint:config
+node --input-type=module <<'NODE'
+import { readFileSync, writeFileSync } from 'node:fs';
+const path = '.env.example';
+writeFileSync(path, readFileSync(path, 'utf8').replace(/^PLATFORM_IMAGE=.*\n/m, ''));
+NODE
+expect_reject "undocumented platform image" "undocumented PLATFORM_IMAGE" pnpm lint:config
+echo 'PLATFORM_IMAGE_TAG=sentinel' >>.env.example
+echo "    x-inventory: \${PLATFORM_IMAGE_TAG:?}" >>deploy/compose.yml
+expect_reject "compose-only platform setting other than PLATFORM_IMAGE" "unconsumed PLATFORM_IMAGE_TAG" \
+  pnpm lint:config
 node --input-type=module <<'NODE'
 import { readFileSync, writeFileSync } from 'node:fs';
 const path = 'platform/src/config.ts';

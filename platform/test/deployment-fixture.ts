@@ -18,6 +18,7 @@ import { prepareVerificationImage } from '../../scripts/verification-image.mjs';
 import {
   buildPlatformImage,
   platformImageId,
+  requireDocumentServerImage,
   writeComposeConfiguration,
 } from './deployment-compose-fixture.ts';
 import {
@@ -108,7 +109,7 @@ async function startDeployment(
       const fontsDir = join(directory, 'document-server-fonts');
       await mkdir(fontsDir, { mode: 0o700 });
       const port = await unusedPort();
-      const { base, compose, documentServerJwt } = await writeComposeConfiguration({
+      const configuration = {
         repositoryRoot: lifecycle.repositoryRoot,
         directory,
         dataDir,
@@ -123,7 +124,10 @@ async function startDeployment(
         network,
         overrides: [observation.override],
         documentServer: { image: imageId, fontsDir },
-      });
+      };
+      const { base, compose, documentServerJwt } = await writeComposeConfiguration(configuration);
+      // Before scenario preparation: a TLS proxy's `up` already reads the delivered file.
+      await requireDocumentServerImage(lifecycle.commandAsync, configuration);
       if (documentServerJwt === undefined) throw new Error('Deployment JWT was not generated');
       return {
         base,
