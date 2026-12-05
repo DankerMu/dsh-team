@@ -14,12 +14,16 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { type Extra, FONT, ROLES, TAGS, ids, pack, roots, run } from './deploy-package-fixture.ts';
 
 const repo = (path: string) => fileURLToPath(new URL(`../../${path}`, import.meta.url));
 const SCRIPT = repo('deploy/install.sh');
 const USAGE = 'usage: deploy/install.sh <deployment-dir>\n';
+// A case runs install.sh, and with it import.sh, at most twice: alone the slowest case took 968ms,
+// but under the full parallel pnpm check that case passed the 5s default (cut off at 5953ms).
+const CASE_MS = 30_000;
+vi.setConfig({ testTimeout: CASE_MS });
 const CALLS = [
   ...ROLES.map((role) => `load --input images/${role}.tar`),
   ...ROLES.map((role) => `image inspect --format {{.Id}} ${TAGS[role]}`),
