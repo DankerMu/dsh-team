@@ -1,93 +1,30 @@
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
+import {
+  FONT,
+  M,
+  ROLES,
+  TAGS,
+  digest,
+  ids,
+  imagesJson,
+  pack,
+  roots,
+  run,
+  sha256,
+} from './deploy-package-fixture.ts';
 
-const SCRIPT = fileURLToPath(new URL('../../deploy/import.sh', import.meta.url));
-// Logs every call; `load` fails for the archive named by DOCKER_FAIL_LOAD; `image inspect` prints
-// the ID that DOCKER_IDS lists for the tag and fails when it lists none. Silent on stderr.
-const DOCKER = `#!/bin/sh
-echo "$*" >> "$DOCKER_LOG"
-if [ "$1" = load ]; then [ "$3" != "\${DOCKER_FAIL_LOAD:-}" ]; exit; fi
-awk -v tag="$5" '$1 == tag { print $2; found = 1 } END { exit !found }' "$DOCKER_IDS"
-`;
 const USAGE = 'usage: deploy/import.sh [--verify-only] <package-dir>\n';
-const ROLES = ['platform', 'user', 'documentserver'] as const;
-type Role = (typeof ROLES)[number];
-const TAGS: Record<Role, string> = {
-  platform: 'dsh-team-platform:0123456789ab',
-  user: 'dsh-team-user:0123456789ab',
-  documentserver: 'onlyoffice/documentserver:9.4.0',
-};
-const FONT = 'assets/fonts/思源 黑体.ttf';
 const LOADS = ROLES.map((role) => `load --input images/${role}.tar`);
 const INSPECTS = ROLES.map((role) => `image inspect --format {{.Id}} ${TAGS[role]}`);
 const HEX = 'f'.repeat(64);
-const M = 'manifest.sha256';
-const roots: string[] = [];
 
 afterEach(() => {
   spawnSync('chmod', ['-R', 'u+rwx', ...roots]); // a mode-000 directory would block rmSync
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
-
-const sha256 = (data: string) => createHash('sha256').update(data).digest('hex');
-const digest = (role: Role, field: string) => `sha256:${sha256(`${role} ${field}`)}`;
-const ids = (field: string) => Object.fromEntries(ROLES.map((r) => [TAGS[r], digest(r, field)]));
-/** The group-26 layout of tasks.md, transcribed. */
-const entry = (role: Role, tag: string) =>
-  `    {"role": "${role}", "archive": "images/${role}.tar", "tag": "${tag}", ` +
-  `"manifest": "${digest(role, 'manifest')}", "config": "${digest(role, 'config')}"}`;
-const imagesJson = (tags = TAGS) =>
-  `{\n  "images": [\n${ROLES.map((role) => entry(role, tags[role])).join(',\n')}\n  ]\n}\n`;
-
-/** A sound package: three archives, a font whose path has a space and non-ASCII, images.json. */
-function pack() {
-  const root = mkdtempSync(join(tmpdir(), 'dsh-team-import-'));
-  roots.push(root);
-  // Named like an option: from root, the relative argument reaches the usage's `-*` branch.
-  const dir = join(root, '-package');
-  const files: Record<string, string> = { 'images.json': imagesJson(), [FONT]: 'font bytes' };
-  for (const role of ROLES) files[`images/${role}.tar`] = `${role} archive`;
-  for (const [path, body] of Object.entries(files)) {
-    mkdirSync(dirname(join(dir, path)), { recursive: true });
-    writeFileSync(join(dir, path), body);
-  }
-  const lines = Object.entries(files).map(([path, body]) => `${sha256(body)}  ${path}\n`);
-  writeFileSync(join(dir, M), lines.join(''));
-  mkdirSync(join(root, 'bin'));
-  writeFileSync(join(root, 'bin', 'docker'), DOCKER, { mode: 0o755 });
-  return { root, dir };
-}
-
-function run(root: string, args: string[], idMap: Record<string, string> = {}, failLoad = '') {
-  // The deployment host's /bin/sh is dash; no fallback shell, and no silent pass without a script.
-  if (!existsSync('/bin/dash')) throw new Error('/bin/dash is missing');
-  if (!existsSync(SCRIPT)) throw new Error(`${SCRIPT} does not exist`);
-  const [log, idFile] = [join(root, 'log'), join(root, 'ids')];
-  writeFileSync(log, '');
-  const idLines = Object.entries(idMap).map(([tag, id]) => `${tag} ${id}\n`);
-  writeFileSync(idFile, idLines.join(''));
-  const result = spawnSync('/bin/dash', [SCRIPT, ...args], {
-    cwd: root,
-    encoding: 'utf8',
-    env: {
-      // macOS keeps sha256sum in /sbin.
-      PATH: `${join(root, 'bin')}:/usr/bin:/bin:/usr/sbin:/sbin`,
-      TMPDIR: root,
-      DOCKER_LOG: log,
-      DOCKER_IDS: idFile,
-      DOCKER_FAIL_LOAD: failLoad,
-    },
-  });
-  const calls = readFileSync(log, 'utf8').split('\n').filter(Boolean);
-  return { status: result.status, stderr: result.stderr, calls };
-}
-
 type Mutation = (dir: string) => void;
 type Row = [string, Mutation, string];
 type Change = (text: string) => string;
