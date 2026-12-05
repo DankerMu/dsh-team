@@ -586,7 +586,7 @@ Review focus (26.3): 每一种拒绝是否真在第一次写入之前（`.env`�
 
 ## 27. compose 镜像配置（`deploy/`、`scripts/check-config.mjs`、`platform/test/`）
 
-- [ ] 27.1 compose 三个服务加 `pull_policy: never`；平台和 `documentserver-net` 的镜像改为 `${PLATFORM_IMAGE:?}`；`.env.example` 加 `PLATFORM_IMAGE`；`scripts/check-config.mjs` 把它归为 compose 插值的 `PLATFORM_*` 例外（与 `DOCUMENT_SERVER_JWT_SECRET` 同类）；共享夹具 `platform/test/deployment-compose-fixture.ts` 显式设置 `PLATFORM_IMAGE` 并在 `compose up` 前确认本地已有 Document Server 镜像；更新 `deploy/README.md`、`docs/DEPLOY.md` 的启动步骤；验证：`pnpm lint:config` 通过，giap-vps `pnpm test:deploy` 通过，本机 `pnpm test:stack` 通过，缺镜像或缺 `PLATFORM_IMAGE` 时 `compose up` 在创建容器前失败
+- [ ] 27.1 compose 三个服务加 `pull_policy: never`；平台和 `documentserver-net` 的镜像改为 `${PLATFORM_IMAGE:?}`；`.env.example` 加 `PLATFORM_IMAGE`；`scripts/check-config.mjs` 把它归为 compose 插值的 `PLATFORM_*` 例外（与 `DOCUMENT_SERVER_JWT_SECRET` 同类）；共享夹具 `platform/test/deployment-compose-fixture.ts` 显式设置 `PLATFORM_IMAGE` 并在 `compose up` 前确认本地已有 Document Server 镜像；更新 `deploy/README.md`、`docs/DEPLOY.md` 的启动步骤；验证：`pnpm lint:config` 通过，giap-vps `pnpm test:deploy` 通过，本机 `pnpm test:stack` 通过；缺 `PLATFORM_IMAGE` 时 `compose up` 在创建任何容器和网络之前失败，缺平台镜像时以非零状态失败且没有容器，缺 Document Server 镜像时以非零状态失败、点名该镜像、不拉取（此时可能已有容器被创建；与 `specs/deployment/spec.md:43-46` 一致）
 
 Suggested fixture level: expanded - 改生产部署配置、配置清单规则和两条部署车道共用的夹具
 Minimal mergeable slice: atomic - compose、配置检查和共享夹具同一 PR，否则两条车道在插值时失败
@@ -615,7 +615,7 @@ Build shape (27.1):
   - 缺镜像：`pull_policy: never` 只让 `pullRequiredImages` 跳过该服务（`pkg/compose/pull.go:291-306`），`ensureImagesExists` 不会因本地缺镜像报错（`pkg/compose/build.go:260-313`）。compose 随后先建项目网络（`create.go:84-92`），再按依赖顺序逐个 `ContainerCreate`（`convergence.go:95-110,687-690`）；daemon 以 `Error response from daemon: No such image: <ref>` 拒绝。结果分两种：
     - 缺平台镜像：`platform` 和 `documentserver-net` 都建不出来，依赖后者的 `documentserver` 不会被创建；没有容器，但项目网络已经建好。
     - 只缺 Document Server 镜像：`platform` 和 `documentserver-net` 的容器可能已经创建（`Created`，未启动），然后 `up` 才失败。
-    - spec「缺少镜像时启动」只要求非零退出、点名镜像、不拉取（`specs/deployment/spec.md:43-46`），compose 满足。27.1 任务行写「缺镜像…在创建容器前失败」，对第二种情况 compose 做不到；这一出入回到用户确认。
+    - 与规范对齐（父会话决定）：27.1 任务行原写「缺镜像或缺 `PLATFORM_IMAGE` 时 `compose up` 在创建容器前失败」，对只缺 Document Server 镜像的情况 compose 做不到，已按 spec「缺少镜像时启动」（`specs/deployment/spec.md:43-46`：非零退出、点名镜像、不拉取）改为三种情况分述。每条的依据：缺 `PLATFORM_IMAGE` 时无网络无容器，依据 compose-go `template/template.go:65-70`、`interpolation/interpolation.go:126` 和 Compose `create.go:84-92`（插值在建网络之前）；缺平台镜像时零容器，依据 `convergence.go:95-110`（按依赖顺序，`documentserver` 要等 `documentserver-net`）和 `:687-690`（`ContainerCreate` 失败即返回）；缺 Document Server 镜像时不拉取、点名镜像，依据 `pull.go:291-306` 和 `build.go:260-313`，可能已有容器，依据 `create.go:84-109` 和 `convergence.go:95-110`。车道仍由夹具预检在 `up` 之前失败，部署文档仍要求先 inspect 三个镜像（见下）。
 - `deploy/compose.yml`：三个服务各在自己的 `image:` 下一行加 `pull_policy: never`；`:3`、`:58` 改为 `image: ${PLATFORM_IMAGE:?}`，与 issue 和 `design.md:210` 一字不差，不加说明文字。其他行不变。
 - `.env.example`：在 `PLATFORM_USER_IMAGE=dsh-team-user:local`（`:18`）之后插入下面五行。最后一行是顶格的有效赋值，不是注释：
 
@@ -668,7 +668,7 @@ Build shape (27.1):
   - `deploy/README.md:9` 改为：消费 `PLATFORM_IMAGE` 指定的平台镜像（检出目录构建的是 `dsh-team-platform:local`）和配置的用户镜像，三个服务都设 `pull_policy: never`；再加一句 BREAKING。`:11` 描述 Document Server 的地方加上「必须已在本机」。
   - `platform/README.md:24` 的三类消费者改为：平台字面读取的 `PLATFORM_*`，加上 compose 插值的 `PLATFORM_IMAGE`（唯一只由 compose 消费的 `PLATFORM_*`）。
   - `AGENTS.md:110` 和 `.env.example:4` 的启动命令不变。
-- PR 拆分（行数按 `scripts/pr-diff-lines.sh` 计）：本块先单独合入一个只改文档的 PR（本分支，先例 #866；`openspec/` 下的 Markdown 属 docs-only，不需要车道）。实现 PR 本身是原子的：compose、配置检查和共享夹具在同一 PR（见契约行）。实现 PR 估算约 235 行（compose 7、`.env.example` 5、`check-config.mjs` 6、护栏 20、夹具 35、夹具集成测试 75、`deployment-fixture.ts` 3、全栈用例 2、setup 替身 5、Document Server 部署用例 55、三份文档 20、勾选 2），按 26.3 实测比估算多 25% 计约 295 行。如果与本块同一 PR，还要再加本块的 109 行（实测），共约 405 行，超过 400，所以分两个 PR。任何一个 PR 实测超过 400 行时停下回到用户，不删用例。
+- PR split（父会话决定：两个 PR 依次合入，不加豁免标签；行数按 `scripts/pr-diff-lines.sh` 计）：① fixture PR（本分支 `claude/issue-826-compose-image`，只改 `tasks.md`，属 docs-only，不需要车道；先例 #866）：本块和 27.1 任务行的对齐，实测 `pr-diff-lines` 计数见该 PR。② 实现 PR（① 合入后另开新分支）：compose、配置检查和共享夹具同一 PR（契约 atomic），加上测试、文档和 27.1 的勾选；估算约 235 行（compose 7、`.env.example` 5、`check-config.mjs` 6、护栏 20、夹具 35、夹具集成测试 75、`deployment-fixture.ts` 3、全栈用例 2、setup 替身 5、Document Server 部署用例 55、三份文档 20、勾选 2），按 26.3 实测比估算多 25% 计约 295 行。合成一个 PR 约 405 行，超过 400，所以必须分开。任何一个 PR 实测超过 400 行时停下回到用户，不删用例。
   Sibling surfaces (27.1): 下列测试断言同 PR 改：`deployment-compose-fixture.integration.test.ts:176` 断言交付文件里 `documentserver-net` 的镜像是 `dsh-team-platform:local`，`:96-104` 断言覆盖文件含两个 `image`。同一标签还有几处字面量：`scripts/test-stack-prerequisites.mjs:10` 的 `DOCUMENT_SERVER_IMAGE`、`deploy/import.sh:111`、`platform/test/deploy-package-fixture.ts:21`、`platform-stack.stack.test.ts:223`，都不改（导入和包夹具属第 26 组，去重不在本任务）。`deploy/import.sh` 和 PR #870 的 `install.sh` 都不读 compose。`docker-command.ts` 的投影和类别不改。`docs/LOCAL_STACK.md:21` 已写明车道不拉取，不改。
   Must preserve (27.1): 车道 `up` 的参数（`--no-build --pull never`）不变；JWT 拒绝行的断言和 setup 证据的阶段名不变；`writeComposeConfiguration` 不调 Docker；`platform/src/` 不改；平台、防火墙和 Document Server 容器的其余配置（名字、权限、健康检查、挂载、`gw_priority`）不变；`docker-command.ts` 只输出变量名或固定的类别码，不外露 compose 原文。
   Required evidence (27.1):
@@ -689,7 +689,7 @@ Build shape (27.1):
   - 部署用例以构建出的镜像 ID 作为 `PLATFORM_IMAGE` 起栈，观察绑定到这个 ID（`deployment-observer-fixture.ts:205`），防火墙容器也是同一个 ID。
   - 拒绝用例三行（JWT 两行、`PLATFORM_IMAGE` 一行）各自以 1 退出，投影恰为对应变量，零容器、零网络。
   - 缺镜像一步投影为 `image-missing`，零容器。
-  - 这几个 VPS 用例的红不单独跑车道，回到用户确认。论证：在改动前的源码（compose 写死、覆盖文件仍写 `image`）上，第一条消息不可能点名 `PLATFORM_IMAGE`；缺镜像那一步会去拉回环仓库，类别是 `unknown`。
+  - VPS 用例的红不单独跑车道（父会话决定；先例 #786：观察器的版本来源只能在 Docker 里证明为绿）。红由源码论证，并由 ①、② 的三处本机真实红支撑：在改动前的源码上（compose 写死 `dsh-team-platform:local`、没有 `pull_policy`，覆盖文件仍写 `image`），「缺 `PLATFORM_IMAGE`」一行的 `up` 不会插值该变量，不可能得到投影 `required variable PLATFORM_IMAGE is missing a value`；「缺镜像」一步没有 `pull_policy: never`，按默认的 missing 策略会去拉 `127.0.0.1:9/…`（`pull.go:297-301`），连接被拒，类别为 `unknown` 而不是 `image-missing`。
 - ⑤ 本机：受信父会话跑 `pnpm test:stack` 并通过，即交付的 Document Server 经预检后照常启动（`platform-stack.stack.test.ts:223`）。
 - ⑥ PR：
   - `scripts/pr-diff-lines.sh origin/main HEAD` ≤ 400。
@@ -697,7 +697,7 @@ Build shape (27.1):
   - `## Runtime evidence` 写出 ①–⑤ 的命令、退出码和相关输出。
   - 写明没有测试的部分：真实部署「不访问仓库」的 `docker events` 证明属第 29 组；只缺 Document Server 镜像时 compose 的行为只有源码分析支持。
 
-Non-goals (27.1): 离线包、导入、安装、升级和回滚脚本（第 26、28、33 组；升级脚本写入 `PLATFORM_IMAGE` 和回滚说明属第 33 组）；Document Server 的摘要钉定（28.2）；用 `docker events` 证明真实部署不拉取（第 29 组）；让 `config.ts` 读取 `PLATFORM_IMAGE`；合并 `onlyoffice/documentserver:9.4.0` 的多处字面量；改 `docker-command.ts` 的投影或类别；对 compose 里其他 `PLATFORM_*` 插值的通用清点（今天它们不被核对，单独报告）。
+Non-goals (27.1): 离线包、导入、安装、升级和回滚脚本（第 26、28、33 组；升级脚本写入 `PLATFORM_IMAGE` 和回滚说明属第 33 组）；Document Server 的摘要钉定（28.2）；用 `docker events` 证明真实部署不拉取（第 29 组）；让 `config.ts` 读取 `PLATFORM_IMAGE`；合并 `onlyoffice/documentserver:9.4.0` 的多处字面量；改 `docker-command.ts` 的投影或类别。
 Review focus (27.1): 正则是否只多收了字面名 `PLATFORM_IMAGE`（`${PLATFORM_IMAGE_X}`、裸 `$PLATFORM_IMAGEX` 都不算）；`.env.example` 的新行是否顶格有效，与 #870 的 `sed` 和 `append` 对得上；夹具是否显式写入（不继承示例值），覆盖文件里是否不再有平台和防火墙的 `image`；预检是否核对实际生效的镜像（VPS 上是替身，本机是交付值），并且在任何 `compose` 调用之前；缺镜像那一步是否真的没带 `--pull`；拒绝用例是否在断言之前独立证明了零容器；文档的 BREAKING 是否覆盖 `down` 和不带 `--project-name` 的 `exec`；缺镜像那一步三个服务的镜像是否都在回环仓库下。
 
 ## 28. 离线打包（`scripts/`）
