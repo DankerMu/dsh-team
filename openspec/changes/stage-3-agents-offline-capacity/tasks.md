@@ -591,7 +591,7 @@ Review focus (26.3): 每一种拒绝是否真在第一次写入之前（`.env`�
 Suggested fixture level: expanded - 改生产部署配置、配置清单规则和两条部署车道共用的夹具
 Minimal mergeable slice: atomic - compose、配置检查和共享夹具同一 PR，否则两条车道在插值时失败
 
-Risk packs (27.1): fixture level expanded（与 issue 建议一致）。selected - Config（`.env.example` 新必填项；`lint:config` 的分类规则；Compose 加载交付文件的命令都要插值：`up` 总是加载；`down`、`exec` 只在没有项目名可退回时加载）、Release / packaging（`pull_policy: never` 决定部署主机会不会访问镜像仓库；26.3 的安装和第 33 组的升级都写这一项）、Legacy compatibility（BREAKING：阶段 2 的 `.env` 没有 `PLATFORM_IMAGE`，任何 compose 命令都会失败；从检出目录在线部署时，Document Server 镜像不再被自动拉取）、共享测试夹具（`deployment-compose-fixture.ts` 是 `test:deploy` 和 `test:stack` 两条车道唯一的 compose 入口）、Error handling（两种缺失各自在哪一步失败、留下哪些资源）。not selected - Auth、Schema、数据迁移、运行时平台代码（`platform/src/` 不改；`config.ts` 不读也不枚举 `PLATFORM_*` 键，`.env` 里多一项对 `pnpm dev` 没有影响）、Public API、关键路径（不碰 `platform/src/orchestrator/`、`images/`）。
+Risk packs (27.1): fixture level expanded（与 issue 建议一致）。selected - Config（`.env.example` 新必填项；`lint:config` 的分类规则；Compose 加载交付文件的命令都要插值：`up` 总是加载；`down`、`exec` 只在没有项目名可退回时加载）、Release / packaging（`pull_policy: never` 决定部署主机会不会访问镜像仓库；26.3 的安装和第 33 组的升级都写这一项）、Legacy compatibility（BREAKING：阶段 2 的 `.env` 没有 `PLATFORM_IMAGE`，任何 compose 命令都会失败；从检出目录在线部署时，Document Server 镜像不再被自动拉取）、共享测试夹具（`deployment-compose-fixture.ts` 是所有部署车道（`test:deploy`、`test:stack`、custody `test:docker` 的部署用例、`test:model`）共用的 compose 入口）、Error handling（两种缺失各自在哪一步失败、留下哪些资源）。not selected - Auth、Schema、数据迁移、运行时平台代码（`platform/src/` 不改；`config.ts` 不读也不枚举 `PLATFORM_*` 键，`.env` 里多一项对 `pnpm dev` 没有影响）、Public API、关键路径（不碰 `platform/src/orchestrator/`、`images/`）。
 Governing invariant (27.1): 交付的 compose 里，平台和 `documentserver-net` 的镜像只来自 `.env` 的 `PLATFORM_IMAGE`，三个服务都不拉取镜像。`PLATFORM_IMAGE` 缺失或为空时，加载交付文件的 compose 命令（`up`，以及没有项目名可退回时的 `down`、`exec`）都在加载项目（插值）时以 1 退出并点名该变量；这时还没有调用 Docker API，所以没有网络、没有容器。本地缺镜像时，`up` 以非零状态退出，错误点名缺的镜像，不访问镜像仓库。两条部署车道经共享夹具以显式的 `PLATFORM_IMAGE` 启动；夹具在任何读取交付 compose 文件的 `compose up`（含 TLS 代理的 `up`）之前确认 Document Server 镜像（替身或交付值）已在本地，否则不执行这些 `up`。`compose version --short`（`deployment-fixture.ts:68-70`）不读文件，不受此约束，可以更早。
 Build shape (27.1):
 
@@ -649,7 +649,7 @@ Build shape (27.1):
     - `writeComposeConfiguration` 仍不碰 Docker：它的集成测试和 JWT 拒绝用例都依赖这一点。
   - 恰好两个调用处，都紧跟在 `writeComposeConfiguration` 之后：
     - `deployment-fixture.ts` 的 `local-configuration` 步骤末尾（`:111-126` 之后、`:127` 之前），不新增 setup 阶段名。`compose-creation` 的闭包里没有 `configuration`，所以不放在那里；改为在 `local-configuration` 里先把传给 `writeComposeConfiguration` 的对象存成一个常量，再把它连同 `lifecycle.commandAsync` 交给预检，替身 `{ image: imageId, fontsDir }` 就在其中。这样预检早于 `scenario-preparation`：TLS 部署在那一步经 `prepareTlsDeployment` 先 `up -d --no-deps … proxy`（`deployment-tls-fixture.ts:112-121`，由 `:173-178` 调用），`deployment-setup-lifecycle.integration.test.ts:549-552,583` 把 `up` 的顺序钉为 `[proxy, stack]`。代理的 `up` 带 `--no-deps proxy`，本身不需要 Document Server 镜像；但它读取交付文件，按不变量预检也在它之前，选在这里正好做到。
-    - `platform-stack.stack.test.ts` 在 `:667-680` 之后、`:682` 之前，同样先存配置对象再预检。
+    - `platform-stack.stack.test.ts` 在 `:667-680` 之后、`:681` 的 `submitted = true` 之前，同样先存配置对象再预检（预检失败时还没有 compose 资源，不触发 `:694` 的平台排空）。
     - 不在 `recreateDeployment`（`deployment-fixture.ts:166`）和 `document-server-net-fixture.ts:281` 里调用：这些都发生在同一部署已经起来之后。
     - `deployment-document-server.docker.test.ts` 的拒绝用例有意绕过它，因为要证明的是 compose 自己的行为。
     - 本机车道在创建资源前已查过同一镜像（`scripts/test-stack.mjs:154`、`scripts/test-stack-prerequisites.mjs:91-96`），这一处保留：它是创建资源前的前置条件，预检则是共享夹具在任何读取交付文件的 `up` 之前守住的不变量。
