@@ -1,6 +1,6 @@
-// Local image build of the parent-side VPS lane: the three linux/amd64 images from
-// `git archive <sha>`, each labelled with this run, saved to OCI archives and checked.
-// Docker runs with the extracted source as cwd and relative paths only.
+// Local image build shared by the parent-side VPS lane and the offline package: the three
+// linux/amd64 images from `git archive <sha>`, tagged and labelled as the caller says, saved to
+// OCI archives and checked. Docker runs with the extracted source as cwd and relative paths only.
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync } from 'node:fs';
 import { copyFile } from 'node:fs/promises';
@@ -18,8 +18,6 @@ const LAYER_MODES = {
   ],
   browser: [['opt/dsh-team/probe-browser-runtime.mjs', '-rw-r--r--']],
 };
-
-const imageTag = (run, role) => `dsh-team-test-${run}:${role}`;
 
 /** First file not readable, or directory not traversable, by others below `base`. */
 function unreadable(base, directory = base) {
@@ -71,7 +69,7 @@ function exited(child) {
   });
 }
 
-async function buildAll({ source, build, sha, run }) {
+async function buildAll({ source, build, tags, labels }) {
   const args = buildArguments(source);
   const codes = await Promise.all(
     ROLES.map((role) => {
@@ -85,12 +83,9 @@ async function buildAll({ source, build, sha, run }) {
           'linux/amd64',
           '--load',
           '--progress=plain',
-          '--label',
-          `dsh-team.test-run=${run}`,
-          '--label',
-          `dsh-team.source-sha=${sha}`,
+          ...Object.entries(labels).flatMap(([key, value]) => ['--label', `${key}=${value}`]),
           '-t',
-          imageTag(run, role),
+          tags[role],
           ...args[role],
         ],
         { cwd: source, stdio: ['ignore', log, log] },
@@ -132,17 +127,18 @@ function checkLayerModes(build, archive, wanted) {
   }
 }
 
-/** Removes only this run's own tags; a tag a failed build never created is already absent. */
-function removeRunImages(run) {
-  for (const role of ROLES)
-    spawnSync('docker', ['image', 'rm', imageTag(run, role)], { stdio: 'ignore' });
+/** Removes only the caller's tags; a tag a failed build never created is already absent. */
+function removeImages(tags) {
+  for (const role of ROLES) spawnSync('docker', ['image', 'rm', tags[role]], { stdio: 'ignore' });
 }
 
 /**
- * Builds, saves and checks the three images in `build` (a fresh 0700 directory), then removes
- * their local tags on every path. Returns each archive's sha256.
+ * Builds the three images as `tags[role]` with `labels` (in insertion order), saves them to
+ * `<build>/<role>-image.tar` and checks them, then removes those tags on every path. `build` must
+ * not exist; it becomes a 0700 directory. The caller sets umask 022 first: extracted source modes
+ * follow it. Returns each image's ID and archive sha256.
  */
-export async function buildImages({ root, sha, build, run }) {
+export async function buildImages({ root, sha, build, tags, labels }) {
   mkdirSync(build, { mode: 0o700 });
   const archive = openSync(join(build, 'source.tar'), 'w', 0o600);
   capture('git', ['archive', '--format=tar', sha], {
@@ -159,10 +155,10 @@ export async function buildImages({ root, sha, build, run }) {
       throw new LaneRefusal(`build input not world-readable: ${relative(build, join(base, path))}`);
   }
   try {
-    await buildAll({ source, build, sha, run });
+    await buildAll({ source, build, tags, labels });
     const images = {};
     for (const role of ROLES) {
-      const tag = imageTag(run, role);
+      const tag = tags[role];
       const identity = capture('docker', [
         'image',
         'inspect',
@@ -182,6 +178,6 @@ export async function buildImages({ root, sha, build, run }) {
       checkLayerModes(build, `${role}-image.tar`, wanted);
     return images;
   } finally {
-    removeRunImages(run);
+    removeImages(tags);
   }
 }
