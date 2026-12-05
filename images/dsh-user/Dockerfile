@@ -119,11 +119,10 @@ COPY --from=zh-locale --chown=root:root --chmod=0444 \
   package.json index.js client.js cordis.patch.yml \
   /opt/dsh-team/zh-locale/
 COPY --from=office-agents --chown=root:root --chmod=0444 \
-  package.json docx-construction.js cordis.patch.yml \
+  package.json docx-construction.js cordis.patch.yml agents.json \
   /opt/dsh-team/office-agents/
-COPY --from=office-agents --chown=root:root --chmod=0444 \
-  skills/official-writing/SKILL.md \
-  /opt/dsh-team/office-agents/skills/official-writing/SKILL.md
+# The whole skills/ tree: a new skill needs no Dockerfile change; directories get 0555 below.
+COPY --from=office-agents --chown=root:root --chmod=0444 skills /opt/dsh-team/office-agents/skills/
 # Security code is never resolved from the employee-writable profile.
 COPY --from=permission-tiers --chown=root:root --chmod=0444 \
   package.json index.js review.js cordis.patch.yml \
@@ -144,14 +143,16 @@ COPY --from=office-hints --chown=root:root --chmod=0444 \
 COPY --chmod=0444 catalog.json /opt/dsh-team/catalog.json
 # COPY --chmod also applies to the directories it creates; restore traversal for uid1001.
 RUN chmod 0555 /opt/dsh-team /opt/dsh-team/zh-locale /opt/dsh-team/office-agents \
-    /opt/dsh-team/office-agents/skills /opt/dsh-team/office-agents/skills/official-writing \
     /opt/dsh-team/permission-tiers /opt/dsh-team/platform-nav /opt/dsh-team/knowledge-base \
-    /opt/dsh-team/office-hints
+    /opt/dsh-team/office-hints \
+  && find /opt/dsh-team/office-agents/skills -type d -exec chmod 0555 {} +
 # Every entry with dependencies declares them as bundleDependencies, so the employee's pnpm takes
 # the nested closure from the package instead of resolving it from a registry; a missing nested
 # dependency or an existing bundle field fails the build. It runs as root after the patch and the
 # catalog, before registration and the profile seed copy these manifests.
 RUN node /opt/dsh-team/catalog-check.mjs bundle /opt/dsh-team/catalog.json
+# The office manifest names exactly the bundle's presets, in order; skills/ holds no dot-named entry.
+RUN node /opt/dsh-team/catalog-check.mjs agents
 
 RUN useradd -m -u 1001 dsh \
   && mkdir -p /data/home /data/work \

@@ -8,7 +8,9 @@
  * /opt/dsh-team plugins, profile node_modules, registered non-DSH bundles), checks each delivered
  * plugin against the installed DSH (`@dsh-team/*` by engines.dsh, every other package by DSH's own
  * loader decision), compares the package-name sets in both directions and checks every entry's
- * registration and dependency bundle. No dependencies beyond the installed DSH.
+ * registration and dependency bundle; `agents` checks that the office bundle's agents.json lists
+ * exactly its cordis.patch.yml preset ids in order and that its skills/ holds no dot-named entry.
+ * No dependencies beyond the installed DSH.
  */
 import {
   chmodSync,
@@ -32,6 +34,9 @@ import { fileURLToPath } from 'node:url';
 const GLOBALS = 'usr/local/lib/node_modules';
 const PLUGINS = 'opt/dsh-team';
 const PROFILE = 'data/home/profiles/web';
+const OFFICE = `${PLUGINS}/office-agents`;
+// A preset row's start line, the rule agents.test.js proves maps one-to-one to the YAML presets.
+const PRESET_START = /^ {4}- id: preset-(.+)$/;
 const DSH = `${GLOBALS}/@deepseek-ai/dsh/package.json`;
 const ENTRY_KEYS = ['id', 'package', 'name', 'category', 'imageDefaultEnabled'];
 /** @type {Record<string, (value: unknown) => boolean>} */
@@ -47,12 +52,14 @@ const ARITY = new Map([
   ['bundle', 1],
   ['register', 1],
   ['verify', 2],
+  ['agents', 0],
 ]);
 const USAGE =
   'usage: catalog-check.mjs record <baseline.json> [--root <prefix>]' +
   ' | bundle <catalog.json> [--root <prefix>]' +
   ' | register <catalog.json> [--root <prefix>]' +
-  ' | verify <catalog.json> <baseline.json> [--root <prefix>]\n';
+  ' | verify <catalog.json> <baseline.json> [--root <prefix>]' +
+  ' | agents [--root <prefix>]\n';
 
 /**
  * @typedef {{ name: string, directory: string, manifest: Record<string, any> }} Found
@@ -622,6 +629,56 @@ function bundleCatalog(root, catalogPath) {
   return { problems };
 }
 
+/** The office manifest's agent ids, or undefined after recording that it is unreadable. */
+function manifestIds(/** @type {string} */ root, /** @type {Problems} */ problems) {
+  const manifest = readJson(join(root, OFFICE, 'agents.json'));
+  const agents = isRecord(manifest) ? manifest.agents : undefined;
+  if (Array.isArray(agents) && agents.every((agent) => typeof agent?.id === 'string'))
+    return agents.map((agent) => agent.id);
+  problems.push(`agents manifest unreadable: ${OFFICE}/agents.json`);
+  return undefined;
+}
+
+/** The office preset ids in text order, without a YAML parse, or undefined when unreadable. */
+function presetIds(/** @type {string} */ root, /** @type {Problems} */ problems) {
+  try {
+    return readFileSync(join(root, OFFICE, 'cordis.patch.yml'), 'utf8')
+      .split('\n')
+      .flatMap((line) => PRESET_START.exec(line)?.slice(1) ?? []);
+  } catch {
+    problems.push(`agents presets unreadable: ${OFFICE}/cordis.patch.yml`);
+    return undefined;
+  }
+}
+
+/**
+ * The office manifest names exactly the bundle's presets, in order, and skills/ holds no entry
+ * whose own name starts with `.` (a dot-named directory is reported alone). Read-only.
+ * @param {string} root @returns {{ problems: Problems }}
+ */
+function checkAgents(root) {
+  /** @type {Problems} */
+  const problems = [];
+  const ids = manifestIds(root, problems);
+  const presets = presetIds(root, problems);
+  if (
+    ids !== undefined &&
+    presets !== undefined &&
+    (ids.length !== presets.length || ids.some((id, index) => id !== presets[index]))
+  )
+    problems.push(
+      `agents manifest ids differ from presets: manifest=${ids.join(',')} presets=${presets.join(',')}`,
+    );
+  const skills = tree(join(root, OFFICE, 'skills'));
+  if (skills === undefined) problems.push(`skills directory unreadable: ${OFFICE}/skills`);
+  for (const { path } of skills ?? []) {
+    const segments = path.split('/');
+    if (segments.findIndex((name) => name.startsWith('.')) === segments.length - 1)
+      problems.push(`skills entry hidden: ${OFFICE}/skills/${path}`);
+  }
+  return { problems };
+}
+
 /**
  * @param {string[]} argv
  * @returns {{ command: string, paths: string[], root: string } | undefined}
@@ -644,8 +701,8 @@ function parse(argv) {
 }
 
 /**
- * CLI: `record <baseline.json>`, `bundle <catalog.json>`, `register <catalog.json>` or
- * `verify <catalog.json> <baseline.json>`, optional `--root <prefix>` for the image paths.
+ * CLI: `record <baseline.json>`, `bundle <catalog.json>`, `register <catalog.json>`,
+ * `verify <catalog.json> <baseline.json>` or `agents`, optional `--root <prefix>` for the image paths.
  * Problems go to stderr, one per line.
  * @param {string[]} argv @param {(text: string) => void} stderr @returns {number} exit status
  */
@@ -671,6 +728,7 @@ export function main(argv, stderr) {
     }
   } else if (parsed.command === 'bundle') problems = bundleCatalog(parsed.root, first).problems;
   else if (parsed.command === 'register') problems = registerCatalog(parsed.root, first).problems;
+  else if (parsed.command === 'agents') problems = checkAgents(parsed.root).problems;
   else problems = verifyCatalog(parsed.root, first, second).problems;
   stderr(problems.map((problem) => `${problem}\n`).join(''));
   return problems.length === 0 ? 0 : 1;

@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { arch, platform } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { writeManagedConfig } from '../src/managed-config/index.ts';
 import { instanceAddressLayout } from '../src/orchestrator/index.ts';
@@ -38,6 +39,21 @@ it('builds the user image and reports exactly DSH 0.2.1-rc.2 with owned-resource
 
 const repositoryCatalog = readFileSync(
   new URL('../../images/dsh-user/catalog.json', import.meta.url),
+);
+// '/agents.json' and '/skills/<path>' -> SHA-256: the image's office copy must equal these files.
+const officeRoot = fileURLToPath(new URL('../../plugins/office-agents', import.meta.url));
+const repositoryOfficeFiles = Object.fromEntries(
+  [
+    'agents.json',
+    ...readdirSync(join(officeRoot, 'skills'), { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => relative(officeRoot, join(entry.parentPath, entry.name))),
+  ].map((path) => [
+    `/${path}`,
+    createHash('sha256')
+      .update(readFileSync(join(officeRoot, path)))
+      .digest('hex'),
+  ]),
 );
 // Judged inside the container, entry by entry, so the output stays a few KiB whatever the trees
 // hold (the bounded command cap is 64 KiB; the sidebar's closure alone is ~14,000 files).
@@ -78,6 +94,10 @@ const summary = (root, uid, gid, directoryMode, fileMode) => {
   };
 };
 const strip = ({ paths, ...rest }) => rest;
+const office = '/opt/dsh-team/office-agents';
+const officePaths = ['/agents.json', ...walk(office + '/skills')
+  .filter((entry) => entry.kind === 'file').map((entry) => '/skills' + entry.path)];
+const officeFiles = Object.fromEntries(officePaths.map((path) => [path, sha256(readFileSync(office + path))]));
 const files = {};
 for (const name of ['catalog.json', 'catalog-check.mjs', 'npm-baseline.json'])
   files[name] = owner('/opt/dsh-team/' + name);
@@ -119,6 +139,7 @@ for (const entry of read('/opt/dsh-team/catalog.json').entries) {
 process.stdout.write(JSON.stringify({
   files,
   catalogSha256: sha256(readFileSync('/opt/dsh-team/catalog.json')),
+  officeFiles,
   baseline: read('/opt/dsh-team/npm-baseline.json'),
   dependencies: seed.dependencies,
   bundles: seed.dsh.profile.bundles,
@@ -223,6 +244,7 @@ it('delivers the repository catalog, its gate, the toolchain+DSH baseline and ev
       expect(observed.catalogSha256).toBe(
         createHash('sha256').update(repositoryCatalog).digest('hex'),
       );
+      expect(observed.officeFiles).toEqual(repositoryOfficeFiles);
       // The digest-pinned base ships npm and corepack; the install line adds pnpm and DSH.
       expect(observed.baseline).toEqual({
         globals: ['@deepseek-ai/dsh', 'corepack', 'npm', 'pnpm'],
@@ -721,14 +743,17 @@ it('fails the user-image build when a plugin engines.dsh range excludes the inst
   );
 });
 
-/** Insert one Dockerfile line before the single catalog verify step of a primary-context copy. */
-function beforeVerify(directory: string, line: string): void {
+/** Insert one Dockerfile line before the single given step (the catalog verify step by default). */
+function beforeStep(
+  directory: string,
+  line: string,
+  step = 'RUN node /opt/dsh-team/catalog-check.mjs verify ',
+): void {
   const path = join(directory, 'Dockerfile');
-  const verify = 'RUN node /opt/dsh-team/catalog-check.mjs verify ';
   const original = readFileSync(path, 'utf8');
-  if (original.split(verify).length !== 2)
-    throw new Error('Dockerfile copy must contain exactly one catalog verify step');
-  writeFileSync(path, original.replace(verify, `${line}\n${verify}`));
+  if (original.split(step).length !== 2)
+    throw new Error(`Dockerfile copy must contain exactly one step ${JSON.stringify(step)}`);
+  writeFileSync(path, original.replace(step, `${line}\n${step}`));
 }
 
 it.each([
@@ -745,7 +770,7 @@ it.each([
   [
     'a global package is installed outside the catalog',
     (directory: string) => {
-      beforeVerify(
+      beforeStep(
         directory,
         'RUN mkdir -p /usr/local/lib/node_modules/dsh-team-extra && ' +
           `printf '{"name":"dsh-team-extra","version":"0.0.0"}' > /usr/local/lib/node_modules/dsh-team-extra/package.json`,
@@ -757,7 +782,7 @@ it.each([
     'a catalog entry is not registered in the profile',
     (directory: string) => {
       // After register, before verify: drop one installed dependency from the profile manifest.
-      beforeVerify(
+      beforeStep(
         directory,
         `RUN node -e 'const fs = require("node:fs"); const path = "/data/home/profiles/web/package.json"; ` +
           `const manifest = JSON.parse(fs.readFileSync(path, "utf8")); ` +
@@ -766,6 +791,20 @@ it.each([
       );
     },
     'catalog entries not registered: @dsh-team/platform-nav',
+  ],
+  [
+    'the office manifest lists the presets out of order',
+    (directory: string) => {
+      // Before the agents gate: reverse the canonical copy's manifest, presets unchanged.
+      beforeStep(
+        directory,
+        `RUN node -e 'const fs = require("node:fs"); const path = "/opt/dsh-team/office-agents/agents.json"; ` +
+          `const manifest = JSON.parse(fs.readFileSync(path, "utf8")); manifest.agents.reverse(); ` +
+          `fs.writeFileSync(path, JSON.stringify(manifest));'`,
+        'RUN node /opt/dsh-team/catalog-check.mjs agents',
+      );
+    },
+    'agents manifest ids differ from presets: manifest=office-writer,office-general presets=office-general,office-writer',
   ],
   [
     'the installed sidebar release is not the expected version',

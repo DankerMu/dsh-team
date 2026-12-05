@@ -118,6 +118,7 @@ it.each([
   ['a missing bundle argument', ['bundle']],
   ['an extra bundle argument', ['bundle', 'catalog.json', 'baseline.json']],
   ['an extra register argument', ['register', 'catalog.json', 'baseline.json']],
+  ['an extra agents argument', ['agents', 'catalog.json']],
   ['an extra argument', ['record', 'a.json', 'b.json']],
   ['an unknown option', ['verify', 'catalog.json', 'baseline.json', '--force']],
   ['a root without its value', ['record', 'baseline.json', '--root']],

@@ -51,9 +51,11 @@ because no `send_message` is needed to obtain the result. General's persona
 asks it to verify the real file after that settlement and not to claim
 completion before receiving it.
 
-The image copies `package.json`, `docx-construction.js`, `cordis.patch.yml`
-and `skills/official-writing/SKILL.md` into the canonical root-owned, mode `0444`
-copy `/opt/dsh-team/office-agents/`. `catalog-check.mjs register` then copies it to
+The image copies `package.json`, `docx-construction.js`, `cordis.patch.yml`,
+`agents.json` and the whole `skills/` directory into the canonical root-owned copy
+`/opt/dsh-team/office-agents/` (files `0444`, directories `0555`);
+`catalog-check.mjs agents` fails the build unless `agents.json` lists exactly the
+`cordis.patch.yml` preset ids in order. `catalog-check.mjs register` then copies it to
 `$DSH_HOME/profiles/web/node_modules/@dsh-team/office-agents/` (uid1001, files
 `0644`, directories `0755`), records `file:/opt/dsh-team/office-agents` in the
 profile `dependencies` and selects the bundle after the released base/Web bundles,
@@ -97,8 +99,8 @@ associated skills. No test-side preset or model request supplies this evidence.
 
 The existing `managed-policy-observer.js` is the deployed eight-field checker:
 it checks native ID/name/role, mounted persona instruction, actual scoped tools,
-successfully loaded model-invocable skill bodies, installed package version
-(shared by both presets), and native Loader enabled state. Instruction/skill
+successfully loaded model-invocable skill bodies, the preset's version in the
+registered copy's `agents.json`, and native Loader enabled state. Instruction/skill
 hashes retain readable-body identity, not proof of model adherence. The oracle
 rejects missing required capabilities or metadata and any network tool, both
 before and after employee edits/restart. Unrelated tool-less presets remain valid.
@@ -128,6 +130,9 @@ Each entry has exactly these seven fields; `agents.test.js` checks them all:
   directory (not a link). The preset's `skill-filesystem` row mounts exactly these,
   in order, as its `customSkillDirs`; each entry must match the existing entries'
   `!!js` expression text exactly, with only the directory name changed.
+  Skill layout: each specialist Agent mounts only `skills/<agent-id>` (`skillDirs`
+  `["skills/<agent-id>"]`); `office-general` and `office-writer` mount only
+  `skills/shared`, the skills they share, so a change there changes both digests.
 - `digest`: the hex sha256 described below.
 
 The digest hashes frames of `<header>\n<byte length>\n<bytes>`, as `agents.test.js`
@@ -137,9 +142,11 @@ ending in `\n`), then one `file <path>` frame per regular file under the
 `skillDirs`, ordered by bundle-relative path in JavaScript string order.
 `pnpm test` recomputes every digest and fails on a mismatch, printing the
 recomputed value as the expected one. Files are read from disk, git-ignored ones
-included: a stray `skills/.DS_Store` fails `pnpm test` locally although
-`git status` is clean. Delete the file; `git clean -fd` keeps ignored files. A
-symbolic link or other non-regular file under a skill directory fails the test.
+included: a stray `skills/shared/.DS_Store` fails `pnpm test` locally although
+`git status` is clean. Delete the file; `git clean -fd` keeps ignored files.
+The image build also fails on any entry under `skills/` whose name starts with `.`
+(`catalog-check.mjs agents`). A symbolic link or other non-regular file under a
+skill directory fails the test.
 Nothing else is hashed: the registry default at the top of `cordis.patch.yml`,
 `docx-construction.js`, `package.json` and other files outside `skillDirs` are
 in no Agent's digest, so changing them needs no Agent version change (design

@@ -220,6 +220,55 @@ it('refuses to count a complete enabled office preset as rejected policy', () =>
   }).toThrow('Invalid managed policy runtime observation');
 });
 
+const versioned = (officeNames: Record<string, string>, version: string) => ({
+  ...OFFICE_EXPECTED,
+  officeNames,
+  officeVersions: { 'office-writer': version },
+});
+
+it.each([
+  ['its manifest version', OFFICE_EXPECTED.officeNames, '0.2.0'],
+  ['any version where officeNames does not name it', {}, '1.1.0'],
+])('accepts an office preset at %s', (_name, officeNames, version) => {
+  expect(() => {
+    assertManagedPolicyRuntime(OFFICE_RUNTIME, versioned(officeNames, version));
+  }).not.toThrow();
+});
+
+it('rejects a named office preset whose version differs from its manifest version', () => {
+  expect(() => {
+    assertManagedPolicyRuntime(OFFICE_RUNTIME, versioned(OFFICE_EXPECTED.officeNames, '1.1.0'));
+  }).toThrow('Invalid managed policy runtime observation');
+});
+
+it('judges each office preset against its own id in officeVersions', () => {
+  const office = (id: string, name: string, version: string) => ({
+    ...OFFICE_RUNTIME.presets[0],
+    id,
+    office: { ...OFFICE_METADATA, name, version },
+  });
+  const observation = (general: string, writer: string) => ({
+    ...OFFICE_RUNTIME,
+    presets: [
+      office('office-general', '综合办公', general),
+      office('office-writer', '公文与材料写作', writer),
+    ],
+  });
+  const expected = {
+    ...OFFICE_EXPECTED,
+    presetIds: ['office-general', 'office-writer'],
+    officeNames: { 'office-general': '综合办公', 'office-writer': '公文与材料写作' },
+    officeVersions: { 'office-general': '1.1.0', 'office-writer': '1.2.0' },
+  };
+
+  expect(() => {
+    assertManagedPolicyRuntime(observation('1.1.0', '1.2.0'), expected);
+  }).not.toThrow();
+  expect(() => {
+    assertManagedPolicyRuntime(observation('1.2.0', '1.1.0'), expected);
+  }).toThrow('Invalid managed policy runtime observation');
+});
+
 it.each([
   { id: 'unexpected-office' },
   { description: '' },
