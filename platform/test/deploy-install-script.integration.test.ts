@@ -8,6 +8,7 @@ import {
   readdirSync,
   readlinkSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -113,29 +114,22 @@ it.each([
 });
 
 type Paths = ReturnType<typeof setup>;
-it.each<[string, (paths: Paths) => void]>([
-  [
-    'a regular file',
-    ({ dest }) => {
-      writeFileSync(join(dest, '.env'), 'X=1\n');
-    },
-  ],
-  [
-    'a dangling symlink',
-    ({ dest }) => {
-      symlinkSync('missing', join(dest, '.env'));
-    },
-  ],
-  [
-    'a directory',
-    ({ dest }) => {
-      mkdirSync(join(dest, '.env'));
-    },
-  ],
-  ['a completed install', ({ root, dir, dest }) => install(root, dir, [dest])],
+const file = (path: string) => {
+  writeFileSync(path, 'X=1\n');
+};
+// Relative to the deployment directory: dangling until install.sh has copied deploy/compose.yml.
+const link = (path: string) => {
+  symlinkSync('deploy/compose.yml', path);
+};
+const folder = (mode: number) => (path: string) => mkdirSync(path, { recursive: true, mode });
+it.each<[string, (env: string, paths: Paths) => unknown]>([
+  ['a regular file', file],
+  ['a dangling symlink', link],
+  ['a directory', folder(0o755)],
+  ['a completed install', (_env, { root, dir, dest }) => install(root, dir, [dest])],
 ])('refuses a deployment directory whose .env is %s', (_case, arrange) => {
   const paths = setup();
-  arrange(paths);
+  arrange(join(paths.dest, '.env'), paths);
   const before = [tree(paths.dir), tree(paths.dest)];
 
   const result = install(paths.root, paths.dir, [paths.dest]);
@@ -147,10 +141,18 @@ it.each<[string, (paths: Paths) => void]>([
 
 const INSIDE = 'the deployment directory is inside the package directory';
 const OUTSIDE = 'run deploy/install.sh from the package directory';
+const COPIED = 'the package directory is inside a copied deployment path';
+function into({ dir, dest }: Paths, name: string) {
+  renameSync(dir, join(dest, name));
+  symlinkSync(join(dest, name), dir); // the old path, so tree(dir) still reads the package
+  return [join(dest, name), dest];
+}
 it.each<[string, (paths: Paths) => string[], string]>([
   ['the package directory itself', ({ dir }) => [dir, dir], INSIDE],
   ['an empty package subdirectory', ({ dir }) => [dir, mkdtempSync(join(dir, 'sub'))], INSIDE],
   ['a run outside the package', ({ root, dest }) => [root, dest], OUTSIDE],
+  ['a package at <dest>/deploy', (paths) => into(paths, 'deploy'), COPIED],
+  ['a package at <dest>/docs', (paths) => into(paths, 'docs'), COPIED],
 ])('refuses %s before importing', (_case, arrange, reason) => {
   const { root, dir, dest } = setup();
   const [cwd = '', target = ''] = arrange({ root, dir, dest });
@@ -162,16 +164,14 @@ it.each<[string, (paths: Paths) => string[], string]>([
   expect([tree(dir), tree(dest)]).toEqual(before);
 });
 
+// Run from root, so the relative name of this directory starts with a dash.
+const dashed = ({ root }: Paths) => [mkdtempSync(join(root, '-')).slice(root.length + 1)];
 it.each<[string, (paths: Paths) => string[]]>([
   ['no argument', () => []],
   ['two arguments', ({ dest }) => [dest, dest]],
   ['a missing path', ({ root }) => [join(root, 'missing')]],
   ['a file', ({ dir }) => [join(dir, 'images.json')]],
-  // Run from root, so the relative name of this directory starts with a dash.
-  [
-    'a directory named like an option',
-    ({ root }) => [mkdtempSync(join(root, '-')).slice(root.length + 1)],
-  ],
+  ['a directory named like an option', dashed],
 ])('prints the usage and exits 2 on %s', (_case, args) => {
   const paths = setup();
 
@@ -207,24 +207,27 @@ it.each<[string, Extra, string]>([
   expect(tree(dest)).toEqual({});
 });
 
-const OBSTACLES: [string, string, number, string][] = [
-  ['a directory at a target', 'docs/INSTALL.md', 0o755, 'not a regular file: docs/INSTALL.md'],
-  ['a read-only directory', 'docs', 0o555, 'cannot write docs/INSTALL.md'],
+const OBSTACLES: [string, string, (path: string) => unknown, string][] = [
+  ['a target directory', 'docs/INSTALL.md', folder(0o755), 'not a regular file: docs/INSTALL.md'],
+  ['a target link to a file', '.env.example', link, 'not a regular file: .env.example'],
+  ['a read-only directory', 'docs', folder(0o555), 'cannot write docs/INSTALL.md'],
 ];
 // Root writes into mode-0555 directories, so that row runs only as non-root (as on the CI runner).
-it.each(OBSTACLES.filter(([, , mode]) => mode !== 0o555 || process.getuid?.() !== 0))(
+it.each(OBSTACLES.filter(([name]) => !name.includes('read-only') || process.getuid?.() !== 0))(
   'stops at %s without a .env and installs once it is cleared',
-  (_case, path, mode, reason) => {
+  (_case, path, make, reason) => {
     const { root, dir, dest } = setup();
-    mkdirSync(join(dest, path), { recursive: true, mode });
+    make(join(dest, path));
+    const obstacle = tree(dest)[path];
 
     const failed = install(root, dir, [dest]);
-    const leftovers = [Object.keys(tree(dest)).includes('.env'), temporaries(dir, dest)];
+    const after = tree(dest);
+    const leftovers = [after['.env'], temporaries(dir, dest), after[path]];
     rmSync(join(dest, path), { recursive: true });
     const rerun = install(root, dir, [dest]);
 
     expect(failed).toEqual({ status: 1, stderr: `install: ${reason}\n`, calls: CALLS });
-    expect(leftovers).toEqual([false, []]);
+    expect(leftovers).toEqual([undefined, [], obstacle]);
     expect(rerun.status).toBe(0);
   },
 );

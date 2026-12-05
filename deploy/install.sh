@@ -1,8 +1,6 @@
 #!/bin/sh
-# deploy/install.sh <deployment-dir>, run in an offline package directory: imports the package with
-# deploy/import.sh, copies the five path classes its manifest lists into the deployment directory
-# (temporary name, then rename) and finally links a 0600 .env written from .env.example with this
-# package's two image tags. Contract: openspec/changes/stage-3-agents-offline-capacity/tasks.md 26.3.
+# deploy/install.sh <deployment-dir>, run in an offline package directory: import, copy, link .env.
+# Contract, order and messages: openspec/changes/stage-3-agents-offline-capacity/tasks.md 26.3.
 set -eu
 export LC_ALL=C
 umask 022
@@ -26,8 +24,7 @@ append() {
   grep -q -e "^$1=" .env.example && return 0
   [ "$?" -eq 1 ] && printf '%s=%s\n' "$1" "$2"
 }
-# copy <path>: the package file to the same path below the deployment directory, mode 0755 for
-# deploy/*.sh and 0644 otherwise; never renamed into an existing directory or over a link.
+# copy <path>: to the same path below the deployment directory, never over a directory or link.
 copy() {
   target=$dest/$1
   if [ -L "$target" ] || { [ -e "$target" ] && [ ! -f "$target" ]; }; then
@@ -53,6 +50,8 @@ fi
 pkg=$(pwd -P) || fail 'cannot resolve the package directory'
 dest=$(cd "$1" 2> /dev/null && pwd -P) || fail "cannot enter $1"
 case $dest/ in "$pkg"/*) fail 'the deployment directory is inside the package directory' ;; esac
+case $pkg/ in "$dest"/deploy/* | "$dest"/docs/* | "$dest"/assets/fonts/* | "$dest"/assets/ | \
+  "$dest"/scripts/) fail 'the package directory is inside a copied deployment path' ;; esac
 if [ -e "$dest/.env" ] || [ -L "$dest/.env" ]; then fail "$dest/.env exists; use deploy/upgrade.sh"; fi
 
 sh deploy/import.sh . || fail 'import failed; nothing was installed'
