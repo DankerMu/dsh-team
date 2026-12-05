@@ -5,6 +5,7 @@ import { expect, it } from 'vitest';
 import { inspectAsync, record } from './container-start-docker-fixture.ts';
 import { waitForDeployment } from './deployment-account-fixture.ts';
 import { writeComposeConfiguration } from './deployment-compose-fixture.ts';
+import type { ComposeConfiguration } from './deployment-compose-fixture.ts';
 import { withDeployment } from './deployment-fixture.ts';
 import { output, OWNER_LABEL } from './docker-cleanup.ts';
 import { isAbsentResource } from './docker-command.ts';
@@ -89,7 +90,10 @@ it('starts the bundled Document Server stand-in unpublished, with the fixture JW
     );
     // Negative control: the same command in the running holder, the same image without the final
     // step: grep's own "no match" (1, or 2 when a process vanished mid-scan).
-    expect(record((await inspectAsync(lifecycle, DOCUMENT_SERVER_NET)).State).Running).toBe(true);
+    const holder = await inspectAsync(lifecycle, DOCUMENT_SERVER_NET);
+    expect(record(holder.State).Running).toBe(true);
+    // PLATFORM_IMAGE alone supplies the holder's image, the same one the observed platform runs.
+    expect(holder.Image).toBe(deployment.observation.imageId);
     const control = await holderProbeExit(lifecycle.commandAsync, healthcheck.test);
     expect([1, 2], `holder probe exit ${String(control)}`).toContain(control);
 
@@ -102,6 +106,39 @@ it('starts the bundled Document Server stand-in unpublished, with the fixture JW
   });
 });
 
+/** Independent zero-container proof: each fixed name (and the network, if given) absent, no labels. */
+async function expectNoContainers(
+  lifecycle: UserImageLifecycle,
+  project: string,
+  network?: string,
+) {
+  const containers = [PLATFORM, DOCUMENT_SERVER, DOCUMENT_SERVER_NET].map(
+    (name) => ['container', name] as const,
+  );
+  for (const [kind, name] of network === undefined
+    ? containers
+    : [...containers, ['network', network] as const])
+    expect(
+      isAbsentResource(await lifecycle.commandAsync([kind, 'inspect', name], 30_000), kind, name),
+      `${kind} ${name} absent`,
+    ).toBe(true);
+  for (const label of [
+    `${OWNER_LABEL}=${lifecycle.runId}`,
+    `com.docker.compose.project=${project}`,
+  ]) {
+    const args = [
+      'container',
+      'ls',
+      '--all',
+      '--quiet',
+      '--no-trunc',
+      '--filter',
+      `label=${label}`,
+    ];
+    expect(output(await lifecycle.commandAsync(args, 30_000), args).trim()).toBe('');
+  }
+}
+
 /** The same fixed-name admission the deployment fixture performs, in the same order. */
 async function admitFixedNames(lifecycle: UserImageLifecycle) {
   for (const name of [PLATFORM, DOCUMENT_SERVER, DOCUMENT_SERVER_NET]) {
@@ -111,7 +148,7 @@ async function admitFixedNames(lifecycle: UserImageLifecycle) {
   }
 }
 
-it('fails compose before creating any container when the JWT is unset or empty', async () => {
+it('fails compose before creating any container without the JWT or PLATFORM_IMAGE, and never pulls a missing image', async () => {
   await withDeployment(async (lifecycle) => {
     const { runId } = lifecycle;
     const ownership = { [OWNER_LABEL]: runId };
@@ -128,10 +165,9 @@ it('fails compose before creating any container when the JWT is unset or empty',
     const root = dirname(lifecycle.overlayDirectory);
     const dockerGid = (await stat('/var/run/docker.sock')).gid;
 
-    for (const mode of ['unset', 'empty'] as const) {
-      const directory = join(root, `jwt-${mode}`);
+    const configure = async (directory: string, rejection: Partial<ComposeConfiguration>) => {
       await mkdir(directory, { mode: 0o700 });
-      const { compose } = await writeComposeConfiguration({
+      return writeComposeConfiguration({
         repositoryRoot: lifecycle.repositoryRoot,
         directory,
         dataDir: join(directory, 'platform-data'),
@@ -145,10 +181,24 @@ it('fails compose before creating any container when the JWT is unset or empty',
         project,
         network,
         overrides: [],
-        documentServerJwt: mode,
+        ...rejection,
       });
-      const lines = (await readFile(join(directory, 'compose.env'), 'utf8')).split('\n');
-      expect(lines.some((line) => line.startsWith(`${JWT}=`))).toBe(mode === 'empty');
+    };
+
+    // Each row: the rejected variable, and whether the env file has a JWT and a PLATFORM_IMAGE line.
+    for (const [label, variable, rejection, lines] of [
+      ['jwt-unset', JWT, { documentServerJwt: 'unset' }, [false, true]],
+      ['jwt-empty', JWT, { documentServerJwt: 'empty' }, [true, true]],
+      ['platform-image-unset', 'PLATFORM_IMAGE', { platformImage: null }, [true, false]],
+    ] as const) {
+      const directory = join(root, label);
+      const { compose } = await configure(directory, rejection);
+      const text = await readFile(join(directory, 'compose.env'), 'utf8');
+      expect(
+        [JWT, 'PLATFORM_IMAGE'].map((name) =>
+          text.split('\n').some((line) => line.startsWith(`${name}=`)),
+        ),
+      ).toEqual(lines);
 
       // Exit 1 is declared because the absence checks below independently prove it; only then
       // does the bounded boundary project compose's message down to the variable name.
@@ -160,35 +210,31 @@ it('fails compose before creating any container when the JWT is unset or empty',
       expect(result).toEqual({
         status: 1,
         stdout: '',
-        stderr: `required variable ${JWT} is missing a value`,
+        stderr: `required variable ${variable} is missing a value`,
       });
-
-      for (const [kind, name] of [
-        ['container', PLATFORM],
-        ['container', DOCUMENT_SERVER],
-        ['container', DOCUMENT_SERVER_NET],
-        ['network', network],
-      ] as const)
-        expect(
-          isAbsentResource(
-            await lifecycle.commandAsync([kind, 'inspect', name], 30_000),
-            kind,
-            name,
-          ),
-          `${kind} ${name} absent`,
-        ).toBe(true);
-      for (const label of [`${OWNER_LABEL}=${runId}`, `com.docker.compose.project=${project}`]) {
-        const args = [
-          'container',
-          'ls',
-          '--all',
-          '--quiet',
-          '--no-trunc',
-          '--filter',
-          `label=${label}`,
-        ];
-        expect(output(await lifecycle.commandAsync(args, 30_000), args).trim()).toBe('');
-      }
+      await expectNoContainers(lifecycle, project, network);
     }
+
+    // Last, since compose creates the project network first (registered, removed by cleanup). Every
+    // image sits under a refused loopback registry: a pull would fail as `unknown`, never as the
+    // daemon's `No such image` on create, and no public registry is ever contacted.
+    const registry = `127.0.0.1:9/dsh-team-test-${runId}`;
+    const directory = join(root, 'image-absent');
+    const fontsDir = join(directory, 'document-server-fonts');
+    const { compose } = await configure(directory, {
+      platformImage: `${registry}:absent-platform`,
+      documentServer: { image: `${registry}:absent-documentserver`, fontsDir },
+    });
+    // Container creation would otherwise also fail on a missing bind source.
+    for (const path of [fontsDir, join(directory, 'platform-data'), join(directory, 'managed')])
+      await mkdir(path, { mode: 0o700 });
+    // No `--pull`: only the delivered pull_policy decides.
+    const absent = await lifecycle.commandAsync([...compose, 'up', '-d', '--no-build'], 30_000);
+    expect(absent).toEqual({
+      status: 1,
+      stdout: '',
+      stderr: 'Web Docker operation failed\ncompose-failure: image-missing',
+    });
+    await expectNoContainers(lifecycle, project);
   });
 });
