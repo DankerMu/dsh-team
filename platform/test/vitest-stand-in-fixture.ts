@@ -4,7 +4,8 @@ const vitestEntry = fileURLToPath(new URL('../../node_modules/vitest/vitest.mjs'
 
 /**
  * CommonJS text of a stand-in vitest main process. Its signal handlers are installed before the
- * `started.json` marker ({ pid, args }); a signal publishes `signal.json` then `exit.json` and
+ * `started.json` marker ({ pid, args, selection }: `selection` is the received
+ * `DSH_TEAM_MODEL_AGENTS` or null); a signal publishes `signal.json` then `exit.json` and
  * exits zero. Without `hold` it exits zero right after `started.json`. With `release`, the first
  * signal publishes `signal.json` and the stand-in exits zero only after the `release` file
  * exists; every later signal publishes `repeat.json` instead.
@@ -18,7 +19,11 @@ function publish(name, value) {
   fs.renameSync(path + '.pending', path);
 }
 ${release === undefined ? exitOnSignal : holdUntilRelease(release)}
-publish('started.json', { pid: process.pid, args: process.argv.slice(2) });
+publish('started.json', {
+  pid: process.pid,
+  args: process.argv.slice(2),
+  selection: process.env.DSH_TEAM_MODEL_AGENTS ?? null,
+});
 if (${JSON.stringify(hold)}) setInterval(() => {}, 60000);
 `;
 }

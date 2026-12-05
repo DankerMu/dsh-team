@@ -33,7 +33,12 @@ interface WrapperExit {
   readonly output: string;
 }
 
-async function startWrapper(args: string[], hold: boolean, release?: string): Promise<WrapperRun> {
+async function startWrapper(
+  args: string[],
+  hold: boolean,
+  release?: string,
+  extra: Record<string, string> = {},
+): Promise<WrapperRun> {
   const root = await mkdtemp(join(tmpdir(), 'dsh-team-verify-browser-runtime-'));
   const standIn = join(root, 'vitest-stand-in.cjs');
   await writeFile(
@@ -53,7 +58,7 @@ syncBuiltinESMExports();
   // `--help`/`-h` skips provisioning: no Docker call, no receipt directory, cleanup returns early.
   const child = spawn(process.execPath, ['--import', preload, wrapper, ...args], {
     cwd: root,
-    env: { HOME: root, TMPDIR: root, PATH: '', DMXAPI_KEY: 'fake-dmxapi-key-for-tests' },
+    env: { HOME: root, TMPDIR: root, PATH: '', DMXAPI_KEY: 'fake-dmxapi-key-for-tests', ...extra },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let output = '';
@@ -218,6 +223,31 @@ it.each([
       expect(await spawns(run.root)).toEqual([
         { file: process.execPath, args: [vitest, 'run', '--project', lane, flag] },
       ]);
+      expect(code).toBe(0);
+    });
+  },
+  CASE_MS,
+);
+
+it.each([
+  [['model', 'office-writer', '--help'], {}, ['--help'], 'office-writer'],
+  [['model', '--help'], { DSH_TEAM_MODEL_AGENTS: 'office-writer' }, ['--help'], null],
+  [['docker', 'platform/test/user-image.docker.test.ts', '--help'], {}, null, null],
+] as const)(
+  'hands vitest the Agent selection of %j only through the environment',
+  async (args, extra, options, selection) => {
+    const deadline = Date.now() + CASE_MS - SETTLE_MS;
+    const run = await startWrapper([...args], false, undefined, extra);
+    await withCleanup(run.root, async () => {
+      const { code } = await settled(run, deadline);
+      // A docker command forwards every argument verbatim; a model command forwards only options.
+      const lane = args[0];
+      const forwarded = options ?? args.slice(1);
+      expect(await spawns(run.root)).toEqual([
+        { file: process.execPath, args: [vitest, 'run', '--project', lane, ...forwarded] },
+      ]);
+      const started = JSON.parse(await readFile(join(run.root, 'started.json'), 'utf8')) as object;
+      expect(started).toMatchObject({ selection });
       expect(code).toBe(0);
     });
   },

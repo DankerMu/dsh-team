@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
+import { MODEL_SELECTION_MESSAGES } from '../../scripts/model-agents.mjs';
 
 const model = fileURLToPath(new URL('../../scripts/verify-browser-runtime.mjs', import.meta.url));
 const operator = fileURLToPath(new URL('../../scripts/ci-vps-run.mjs', import.meta.url));
@@ -35,6 +36,29 @@ it.each([undefined, ''])('rejects a missing model credential before provisioning
     key === undefined ? {} : { DMXAPI_KEY: key },
   );
   expect(diagnostic).toContain('DMXAPI_KEY');
+});
+
+const MISSING_KEY = 'DMXAPI_KEY is required for real-model verification';
+const KEY = { DMXAPI_KEY: 'fake-dmxapi-key-for-tests' };
+
+it.each([
+  ['a selected Agent without a credential', ['office-writer'], {}, MISSING_KEY],
+  ['an unknown Agent id', ['office-unknown'], KEY, MODEL_SELECTION_MESSAGES.unknownAgent],
+  [
+    'a repeated Agent id',
+    ['office-writer', 'office-writer'],
+    KEY,
+    MODEL_SELECTION_MESSAGES.duplicateAgent,
+  ],
+  [
+    'an Agent without a registered case',
+    ['office-general'],
+    KEY,
+    MODEL_SELECTION_MESSAGES.noAgentCase,
+  ],
+  ['an unknown Agent id without a credential', ['office-unknown'], {}, MISSING_KEY],
+])('rejects %s before provisioning', (_, ids, env, message) => {
+  expect(withoutProvisioning(model, ['model', ...ids], env)).toBe(`${message}\n`);
 });
 
 it.each([
