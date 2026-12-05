@@ -19,6 +19,7 @@ import { dockerProxyEnvironment } from './docker-proxy-environment.mjs';
 import { buildFailureDiagnostic } from './docker-build-diagnostics.mjs';
 import { prepareVerificationImage } from './verification-image.mjs';
 import { runDockerCommand, selectDockerExecution } from './docker-command.mjs';
+import { MODEL_SELECTION_MESSAGES, selectModelAgents } from './model-agents.mjs';
 
 /** The pinned CfT headless-shell version; the parent-side VPS lane derives its toolchain from it. */
 export const CHROME_VERSION = '156.0.8078.80';
@@ -397,8 +398,17 @@ function trapSignals() {
 if (import.meta.main) {
   trapSignals();
   try {
+    // An inherited selection must not narrow a run without Agent ids, on either launch path.
+    delete process.env.DSH_TEAM_MODEL_AGENTS;
     if (process.argv[2] === 'model' && !process.env.DMXAPI_KEY?.trim())
       throw new Error('DMXAPI_KEY is required for real-model verification');
+    if (process.argv[2] === 'model') {
+      const ids = forwardedArguments.filter((value) => !value.startsWith('-'));
+      if (selectModelAgents(ids).length > 0) process.env.DSH_TEAM_MODEL_AGENTS = ids.join(',');
+      // Agent ids reach vitest only through that variable; of the forwarded arguments keep options.
+      const options = forwardedArguments.filter((value) => value.startsWith('-'));
+      command[1].splice(command[1].length - forwardedArguments.length, Infinity, ...options);
+    }
     if (command && forwardedArguments.some((value) => value === '--help' || value === '-h'))
       status = await runVerificationChild(process.env);
     else await prepare();
@@ -423,6 +433,7 @@ if (import.meta.main) {
       'browser runtime invocation interrupted',
       'Verification image artifact input rejected',
       'Verification image artifact identity mismatch',
+      ...Object.values(MODEL_SELECTION_MESSAGES),
     ];
     process.stderr.write(
       `${known.includes(error.message) ? error.message : 'browser runtime invocation failed; inspect private lifecycle receipts'}\n`,

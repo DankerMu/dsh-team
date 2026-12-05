@@ -199,16 +199,17 @@ Linux amd64 Docker and `CHROME_BIN` browser runtime. The real-provider credentia
 is supplied through `DMXAPI_KEY` in the trusted verification environment, never
 through a browser, command argument or committed file.
 
-| Preset                           | Acceptance task                                        | Command           | Required result                                                                                                                                                                                                                                                                                   |
-| -------------------------------- | ------------------------------------------------------ | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `office-writer` / 公文与材料写作 | 17.3: manually select writer and request a notice      | `pnpm test:model` | The actual requested DOCX opens with python-docx and contains the task's title, recipient, matter, sign-off and date; native evidence binds the selected writer to the completed turn.                                                                                                            |
-| `office-general` / 综合办公      | 17.4: submit the same natural-language task to general | `pnpm test:model` | A genuine native writer child performs successful structured `build_docx` construction for the requested target, correlated with its Session/turn/call and pre-parent-resumption artifact; the final DOCX opens and contains all five task fields. Copying an already completed DOCX alone fails. |
+| Preset                           | Acceptance task                                        | Command                         | Required result                                                                                                                                                                                                                                                                                   |
+| -------------------------------- | ------------------------------------------------------ | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `office-writer` / 公文与材料写作 | 17.3: manually select writer and request a notice      | `pnpm test:model office-writer` | The actual requested DOCX opens with python-docx and contains the task's title, recipient, matter, sign-off and date; native evidence binds the selected writer to the completed turn.                                                                                                            |
+| `office-general` / 综合办公      | 17.4: submit the same natural-language task to general | `pnpm test:model office-writer` | A genuine native writer child performs successful structured `build_docx` construction for the requested target, correlated with its Session/turn/call and pre-parent-resumption artifact; the final DOCX opens and contains all five task fields. Copying an already completed DOCX alone fails. |
 
-Both rows intentionally use the existing combined acceptance command:
-`platform/test/managed-model.model.test.ts` runs manual writer and delegated
-general scenarios sequentially in the same real-provider lifecycle, alongside
-the existing model and permission checks. One successful run covers both rows;
-there is no separate per-preset test-name filter or second implementation.
+Both rows use one Agent selection: `pnpm test:model office-writer` runs, in
+the same real-provider lifecycle of `platform/test/managed-model.model.test.ts`,
+only the cases registered for `office-writer` in `scripts/model-agents.mjs`:
+the manual writer case and the delegated case, which is registered under the
+delegated-to `office-writer`. With an Agent id the workspace and permission
+checks do not run. One successful run covers both rows.
 Parent facts/drafts and later parent edits remain allowed; the delegated task
 does not certify independent content authorship or rendered page layout.
 

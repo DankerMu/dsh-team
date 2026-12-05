@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expect, it } from 'vitest';
+import { MODEL_AGENT_CASES, modelAgentSelection } from '../../scripts/model-agents.mjs';
 import { isolatedBrowserRuntime, rescueChrome } from '../../scripts/probe-browser-runtime.mjs';
 import {
   closeMapped,
@@ -25,13 +26,30 @@ import { startBrowserPlatform } from './instance-browser-docker-fixture.ts';
 import { registerInstanceUser } from './instance-fixture.ts';
 import { instanceGatewayFixture } from './instance-gateway-docker-fixture.ts';
 import { runPermissionModelScenario } from './permission-model-fixture.mjs';
+import { RUNNERS } from './model-agent-runners.ts';
 import { installModelObserver } from './model-observer-fixture.ts';
-import { runOfficeWriterScenario } from './office-writer-model-fixture.mjs';
 import { runUserImage } from './user-image-fixture.ts';
+
+/** The selected Agent cases in registry order with their runners; null selects every case. */
+function agentCases(selection: readonly string[] | null) {
+  return Object.entries(MODEL_AGENT_CASES)
+    .filter(([id]) => selection === null || selection.includes(id))
+    .flatMap(([id, entries]) =>
+      entries.map((entry) => {
+        const name = `${id}/${entry.case}`;
+        const run = RUNNERS[name];
+        if (!run) throw new Error(`Missing real-model runner ${name}`);
+        return { name, phase: entry.phase, run };
+      }),
+    );
+}
 
 it('lets a fresh employee use the administrator model to create exact workspace bytes without personal model settings', async () => {
   const key = process.env.DMXAPI_KEY;
   if (!key?.trim()) throw new Error('DMXAPI_KEY is required for real-model verification');
+  // Selected Agent ids skip the workspace-byte and permission checks and run only their cases.
+  const selection = modelAgentSelection(process.env);
+  const selected = agentCases(selection);
   isolatedBrowserRuntime();
   let phase = 'provision';
   try {
@@ -150,7 +168,8 @@ process.stdout.write(JSON.stringify({exists,exact}));`,
               ),
             );
           const observe = (contents: string) => observeFile(path, contents);
-          expect(await observe(expected)).toEqual({ exists: false, exact: false });
+          if (selection === null)
+            expect(await observe(expected)).toEqual({ exists: false, exact: false });
           phase = 'native-browser';
           browser = await openMappedPage({
             origin,
@@ -163,54 +182,59 @@ process.stdout.write(JSON.stringify({exists,exact}));`,
           const { page } = browser;
           await navigateReady(page, origin, 30_000);
           await waitComposer(page, 30_000);
-          await captureSettledScreenshot(page, join(evidence, 'before-task.png'));
-          await typeComposer(
-            page,
-            `Use a real file-writing tool to create ${path} containing exactly ${JSON.stringify(expected)} without a newline. Do not change model settings. Do not only describe the operation. After the tool succeeds, reply OK.`,
-          );
-          phase = 'real-model-tool';
-          await clickSelector(page, SEND_BTN);
-          await waitFor(
-            async () => {
-              await clickAllowOnce(page, marker);
-              return (await observe(expected)).exact === true;
-            },
-            300_000,
-            'real-model-workspace-file',
-          );
-          await waitTurnIdle(page, 60_000, 'real-model-turn-idle');
-          expect(await observe(expected)).toEqual({ exists: true, exact: true });
-          // Qualify the exact-byte oracle without creating a file on behalf of the Agent.
-          expect(await observe(`${expected}\n`)).toEqual({ exists: true, exact: false });
-          expect(browser.errors.length).toBe(0);
-          await captureSettledScreenshot(page, join(evidence, 'completed-task.png'));
-          phase = 'real-permission-tiers';
-          await runPermissionModelScenario({
-            page,
-            origin,
-            cookie: employee.cookie,
-            evidence,
-            observe: observeFile,
-            model,
-            reviewObserver,
-          });
-          phase = 'office-writer-docx';
-          await runOfficeWriterScenario({
-            page,
-            rpc: (method, args) => gateway.rpc(employee.cookie, method, args),
-            exec: (script) => gateway.exec(containerId, script),
-            evidence,
-            mode: 'manual',
-          });
-          phase = 'office-general-delegation';
-          await runOfficeWriterScenario({
-            page,
-            rpc: (method, args) => gateway.rpc(employee.cookie, method, args),
-            exec: (script) => gateway.exec(containerId, script),
-            evidence,
-            mode: 'delegated',
-            observer: officeObserver,
-          });
+          if (selection === null) {
+            await captureSettledScreenshot(page, join(evidence, 'before-task.png'));
+            await typeComposer(
+              page,
+              `Use a real file-writing tool to create ${path} containing exactly ${JSON.stringify(expected)} without a newline. Do not change model settings. Do not only describe the operation. After the tool succeeds, reply OK.`,
+            );
+            phase = 'real-model-tool';
+            await clickSelector(page, SEND_BTN);
+            await waitFor(
+              async () => {
+                await clickAllowOnce(page, marker);
+                return (await observe(expected)).exact === true;
+              },
+              300_000,
+              'real-model-workspace-file',
+            );
+            await waitTurnIdle(page, 60_000, 'real-model-turn-idle');
+            expect(await observe(expected)).toEqual({ exists: true, exact: true });
+            // Qualify the exact-byte oracle without creating a file on behalf of the Agent.
+            expect(await observe(`${expected}\n`)).toEqual({ exists: true, exact: false });
+            expect(browser.errors.length).toBe(0);
+            await captureSettledScreenshot(page, join(evidence, 'completed-task.png'));
+            phase = 'real-permission-tiers';
+            await runPermissionModelScenario({
+              page,
+              origin,
+              cookie: employee.cookie,
+              evidence,
+              observe: observeFile,
+              model,
+              reviewObserver,
+            });
+          } else {
+            // The full run's permission scenario sets this; narrow layouts hide Session rows.
+            await page.send('Emulation.setDeviceMetricsOverride', {
+              width: 1440,
+              height: 1050,
+              deviceScaleFactor: 1,
+              mobile: false,
+            });
+          }
+          const cases: string[] = [];
+          for (const agentCase of selected) {
+            phase = agentCase.phase;
+            await agentCase.run({
+              page,
+              rpc: (method, args) => gateway.rpc(employee.cookie, method, args),
+              exec: (script) => gateway.exec(containerId, script),
+              evidence,
+              officeObserver,
+            });
+            cases.push(agentCase.name);
+          }
           phase = 'browser-health';
           await writeFile(
             join(evidence, 'browser-health.json'),
@@ -242,14 +266,18 @@ process.stdout.write(JSON.stringify({exists,exact}));`,
               employeeId: employee.id,
               adminSavedBeforeRegistration: true,
               personalModelConfiguration: false,
-              absentBefore: true,
-              exactFileAfter: true,
-              wrongContentRejected: true,
+              ...(selection === null
+                ? { absentBefore: true, exactFileAfter: true, wrongContentRejected: true }
+                : {}),
               consoleErrors: 0,
+              selection,
+              cases,
             }),
           );
           phase = 'cleanup';
-          return 'Real model tool wrote exact employee workspace bytes';
+          return selection === null
+            ? 'Real model tool wrote exact employee workspace bytes'
+            : 'Real model ran the selected Agent cases';
         } finally {
           try {
             await closeMapped(browser?.page, browser?.chrome, browser?.welcome);
