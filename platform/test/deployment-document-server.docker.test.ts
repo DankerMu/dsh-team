@@ -228,8 +228,9 @@ it('fails compose before creating any container without the JWT or PLATFORM_IMAG
     // Container creation would otherwise also fail on a missing bind source.
     for (const path of [fontsDir, join(directory, 'platform-data'), join(directory, 'managed')])
       await mkdir(path, { mode: 0o700 });
-    // No `--pull`: only the delivered pull_policy decides.
-    const absent = await lifecycle.commandAsync([...compose, 'up', '-d', '--no-build'], 30_000);
+    // No `--pull`: only the delivered pull_policy decides. Exit 1 is declared, as for the rows
+    // above, so custody settles this daemon-reaching submission; the absence checks prove it.
+    const absent = lifecycle.command([...compose, 'up', '-d', '--no-build'], 30_000, 1);
     expect(absent).toEqual({
       status: 1,
       stdout: '',
