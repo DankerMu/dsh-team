@@ -231,11 +231,11 @@ it.each([
   },
   {
     label: 'a dataset name carries control characters',
-    send: rc2([[A, 'a"\\\u0001\n‮b', MODEL]]),
+    send: rc2([[A, 'a"\\\u0001\n\u202eb', MODEL]]),
     lines: [
       'datasets: ok 1',
-      'documents "a\\"\\\\\\u0001\\n‮b": ok 3',
-      'retrieval "a\\"\\\\\\u0001\\n‮b": ok 1',
+      'documents "a\\"\\\\\\u0001\\n\u202eb": ok 3',
+      'retrieval "a\\"\\\\\\u0001\\n\u202eb": ok 1',
       `embedding: consistent "${MODEL}"`,
       'multi-retrieval: skipped, fewer than two datasets',
       'probe: fail',
