@@ -956,6 +956,195 @@ Build shape (28.1):
 Non-goals (28.1): `scripts/offline-pack.mjs`、`offline:pack` 及其 README 条目，从归档读 `manifest`、`config`，写 `images.json`、`manifest.sha256`，拉取 Document Server，本机已有同名标签时的拒绝，以及角色选择（只建平台和用户）及其校验（都属 28.2；角色选择由 28.2 随调用方一起加入，父会话决定 2026-12-05）；`lane:vps:offline`（29.1，`package.json` 里还没有）；改车道的上传、远端 prepare、custody、围栏或证据；给插件上下文排序；把 `vps-lane-build.mjs` 改名或搬家。
 Review focus (28.1): 车道传入的 `tags`、`labels` 是否与改动前的参数逐项相同（含顺序）；函数里是否还剩车道专用的命名或 label；是否只加了 `tags`、`labels` 两个参数，没有提前加角色选择；`finally` 是否恰好删除 `tags` 的值；特征用例的期望值是否独立算出，而不是抄替身的输出；三次 buildx 的比较是否不依赖并发顺序；父会话的车道是否从冻结 head 的检出运行。
 
+Risk packs (28.2): fixture level expanded（与 issue 建议一致）。selected - Release / packaging（包是离线部署唯一的交付物：目录树、`images.json` 和 `manifest.sha256` 必须被 `deploy/import.sh` 原样接受；`images.json` 的两个标签经 `deploy/install.sh:58-59,87-89` 写进 `.env` 的 `PLATFORM_IMAGE`、`PLATFORM_USER_IMAGE`，再经 `deploy/compose.yml:3,59` 生效）、Supply chain（Document Server 按固定 index 摘要取得；包内源文件只来自 `git archive <sha>`）、共享验证入口（`buildImages` 加角色选择，车道仍构建三个角色）、本机 Docker 状态（打包在开发机的 Docker 上运行：只删自己刚建的两个包标签，不改指向、不删任何已有标签，尤其是 `pnpm test:stack` 用的 `onlyoffice/documentserver:9.4.0`，`docs/LOCAL_STACK.md:21`）、Licensing（`assets/fonts/` 的授权字体不入库，`.gitignore:4`，只进包，不进日志和测试夹具）、File IO（工作目录认领、失败清理、原子落位、确定的文件模式）、Error handling。not selected - Auth、Schema、Config（`.env.example` 不改）、运行时平台代码（`platform/src/` 不改）、关键路径（不碰 `images/`、`platform/src/orchestrator/`）、远端步骤（上传和 giap-vps 上的导入属 29.1、30.2）。
+Governing invariant (28.2): `pnpm offline:pack <sha>` 以 0 退出，当且仅当 `<root>/.run/offline-pack/dsh-team-<sha12>/` 出现且满足：除 `assets/fonts/` 取自运行检出外，每个源文件都逐字节等于提交 `<sha>` 里的内容；三个归档都是 linux/amd64，各自恰带 `images.json` 为它记录的标签；`images.json` 和 `manifest.sha256` 的值读自归档和文件本身；包内的 `deploy/import.sh --verify-only` 已接受这个目录。参数、提交、字体、已有目录和已有标签的拒绝都发生在第一次写入和第一次 `pull`、`buildx` 之前；认领之后的任何失败都不留下包目录和工作目录。打包从不删除、不改指向调用前已存在的本地镜像标签：它删除的只有 `buildImages` 的 `finally` 删掉的两个包标签（`scripts/vps-lane-build.mjs:180-182`），而这两个标签在调用前必须不存在。
+Build shape (28.2):
+
+- 现状（434a4fac）：
+  - `buildImages({ root, sha, build, tags, labels })`（`scripts/vps-lane-build.mjs:141-183`）总按 `ROLES`（`:11`）构建平台、用户、浏览器三个角色。归档写到 `<build>/<role>-image.tar`（`:172`），`finally` 删除三个标签（`:131-133,180-182`），返回 `{ [role]: { id, sha256 } }`。车道唯一的调用处在 `vps-lane.mjs:261-269`，`process.umask(0o022)` 在 `:170`。
+  - 现成的件：`LaneRefusal`、`capture`、`SHA`、`repositoryRoot`（`vps-lane-record.mjs:9,14-42`），`sha256File`（`vps-lane-remote.mjs:108-112`）。车道核对提交的写法是 `git rev-parse --verify --quiet <ref>^{commit}`（`vps-lane.mjs:158-162`），命令行入口和退出码在 `:585-594`。
+  - `deploy/import.sh` 是包形状的唯一判官：文件集合恰等于清单、路径文法（`:18-31,68-91`）、逐项摘要（`:93-101`）、`images.json` 逐字节等于固定排版（`:103-115`；排版即第 26 组「`images.json` 由打包（28.2）按下面的固定排版逐字节写出」一段，本任务按逐字节相等断言）；`--verify-only` 在这些检查之后以 0 退出（`:117`）。`deploy/install.sh` 把清单路径分成五类，其他路径一律拒绝（`:61-74`）。
+  - Document Server 只按标签 `onlyoffice/documentserver:9.4.0` 引用：`compose.yml:80`、`import.sh:111`，以及 `scripts/test-stack-prerequisites.mjs:10` 导出的 `DOCUMENT_SERVER_IMAGE`。仓库里没有它的摘要。开发机是 macOS arm64（`docs/REQUIREMENTS_BASELINE.md:34`），`pnpm test:stack` 用按标签拉取的本机镜像（`docs/LOCAL_STACK.md:21`，arm64 约 1.3 GB）。
+  - 字体：「缺失或没有字体文件」的判定已有一份，即 `probeFonts`（`scripts/test-stack.mjs:95,102-110`，扩展名 `.ttf .otf .ttc .otc`），消息为 `assets/fonts directory missing or has no font file`（`test-stack-prerequisites.mjs:100`）。`test-stack.mjs` 导入 `@playwright/test` 和 `platform/test/docker-command.ts`（`:8-9`），打包脚本不能导入它。compose 以 `./assets/fonts` 只读绑定字体（`compose.yml:116`）。
+  - 今天已存在的包内源文件有六个：`.env.example`、`deploy/compose.yml`、`deploy/document-server-command.conf`、`deploy/import.sh`（100755）、`deploy/install.sh`（100755）、`docs/DEPLOY.md`（`git ls-files -s`）。design 决定 16 的其余文件（`design.md:223-233`）由 30.1、32.1、33.1、38.1、38.4、41.1 新增。`.run/` 被 git 忽略（`.gitignore:12`）。
+- 命令：根 `package.json` 加 `"offline:pack": "node scripts/offline-pack.mjs"`，用法 `pnpm offline:pack <sha>`。新文件 `scripts/offline-pack.mjs` 在模块顶层运行命令行（同 `vps-lane.mjs:585-594`），不导出任何东西；29.1 以子进程调用它。输出目录固定为 `<root>/.run/offline-pack/`，其中 `<root>` 取 `repositoryRoot()`，`<sha12>` 为 `<sha>` 的前 12 位。
+- 单一的包内文件清单：脚本里的一个常量 `FILES`，按字节序列出取自 `<sha>` 的源文件路径，28.2 时恰为上面六个。字体、三个归档、`images.json` 和 `manifest.sha256` 由脚本生成，不在 `FILES` 里，但它们的位置也只写在这个脚本里。之后新增包内文件的组要在同一 PR 做两件事：把文件加进 `FILES`，并改打包用例里的目录树字面量。新增顶层路径的组还要同 PR 改 `install.sh:65-70` 的分类（26.3 Sibling surfaces）。
+- 输入拒绝。按下面的顺序检查，全部在第一次写入、第一次 `pull`、`buildx` 之前。stderr 一行 `offline-pack: <原因>`，用法类退出 2，其余退出 1，由 `LaneRefusal` 的 `code` 决定：
+  1. 参数不是恰好一个：`usage: pnpm offline:pack <sha>`，退出 2。
+  2. 参数不匹配 `SHA`，即短 sha、分支名或大写：`offline-pack: the argument must be a full 40-character lowercase commit sha`，退出 2。消息不回显参数。
+  3. `git rev-parse --verify --quiet <sha>^{commit}` 的输出不等于 `<sha>`：`offline-pack: <sha> is not a commit in this repository`。
+  4. 字体：
+     - `probeFonts(<root>/assets/fonts)` 为假时，`offline-pack: assets/fonts directory missing or has no font file`，与 `test:stack` 同一判定、同一文字。
+     - 其下出现目录和常规文件之外的条目时，`offline-pack: not a regular file: assets/fonts/<相对路径>`。理由：复制会跟随符号链接或阻塞在 FIFO 上；导入本来也拒绝非常规条目（`import.sh:73-76`）。打印前去掉控制字符和反斜杠（同 `import.sh:74-75`）。
+     - 字体文件名的文法不在这里另写一份。它由下面的自检判定，那是唯一的一份文法；代价是这类错误要到构建之后才失败。
+  5. `<out>/dsh-team-<sha12>` 或 `<out>/dsh-team-<sha12>.work` 已存在：`offline-pack: <该绝对路径> exists; remove it first`。打包从不复用或删除已有的包。
+  6. 包标签：对 `dsh-team-platform:<sha12>`、`dsh-team-user:<sha12>` 依次 `docker image inspect --format {{.Id}} <tag>`。
+     - 以 0 退出时，`offline-pack: <tag> is already a local image; remove it first`（28.1 交接：`finally` 会删除同名标签）。
+     - 非零且 stderr 含 `No such image` 为不存在，继续。
+     - 其他非零为 `offline-pack: cannot check local image <tag>`。
+  7. Document Server 标签：`docker image inspect --format '{{json .RepoDigests}}' onlyoffice/documentserver:9.4.0`。
+     - 不存在时照常继续。
+     - 存在但列表不含 `onlyoffice/documentserver@<PIN>` 时，`offline-pack: local onlyoffice/documentserver:9.4.0 is not <PIN>; it is left unchanged`。
+     - 其他失败同第 6 项。
+- 认领之后的步骤。任何一步失败都先 `rmSync(work, { recursive: true, force: true })`，再以 1 退出，包目录不出现：
+  1. `process.umask(0o022)`（28.1 交接）。`mkdirSync(<out>, { recursive: true })`，再 `mkdirSync(work, { mode: 0o700 })`，不带 `recursive`：`EEXIST` 说明并发认领，按第 5 项拒绝。stage 为 `<work>/dsh-team-<sha12>`，build 为 `<work>/build`。
+  2. 源文件：`git archive --format=tar -o <work>/files.tar <sha> -- <FILES…>`，在 stage 里 `tar -xf ../files.tar`。`<sha>` 缺清单里的文件时，git 以 `pathspec '<路径>' did not match any files` 失败，消息为 `offline-pack: git archive failed: …`，按 `capture` 的格式带上该路径（`vps-lane-record.mjs:22-36`）。
+     - 不要求工作区干净，也不要求 HEAD 等于 `<sha>`：除字体外，包里的每个字节都来自提交对象。29.1 要在同一个检出里给新旧两个提交打包，HEAD 规则会让它做不到。
+     - 打包脚本和 `FILES` 取自运行它的检出，同车道工具（`scripts/README.md:97`）。所以旧提交必须含有运行检出 `FILES` 里的每个文件，否则在构建前被拒绝；33.2 的旧包因此要选最后一次扩充清单之后的提交。
+  3. Document Server：
+     - stdout 打印 `offline-pack: pull onlyoffice/documentserver@<PIN>`，执行 `docker pull --platform linux/amd64 onlyoffice/documentserver@<PIN>`。
+     - 只在第 7 项判定标签不存在时，执行 `docker tag onlyoffice/documentserver@<PIN> onlyoffice/documentserver:9.4.0`。已有标签永不改指向。
+     - 然后 `docker save --platform linux/amd64 -o <stage>/images/documentserver.tar onlyoffice/documentserver:9.4.0`，按第 5 步读归档。
+     - 先于构建：网络或钉定摘要的问题在漫长的构建之前暴露。
+  4. 平台和用户镜像：stdout 打印 `offline-pack: build images from <sha>`，调用 `buildImages({ root, sha, build, tags: { platform: 'dsh-team-platform:<sha12>', user: 'dsh-team-user:<sha12>' }, labels: { 'dsh-team.source-sha': sha } })`。
+     - label 与 28.1 证据 ③ 相同，没有 `dsh-team.test-run`。
+     - 返回后把 `<build>/<role>-image.tar` 以 `renameSync` 移成 `<stage>/images/<role>.tar`。这两个归档的清单摘要直接用返回的 `sha256`，其余文件用 `sha256File`。
+     - 返回的 `id` 不进包：导入核对的是归档里的摘要。
+  5. 读归档。三个归档用同一个函数，以 `capture('tar', ['-xOf', <归档>, <成员>])` 读成员、不解包，同 `vps-lane-build.mjs:105-116` 的读法：
+     - `index.json` 的 `manifests` 恰有一项，其 `digest` 合 `^sha256:[0-9a-f]{64}$`，即 `manifest`；
+     - `manifest.json` 恰有一项，`RepoTags` 恰为 `[<tag>]`，`Config` 合 `^blobs/sha256/[0-9a-f]{64}$`，`config` 为 `sha256:<该十六进制>`；
+     - 该配置 blob 的 `os`、`architecture` 为 `linux`、`amd64`。
+     - 不符时 `offline-pack: images/<role>.tar: <原因>`，原因为 `index.json must name exactly one manifest`、`manifest.json must tag exactly <tag>` 或 `image is <os>/<arch>, not linux/amd64` 之一。
+     - 依据：「`index.json` 恰有一项」是车道远端对构建出的镜像已有的要求（`vps-lane-remote.mjs:164`）。`manifest.json` 及其 `RepoTags`，以及按 index 摘要拉取的多平台 Document Server 导出后也只有一项，仓库里没有实证，是对真实 `docker save` 输出的假设，由证据 ⑥ 确认。
+     - 不复用车道远端的 OCI 解析（`vps-lane-remote.mjs:129-170`）：它沿 index 解到单个 amd64 manifest，并要求私有、单链接的 blob，语义不同（28.1 Build shape 已说明）。
+  6. 字体：把 `<root>/assets/fonts/` 下每个常规文件 `copyFileSync` 到 stage 里同一相对路径。
+  7. 模式：stage 里每个目录 0755，`deploy/*.sh` 0755，其他文件 0644，逐个 `chmodSync`。与源文件模式、`tar.umask` 和调用者的 umask 都无关，与 `install.sh:33-34` 同一规则。
+  8. `images.json`：按第 26 组的固定排版逐字节写出，依次为 platform、user、documentserver 三行，两格缩进，以 `\n` 结尾，值取第 5 步。`manifest.sha256`：stage 里除它自身外的每个常规文件一行 `<64 位小写十六进制><两个空格><相对路径>\n`，按路径的 UTF-8 字节序排列，即 `Buffer.compare`、`LC_ALL=C sort` 的顺序。
+  9. 自检：以 stage 为 cwd 运行 `sh deploy/import.sh --verify-only .`，用包里的导入脚本，也就是目标机会运行的那一份。非零时导入自己的 `import: …` 行原样留在 stderr，随后一行 `offline-pack: deploy/import.sh --verify-only refused the package`。
+  10. `renameSync(stage, <out>/dsh-team-<sha12>)`，删除 work，stdout 末行 `offline-pack: wrote <包目录的绝对路径>`，以 0 退出。成功时 stdout 恰为这三行，stderr 为空。
+- 包目录树（28.2 时）。与 design 决定 16 的差别只有尚未存在的文件：
+
+  ```
+  dsh-team-<sha12>/
+    .env.example
+    assets/fonts/…
+    deploy/compose.yml  deploy/document-server-command.conf  deploy/import.sh  deploy/install.sh
+    docs/DEPLOY.md
+    images.json
+    images/documentserver.tar  images/platform.tar  images/user.tar
+    manifest.sha256
+  ```
+
+- Document Server 的钉定摘要：`PIN = 'sha256:e3da62a847b9a5d51a11f73cfea1d9c13c3be3809614490d4edddcf01dcf919b'`，是 Docker Hub 上 `onlyoffice/documentserver:9.4.0` 的 OCI index 摘要。
+  - 来源：2026-12-06 用匿名 token 读 registry 的 `GET /v2/onlyoffice/documentserver/manifests/9.4.0`，取 `Docker-Content-Digest`。该 index 有 amd64 成员 `sha256:8c114db7648a1654828d33e1f9f3b18e97c4caae6707d34bf04d793d260f7e67`、一个 arm64 成员和两项 attestation。
+  - 它是候选值：是否就是开发机上 `test:stack` 一直在用的那个 index，由证据 ⑥ 的第一项确认，不一致时停下回到用户（Open questions ②）。
+  - 常量放在唯一的读取方 `scripts/offline-pack.mjs`；标签复用 `DOCUMENT_SERVER_IMAGE`，不再加一处字面量。
+  - 三条不变量：amd64 内容总按 `PIN` 拉取；归档的 `RepoTags` 恰为该标签；调用前已存在的本机标签，打包前后解析到同一个 `{{.Id}}`。
+  - 留在本机的引用：`docker pull` 留下 digest 引用 `onlyoffice/documentserver@<PIN>`；标签原本不存在时，第 3 步创建 `onlyoffice/documentserver:9.4.0`，它正是 compose 和 `test:stack` 要的标签。两者在成功和失败之后都保留。打包不删除、不改指向任何 Document Server 引用。
+- 共用件：
+  - `buildImages` 加角色选择：构建的角色为 `ROLES.filter((role) => Object.hasOwn(tags, role))`，按 `ROLES` 的顺序。
+    - 浏览器上下文及其可读性检查（`:151-156`）只在选中 `browser` 时建；`LAYER_MODES` 只查选中的角色；`removeImages` 只删选中角色的标签；返回值只含选中的角色。
+    - 函数头注释（`:135-140`）写明：`tags` 的键决定构建哪些角色。
+    - 不加角色校验：两个调用方都在仓库内，传的都是常量；键写错时缺归档，`renameSync` 以 `ENOENT` 失败，仍是响亮的失败。车道传三个角色，调用逐字节不变。
+  - `probeFonts` 和 `FONT_EXTENSIONS` 原样从 `scripts/test-stack.mjs:95,102-110` 移到 `scripts/test-stack-prerequisites.mjs`（没有导入的纯模块，已导出 `DOCUMENT_SERVER_IMAGE`）。
+    - `test-stack.mjs` 和 `platform/test/test-stack-fonts.integration.test.ts:5` 改为从那里导入；打包脚本也从那里导入 `probeFonts` 和 `DOCUMENT_SERVER_IMAGE`。
+    - 这是本 PR 新调用方带来的移动，不单拆（见 PR split）。
+- 文档：`scripts/README.md` 在 `## Parent-side VPS lane` 之后、`## DSH browser runtime, images and verification-host prerequisites` 之前加 `## Offline package` 一节，写明：
+  - 命令和前提：本机 Buildx 能构建 linux/amd64；能联网拉取 Document Server；`assets/fonts/` 已放入授权字体；磁盘放得下三个归档。
+  - 输出位置和上面的拒绝；源文件取自 `<sha>`、字体取自检出；两个标签和 `PIN`。
+  - 只删本次的两个包标签，已有的 Document Server 标签不动；自检和失败清理。
+  - 不改 `AGENTS.md`（用户决定 2026-11-29），也不改 `deploy/README.md` 和 `docs/DEPLOY.md`（安装文档属 30.1）。`pnpm lint:agents` 会把新命令计入（`check-agents-commands.sh:20-23` 扫描 `scripts/README.md`）。
+- 测试：`platform/test/offline-pack.integration.test.ts`，属 `integration` 项目。
+  - 关于「`pnpm test`」：任务行、issue 验收和 39.1 都写 `pnpm test`，但它只跑 `unit` 项目（`package.json:33`），其 include（`vitest.config.ts:15-20`）不含 `scripts/` 和 `platform/test/`。打包用例要起子进程、建 git 仓库、用替身 `docker`，按 `platform/AGENTS.md:49,67` 和车道先例属 `integration` 项目。本块按 `pnpm test:integration platform/test/offline-pack.integration.test.ts` 写证据；任务行、issue 验收和 39.1 的措辞是否同步改为它，由父会话决定（Open questions ③）。
+  - 复用车道夹具 `createLane`（`vps-lane-fixture.ts:474`）和替身 `vps-lane-fake.mjs`，不另写一套：
+    - 夹具：
+      - `LaneOptions` 加 `files`：额外提交进夹具仓库的文件，取仓库里六个包内源文件的原样字节，`deploy/*.sh` 以 100755 提交。
+      - `ociArchive`（`:148`）加可选参数：给出标签时同时写 `manifest.json`（`[{ Config, RepoTags: [tag], Layers }]`），并可指定配置的 `architecture` 和 index 的项数。
+      - 导出一个按包标签造三个归档的函数，返回各自的 `manifest`、`config` 摘要，供期望值使用。
+      - `lane()` 的脚本类型（`:322`）加 `'offline:pack'`。`PATH` 加 `/usr/sbin:/sbin`：自检要用 `sha256sum`，macOS 上它在 `/sbin`（同 `deploy-package-fixture.ts:88-89`）。支持以给定 umask 运行，写法同 `deploy-package-fixture.ts:82-83`。
+    - 替身：
+      - `pull` 和 `tag` 归入本地调用（`vps-lane-fake.mjs:95-103`）。
+      - `pull <name>@<digest>` 记下角色 `documentserver`，`scenario.pullFail` 时失败。
+      - `tag` 复制源引用的记录，源不存在时报 `No such image`。
+      - `image inspect --format {{json .RepoDigests}}` 输出 `scenario.repoDigests[<ref>]`，缺省为 `[]`。
+      - `save` 已按记录的角色复制 `scenario.oci[role]`（`:61-63`），场景加上 `documentserver` 一项即可。
+    - `deploy-package-fixture.ts` 的 `imagesJson`（`:42-43`，第 26 组排版在测试侧的转录）加可选的摘要参数。打包用例用它和夹具返回的摘要独立算出期望的 `images.json`。
+  - 夹具仓库里的字体：一个是 `FONT`（`deploy-package-fixture.ts:30`，路径含空格和非 ASCII），以 0600 写入；另一个是 `assets/fonts/sub/b.otf`，用来覆盖子目录。都是合成字节，从不用真实字体。
+- PR split（行数按 `scripts/pr-diff-lines.sh` 计）：
+  - ① fixture PR：本分支 `claude/issue-828-offline-pack`，只改 `tasks.md`，属 docs-only，不跑车道；先例 #866、#879。实测行数见该 PR。
+  - ② 实现 PR：① 合入后另开分支。按文件估算约 425 行：`scripts/offline-pack.mjs` 150、`vps-lane-build.mjs` 10、`probeFonts` 移动 25（移出、移入和两处导入）、`package.json` 1、`scripts/README.md` 12、替身 18、车道夹具 35、包夹具 4、打包用例 170。按 26.3 实测比估算多约 25% 计约 530 行，超过 400。
+  - 唯一有现成调用方的准备件是 `probeFonts` 的移动（调用方 `test-stack.mjs`）。它只省约 25 行，还要单独跑一次车道，所以不单拆。
+  - 角色选择、夹具和替身的扩展今天都没有调用方（28.1 正是以此把角色选择推迟到 28.2），不作准备 PR。
+  - 打包脚本按 issue 的 Width exception 不能再拆：拆出的任何一半，要么合入一个从没打出过可导入包的脚本，要么缺 spec 要求的检查（Document Server 的 amd64、钉定摘要）。
+  - 所以 ② 只能整体合入，需要 `diff-limit-exempt` 标签（先例 40.1，用户决定 2026-12-06），由用户决定（Open questions ①）。用户不同意时停在 ① 之后回到用户，不删用例、不拆脚本。PR 描述贴 `scripts/pr-diff-lines.sh origin/main HEAD` 的实测值。28.2 的勾选放进阶段末的批量勾选 PR，同 28.1。
+- 确定性：同一 `<sha>`、同一组字体时，源文件和字体的字节及其清单行相同。三个归档及其派生值（清单行、`images.json` 的摘要）不承诺逐字节复现：BuildKit 构建不可复现，导出的字节也取决于本机镜像存储。包的身份就是它的 `manifest.sha256`；29.1 上传时自己算哈希（spec「上传的包与本机不一致」）。
+  Sibling surfaces (28.2): 不改 `deploy/import.sh`、`deploy/install.sh`、`deploy/compose.yml`、`.env.example`、`vps-lane.mjs` 的调用处（`:261-269`）、`vps-lane-remote.mjs`、`vps-lane-record.mjs`。`knip.json:6` 把 `scripts/*.mjs` 列为入口，`scripts/check-test-pairing.sh` 不扫描 `scripts/`。包里的路径都在 `install.sh:65-70` 的五类之内。29.1 期望的接口：以子进程运行 `node scripts/offline-pack.mjs <sha>`，可以给一个或两个提交各跑一次（`<sha12>` 不同，目录和标签互不覆盖）；包目录要么完整、要么不存在；已有目录被拒绝，复用还是删除由 29.1 决定。30.2 读包内的 `images.json` 和 `assets/fonts/`；39.1 拿同一个目录树断言对照 design 决定 16；41.1 等组按上面的规则扩充 `FILES` 和目录树字面量。28.1 交给第 29 组的围栏问题（`vps-lane-remote.mjs:43,252` 把名字以 `dsh-team` 开头的镜像算作遗留）不变。
+  Must preserve (28.2): 车道：`buildImages` 收到三个角色时的 `docker` 调用、`summary.json` 和 `hashes.json` 逐字节不变，`vps-lane.integration.test.ts` 现有 55 个用例及其断言不变。`test:stack`：字体判定和消息不变，`test-stack-fonts.integration.test.ts` 的用例不变。本机：任何调用前已存在的镜像标签都不被删除或改指向。字体：从不入库、从不打印内容。
+  Required evidence (28.2):
+
+- ① 红（本机）：先只提交用例、夹具和替身。
+  - `pnpm test:integration platform/test/offline-pack.integration.test.ts` 失败：每个用例都因夹具 `laneArgv`（`vps-lane-fixture.ts:334-341`）报 `offline:pack is not a node script` 而失败。
+  - 同一提交上 `pnpm test:integration platform/test/vps-lane.integration.test.ts` 的 55 个用例全部通过：夹具和替身的扩展不改变车道。
+- ② 绿（同一命令）：
+  - 正常打包：
+    - 场景：夹具仓库的提交；工作区里再改动已提交的 `deploy/compose.yml`；以 umask 077 运行；本机没有 Document Server 标签。
+    - 结果：退出 0，stderr 为空，stdout 恰为三行。
+    - 目录树：包目录的文件集合恰为测试里逐字写出的 13 个路径（上面的目录树加两个字体）；没有 `.work`、`build`、`files.tar`。
+    - 内容：六个源文件逐字节等于 `git show <sha>:<路径>`，不是工作区里改过的那份；字体逐字节等于检出里的字体；三个归档逐字节等于场景归档。
+    - 模式读回：目录 0755，`deploy/import.sh` 和 `deploy/install.sh` 0755，其他 0644；检出里的字体是 0600。
+    - `images.json` 等于 `imagesJson(包标签, 夹具返回的摘要)`。
+    - `manifest.sha256`：测试对每个文件独立算 sha256、按字节序排列，与之逐字节相等。
+    - 测试再用 `/bin/sh` 跑一次包内 `deploy/import.sh --verify-only <包目录>`，退出 0。
+  - 正常打包的本地镜像调用，按替身的本地判据筛出，按位置比较，恰为：
+    - 两次包标签的 `image inspect --format {{.Id}}`，一次 `{{json .RepoDigests}}`；
+    - `pull --platform linux/amd64 onlyoffice/documentserver@<PIN>`、`tag`、`save --platform linux/amd64 -o <stage>/images/documentserver.tar onlyoffice/documentserver:9.4.0`；
+    - 两次 buildx，不计顺序，参数逐项等于测试独立写出的参数（`--label dsh-team.source-sha=<sha>`，没有浏览器，没有 `dsh-team.test-run`）；
+    - 平台、用户各一次 `image inspect --format {{.Id}}|{{.Os}}/{{.Architecture}}` 和 `save`，最后两次 `image rm`。
+    - 结束后替身里只剩 Document Server 的两条记录，即 digest 引用和标签，没有包标签。
+  - 本机已有带 `PIN` 的 Document Server 标签：同样退出 0，调用里没有 `tag`，该标签的记录前后相同。
+- ③ 构建前拒绝。用 `it.each` 表驱动，每行断言：退出码；stderr 恰为对应的一行；没有 `pull`、`tag`、`buildx`、`save`、`image rm`；`.run/offline-pack/` 不存在或为空，包目录、工作目录已存在的两行则为前后不变。各行：
+  - 零个参数、两个参数（退出 2，用法）；7 位短 sha、`main`、大写的 40 位（退出 2）；
+  - 40 位但不是提交（退出 1）；
+  - 没有 `assets/fonts/`、只有 `README.txt`（退出 1，同一条消息）；`assets/fonts/` 里有符号链接（退出 1）；
+  - 包目录已存在、工作目录已存在（退出 1，点名路径，原目录不被改动）；
+  - `dsh-team-platform:<sha12>` 已在本机（退出 1，替身里该标签前后都在，没有 `image rm`）；
+  - Document Server 标签已在本机但 `RepoDigests` 不含 `PIN`（退出 1，标签记录不变）。
+- ④ 认领之后的失败。每行退出 1，stderr 末行为对应消息；之后 `.run/offline-pack/` 下没有任何条目，替身里没有包标签；`pull` 之后失败的行，Document Server 的 digest 引用和新建的标签按上面的规则留下。各行：
+  - `<sha>` 缺 `docs/DEPLOY.md`：git archive 失败并点名该路径，没有 `pull` 和 `buildx`；
+  - `pull` 失败：没有 buildx；
+  - 用户镜像 buildx 失败：`image build failed: user`；
+  - Document Server 归档的配置为 arm64；其 `RepoTags` 为另一个标签；其 `index.json` 有两项；
+  - 夹具提交里的 `deploy/import.sh` 换成 `printf 'import: refused\n' >&2; exit 1`：stderr 先是 `import: refused`，再是 `offline-pack: deploy/import.sh --verify-only refused the package`，包目录不存在。
+- ⑤ 变异。手工逐项执行并记录，每项写明哪些用例失败，且只有它们失败：
+  - 去掉包标签检查：③ 的标签行失败，替身里预置的标签被 `image rm` 删掉。
+  - `SHA` 放宽为 `{7,40}`：③ 的短 sha 行。
+  - 去掉 `probeFonts` 检查：③ 的两行字体缺失。
+  - 去掉非常规条目检查：③ 的符号链接行。
+  - 角色选择失效（`buildImages` 仍建三个角色）：② 的调用序列。
+  - 源文件改从工作区读：② 的内容断言。
+  - `images.json` 的摘要改用 `buildImages` 返回的 `id`：② 的 `images.json`。
+  - 清单按插入顺序排列：② 的清单逐字节比较。
+  - 去掉显式 `chmod`：② 的模式。
+  - 去掉 `process.umask(0o022)`：② 在 umask 077 下被 `build input not world-readable` 拒绝。
+  - 去掉 Document Server 的 `RepoDigests` 检查：③ 的该行。
+  - 总是 `docker tag`：② 的「已有标签」一行。
+  - 去掉 arm64 检查、`RepoTags` 检查、index 项数检查：④ 的对应行。
+  - 跳过自检：④ 的自检行。
+  - 失败时不删 work：④ 的每一行。
+  - 直接写进最终目录而不是改名：④ 的自检行。
+- ⑥ 本机真实打包。由受信父会话执行，需要本机 Docker、联网和授权字体。在 HEAD 恰为 ② 冻结 head、工作区干净的检出里运行（同 ⑧：打包脚本和 `FILES` 取自运行它的检出），先把授权字体放进这个检出的 `assets/fonts/`（它被 git 忽略，新建的工作树里没有）。
+  - 先记录镜像存储类型 `docker info --format '{{json .DriverStatus}}'`（containerd snapshotter 还是经典存储），以及 `docker image inspect --format '{{.Id}} {{json .RepoDigests}}' onlyoffice/documentserver:9.4.0`。`RepoDigests` 不含 `PIN` 时不打包，停下回到用户。
+  - `pnpm offline:pack <head>` 退出 0。`sh <包目录>/deploy/import.sh --verify-only <包目录>` 退出 0。`cd <包目录> && find . -type f | LC_ALL=C sort` 等于目录树。贴出 `cat images.json`（只有标签和摘要）和各归档的 `du -h`。
+  - 之后：`docker image ls -q dsh-team-platform:<sha12>` 和 `dsh-team-user:<sha12>` 为空；`onlyoffice/documentserver:9.4.0` 的 `{{.Id}}` 与打包前相同。
+  - 记录 `images.json` 里 documentserver 的 `manifest` 是否等于 `PIN`。这是信息项，交给第 29、30 组：导入接受 `manifest` 或 `config`（`import.sh:124`）。
+  - 第 5 步对真实归档的任何读取拒绝都停下回到用户，不放宽读取规则。其中本机标签指向 arm64 镜像而以 `not linux/amd64` 被拒绝时（经典存储会这样），也不改本机标签（Open questions ④）。
+  - 这一步也是 28.1 交接的「以包的标签做真实 Docker 构建」的证明（28.1 证据 ⑦）。
+- ⑦ `pnpm check` 退出 0，其中 `pnpm lint:agents` 计入 `pnpm offline:pack`，`pnpm dead-code` 也在内；`openspec validate stage-3-agents-offline-capacity --strict` 退出 0。
+- ⑧ giap-vps：`scripts/`、`platform/test/` 下的非 Markdown 改动不是 docs-only（`scripts/docs-only-diff.sh:49-63`），而且 `buildImages` 改了。受信父会话从 HEAD 恰为冻结 head、工作区干净的检出运行 `pnpm lane:vps <label> <sha> <branch>`，再跑 `pnpm lane:vps:post`；车道代码取自运行它的检出（28.1 证据 ⑥）。要求通过，`summary.json` 的 `images` 仍有三个角色。
+- ⑨ PR：`## Runtime evidence` 写出 ①–⑧ 的命令、退出码和相关输出。写明没有测试的部分：
+  - 真实的 `docker load`，以及在 giap-vps 上从包安装（29.1、30.2）；
+  - ⑥ 的主机不是经典存储时，经典存储上的行为；
+  - 打包被信号中断。脚本不处理信号，留下的 `.work` 和包标签由下一次运行的 ③ 点名拒绝，由运营方删除。
+
+Non-goals (28.2): `lane:vps:offline` 和上传（29.1）；真实导入、安装和离线证明（29.1、30.2）；design 决定 16 里尚不存在的文件及其清单项（30.1、32.1、33.1、38.1、38.4、41.1 各自加入）；arm64 包（design Non-Goals）；可复现构建、签名、把包打成单个归档文件；字体文件名文法的第二份实现；删除或改指向任何已有的本地镜像标签，含 Document Server；`buildImages` 的角色校验；改 `deploy/import.sh`、`deploy/install.sh`、compose、`.env.example`、`AGENTS.md`；合并 `onlyoffice/documentserver:9.4.0` 的多处字面量（27.1 Non-goals）；信号处理。
+Review focus (28.2): 每种输入拒绝是否都在第一次写入和第一次 `pull`、`buildx` 之前；包标签检查是否先于 `buildImages`，是否不可能删掉调用前已有的标签；已有的 Document Server 标签是否在任何路径上都不被 `tag` 改指向；源文件是否只来自 `git archive <sha>`，工作区改动不进包；`images.json` 的 `manifest`、`config` 是否读自归档，而不是 `buildImages` 的 `id`；`manifest.sha256` 是否覆盖除自身外的全部文件、按字节序排列；模式是否与源文件模式和调用者的 umask 无关；自检是否用包内的 `import.sh`；失败后是否不留工作目录和包目录；车道传三个角色时 `buildImages` 的调用是否逐字节不变；字体是否从不进日志。
+Open questions (28.2，需要用户)：
+
+- ① 实现 PR 约 530 行，是否带 `diff-limit-exempt` 整体合入？建议同意：先例 40.1；issue 的 Width exception 把 28.2 定为不可拆的一个任务。
+- ② `PIN` 是否采用上面的 `e3da62…`，以及它记在哪里？建议以证据 ⑥ 第一项（本机 `RepoDigests` 含它）为前提采用；代码里的常量是唯一的机读来源，实现 PR 同时在 `docs/REQUIREMENTS_BASELINE.md:70` 的 Document Server 一行补上该摘要，因为 AGENTS.md 把服务版本钉定放在基线 §4。
+- ③ 任务行、issue 验收和 39.1 的「`pnpm test`」是否改为 `pnpm test:integration platform/test/offline-pack.integration.test.ts`？建议改：`pnpm test` 跑不到这个用例，同 27.1 由父会话对齐任务行的做法。
+- ④ 开发机若是经典镜像存储，本机的 `onlyoffice/documentserver:9.4.0` 指向 arm64 镜像，打包无法在不改指向它的前提下导出 amd64。建议届时把 Docker Desktop 切到 containerd 镜像存储，或在另一台 containerd 存储的本机上打包；不让打包去改本机标签，否则 `test:stack` 跑的镜像会变。
+
 ## 29. 受信车道的离线包步骤（`scripts/vps-lane.mjs`）
 
 依赖：第 28 组。
