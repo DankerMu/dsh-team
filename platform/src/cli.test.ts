@@ -1,9 +1,18 @@
+import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runCli } from './cli.ts';
+import { applyMigrations, openDatabase, writeSettings } from './db/index.ts';
+import type { DatabaseHandle } from './db/index.ts';
 
-async function invoke(args: readonly string[], inputTTY = false, outputTTY = false) {
+async function invoke(
+  args: readonly string[],
+  inputTTY = false,
+  outputTTY = false,
+  env: NodeJS.ProcessEnv = {},
+  open?: (filename: string) => DatabaseHandle,
+) {
   const input = Object.assign(new PassThrough(), { isTTY: inputTTY });
   const output = Object.assign(new PassThrough(), { isTTY: outputTTY });
   const errors = new PassThrough();
@@ -18,7 +27,7 @@ async function invoke(args: readonly string[], inputTTY = false, outputTTY = fal
   });
   try {
     // Missing required config also proves rejection occurs before configuration/database access.
-    const status = await runCli(args, {}, input, output, errors, signals);
+    const status = await runCli(args, env, input, output, errors, signals, open);
     return { status, stdout, stderr, signals };
   } finally {
     input.destroy();
@@ -99,5 +108,80 @@ describe('administrator command validation', () => {
     expect(result.stderr).not.toContain('Error:');
     expect(result.stderr).not.toContain('user@example.com');
     expect(result.signals.eventNames()).toEqual([]);
+  });
+});
+
+const ENV = { PLATFORM_PUBLIC_URL: 'http://platform.example.test', PLATFORM_DATA_DIR: '/absent' };
+/** A migrated in-memory database holding `patch`, handed to the CLI in place of its file. */
+function memory(patch: Record<string, string> = {}) {
+  const database = openDatabase(':memory:');
+  applyMigrations(database);
+  writeSettings(database, patch);
+  return { database, open: vi.fn(() => database) };
+}
+
+describe('RAGFlow probe command', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('lists the probe in standalone help', async () => {
+    const result = await invoke(['--help']);
+
+    expect(result.stdout).toBe('Usage: admin create <email> | probe ragflow\n');
+  });
+
+  it.each([[['probe']], [['probe', 'ragflow', 'x']], [['probe', 'other']]])(
+    'rejects %j as a usage error without opening data',
+    async (args) => {
+      const { open } = memory();
+
+      const result = await invoke(args, false, false, ENV, open);
+
+      expect(result.status).toBe(1);
+      expect(result.stdout).toBe('');
+      expect(result.stderr).toBe('Usage: admin create <email> | probe ragflow\n');
+      expect(open).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ['nothing', {}],
+    ['only the address', { ragflowBaseUrl: 'https://kb.invalid' }],
+  ])('reports %s saved as not configured and closes the database', async (_label, patch) => {
+    const { database, open } = memory(patch);
+
+    const result = await invoke(['probe', 'ragflow'], false, false, ENV, open);
+
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toBe('RAGFlow is not configured\n');
+    expect(open).toHaveBeenCalledWith('/absent/platform.db');
+    expect(database.open).toBe(false);
+    expect(result.signals.eventNames()).toEqual([]);
+  });
+
+  it('fails with a fixed message when the platform configuration is missing', async () => {
+    const result = await invoke(['probe', 'ragflow']);
+
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toBe('RAGFlow probe failed\n');
+  });
+
+  it('exits 1 through the probe when the saved key cannot form a request header', async () => {
+    const halves = [randomBytes(8).toString('hex'), randomBytes(8).toString('hex')];
+    const fetch = vi.spyOn(globalThis, 'fetch');
+    const { open } = memory({
+      ragflowBaseUrl: 'https://kb.invalid',
+      ragflowApiKey: `owned-ragflow-key-${halves.join('\n')}`,
+    });
+
+    const result = await invoke(['probe', 'ragflow'], false, false, ENV, open);
+
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe('datasets: not-configured\nprobe: fail\n');
+    expect(result.stderr).toBe('');
+    expect(fetch).not.toHaveBeenCalled();
   });
 });
