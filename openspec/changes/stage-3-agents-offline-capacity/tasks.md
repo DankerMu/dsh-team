@@ -767,7 +767,7 @@ Build shape (27.1):
   - 交付文件：三个服务的 `pull_policy` 为 `never`，平台和防火墙的 `image` 为 `'${PLATFORM_IMAGE:?}'`（替换 `:176`）。
   - env 文件：恰有一行 `PLATFORM_IMAGE="sha256:platform"`；`platformImage: null` 时没有这一行。覆盖文件：两个服务只有 `labels`。
   - `requireDocumentServerImage`，用记录调用的替身：
-    - 没有替身时只调一次 `image inspect --format {{.Id}} onlyoffice/documentserver:9.4.0`。这一例直接调用预检并传入仓库根 `root`（`deployment-compose-fixture.integration.test.ts:12`）作为 `repositoryRoot`：`configure()` 的临时目录只复制了 `.env.example`（`:33`），没有 `deploy/compose.yml`。期望值取基线钉定的版本（`docs/REQUIREMENTS_BASELINE.md:70`），不从 compose 读。
+    - 没有替身时只调一次 `image inspect --format {{.Id}} onlyoffice/documentserver:9.4.0`。这一例直接调用预检并传入仓库根 `root`（`deployment-compose-fixture.integration.test.ts:12`）作为 `repositoryRoot`：`configure()` 的临时目录只复制了 `.env.example`（`:33`），没有 `deploy/compose.yml`。期望值取基线钉定的版本（`docs/REQUIREMENTS_BASELINE.md:71`），不从 compose 读。
     - 有替身时核对替身的 ID。
     - 镜像不存在时以点名镜像的消息拒绝；非零但不是「不存在」时以 `presence unproven` 拒绝。
     - 以上各种情况都没有 `compose` 调用。
