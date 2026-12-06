@@ -69,23 +69,37 @@ function pinProblems({ manifest, entries, pluginVersions, dockerfile }) {
   return problems.map((problem) => `preinstalled-version-pin: ${problem}`);
 }
 
-const repository = readRepository();
-const SIDEBAR = 'dsh-better-sidebar@0.28.0';
-const OFFICE = 'preinstalled-version-pin: @dsh-team/office-agents manifest="0.3.0"';
+// Fixed synthetic inputs, so a real version bump touches only the manifest: one repository
+// plugin, one Dockerfile-pinned package, a baseline install and a scoped namesake's pin.
+const SYNTHETIC = {
+  manifest: { '@team/repo-plugin': '1.0.0', 'npm-plugin': '2.0.0' },
+  entries: [
+    { id: 'npm-plugin', package: 'npm-plugin' },
+    { id: 'repo-plugin', package: '@team/repo-plugin' },
+  ],
+  pluginVersions: { 'repo-plugin': '1.0.0' },
+  dockerfile: [
+    'RUN npm install -g pnpm@10.0.0 @other/npm-plugin@9.9.9',
+    'RUN npm install -g --prefix "$prefix" npm-plugin@2.0.0 \\',
+    '  && mv "$prefix/lib/node_modules/npm-plugin" /opt/npm-plugin',
+    '',
+  ].join('\n'),
+};
+const PIN = 'npm-plugin@2.0.0';
+const REPO = 'preinstalled-version-pin: @team/repo-plugin manifest="1.0.0"';
 const UNSORTED = 'preinstalled-version-pin: manifest keys are not in ascending order';
-const EXTRA_PLUGIN =
-  'preinstalled-version-pin: @dsh-team/extra-plugin is missing from the manifest';
+const EXTRA_PLUGIN = 'preinstalled-version-pin: @team/extra-plugin is missing from the manifest';
 const pins = (count) =>
-  `preinstalled-version-pin: dsh-better-sidebar has ${String(count)} Dockerfile pins, expected 1`;
-const raiseOffice = (inputs) => (inputs.pluginVersions['office-agents'] = '0.4.0');
+  `preinstalled-version-pin: npm-plugin has ${String(count)} Dockerfile pins, expected 1`;
+const raiseRepo = (inputs) => (inputs.pluginVersions['repo-plugin'] = '1.1.0');
 const addEntry = (inputs) =>
-  inputs.entries.push({ id: 'extra-plugin', package: '@dsh-team/extra-plugin' });
+  inputs.entries.push({ id: 'extra-plugin', package: '@team/extra-plugin' });
 const reverseKeys = (inputs) =>
   (inputs.manifest = Object.fromEntries(Object.entries(inputs.manifest).reverse()));
-const appendDockerfile = (line) => (inputs) => (inputs.dockerfile += `\n${line}\n`);
+const appendDockerfile = (line) => (inputs) => (inputs.dockerfile += `${line}\n`);
 
 it('matches every catalog package to its package.json or Dockerfile pin', () => {
-  const problems = pinProblems(repository);
+  const problems = pinProblems(readRepository());
 
   expect(problems).toEqual([]);
 });
@@ -93,49 +107,44 @@ it('matches every catalog package to its package.json or Dockerfile pin', () => 
 it.each([
   {
     name: 'a repository plugin version changes',
-    change: raiseOffice,
-    expected: [`${OFFICE} plugins/office-agents/package.json="0.4.0"`],
+    change: raiseRepo,
+    expected: [`${REPO} plugins/repo-plugin/package.json="1.1.0"`],
   },
   {
     name: 'a Dockerfile install pin changes',
-    change: (inputs) =>
-      (inputs.dockerfile = inputs.dockerfile.replace(SIDEBAR, 'dsh-better-sidebar@0.28.1')),
-    expected: [
-      'preinstalled-version-pin: dsh-better-sidebar manifest="0.28.0" Dockerfile="0.28.1"',
-    ],
+    change: (inputs) => (inputs.dockerfile = inputs.dockerfile.replace(PIN, 'npm-plugin@2.0.1')),
+    expected: ['preinstalled-version-pin: npm-plugin manifest="2.0.0" Dockerfile="2.0.1"'],
   },
   { name: 'a catalog entry has no manifest entry', change: addEntry, expected: [EXTRA_PLUGIN] },
   {
     name: 'a manifest entry is removed',
-    change: (inputs) => delete inputs.manifest['@dsh-team/zh-locale'],
-    expected: ['preinstalled-version-pin: @dsh-team/zh-locale is missing from the manifest'],
+    change: (inputs) => delete inputs.manifest['@team/repo-plugin'],
+    expected: ['preinstalled-version-pin: @team/repo-plugin is missing from the manifest'],
   },
   {
     name: 'a manifest version changes',
-    change: (inputs) => (inputs.manifest['dsh-sidebar-onlyoffice'] = '0.2.1'),
-    expected: [
-      'preinstalled-version-pin: dsh-sidebar-onlyoffice manifest="0.2.1" Dockerfile="0.2.0"',
-    ],
+    change: (inputs) => (inputs.manifest['npm-plugin'] = '2.0.1'),
+    expected: ['preinstalled-version-pin: npm-plugin manifest="2.0.1" Dockerfile="2.0.0"'],
   },
   {
     name: 'the manifest names a package outside the catalog',
-    change: (inputs) => (inputs.manifest['extra-package'] = '0.1.0'),
-    expected: ['preinstalled-version-pin: extra-package is in the manifest but not in the catalog'],
+    change: (inputs) => (inputs.manifest['other-package'] = '0.1.0'),
+    expected: ['preinstalled-version-pin: other-package is in the manifest but not in the catalog'],
   },
   { name: 'the manifest keys are reversed', change: reverseKeys, expected: [UNSORTED] },
   {
     name: 'the Dockerfile pins a package twice',
-    change: appendDockerfile(`RUN npm install ${SIDEBAR}`),
+    change: appendDockerfile(`RUN npm install ${PIN}`),
     expected: [pins(2)],
   },
   {
     name: 'the Dockerfile pin is removed',
-    change: (inputs) => (inputs.dockerfile = inputs.dockerfile.replace(SIDEBAR, '')),
+    change: (inputs) => (inputs.dockerfile = inputs.dockerfile.replace(PIN, '')),
     expected: [pins(0)],
   },
   {
     name: 'a comment names another version',
-    change: appendDockerfile('# dsh-better-sidebar@9.9.9'),
+    change: appendDockerfile('# npm-plugin@9.9.9'),
     expected: [],
   },
   {
@@ -143,18 +152,13 @@ it.each([
     change: (inputs) => {
       reverseKeys(inputs);
       addEntry(inputs);
-      raiseOffice(inputs);
-      appendDockerfile(`RUN npm install ${SIDEBAR}`)(inputs);
+      raiseRepo(inputs);
+      appendDockerfile(`RUN npm install ${PIN}`)(inputs);
     },
-    expected: [
-      UNSORTED,
-      EXTRA_PLUGIN,
-      pins(2),
-      `${OFFICE} plugins/office-agents/package.json="0.4.0"`,
-    ],
+    expected: [UNSORTED, EXTRA_PLUGIN, pins(2), `${REPO} plugins/repo-plugin/package.json="1.1.0"`],
   },
 ])('reports exactly the problems when $name', ({ change, expected }) => {
-  const inputs = structuredClone(repository);
+  const inputs = structuredClone(SYNTHETIC);
   change(inputs);
 
   const problems = pinProblems(inputs);
