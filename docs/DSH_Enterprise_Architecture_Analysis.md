@@ -389,7 +389,7 @@
 |---|---|---|
 | 目标服务器 | 浪潮 5486M6，amd64，56 核，500G 内存，32T 磁盘，Ubuntu 22.04 | 阶段 0 的验证在 arm64 的 Docker Desktop 上做，镜像构建和 shell 沙箱都要在目标机重做 |
 | RAGFlow | `192.168.2.98:80`，v1.0.0-rc1 | 与 `xagent` 部署文档一致，`example.env` 里的 v0.27.2 作废。从开发机（`192.168.1.33`）直连超时，未做任何接口实测 |
-| 内网模型 | sub2api 提供 `qwen3.6`，500k 上下文 | 阶段 0 用的是 `deepseek-v4.1-flash`；`qwen3.6` 的工具调用、子 Agent 委派和 Auto review 都要重测。覆盖层里需显式写 `contextWindow`，否则按默认 262,144 处理（`llm-pi-ai/README.md`） |
+| 内网模型 | 2026-11-28 改为与开发相同的 `deepseek-v4.1-flash`，经公网访问（联网部署，D25）；原定的内网 sub2api 模型不再使用 | 生产与开发同一模型，阶段 0 起的工具调用、子 Agent 委派和 Auto review 结论直接适用，不需要在另一个模型上重测 |
 | 公文模板 | 暂不提供 | 公文写作 Agent 先按通用格式验收 |
 | 字体 | 已全部放入 `assets/fonts/`，项目方确认均已授权：仿宋_GB2312、楷体_GB2312、方正小标宋简体、黑体（SimHei），以及思源黑体 SC 七个字重（OFL） | 公文四种字体齐全。作为运营方字体目录挂进 Document Server 和用户镜像 |
 
