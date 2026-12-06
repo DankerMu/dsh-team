@@ -465,6 +465,82 @@ Minimal mergeable slice: atomic - 纯函数和它的单元测试
 Suggested fixture level: expanded - 关键路径目录里的新文件，之后约束每次预装包版本变化
 Minimal mergeable slice: atomic - 清单和测试同一 PR
 
+Risk packs (21.1): fixture level expanded（与 issue 建议一致）。selected - 关键路径（`images/dsh-user/`；AGENTS.md Critical Paths 要求人工逐行白盒审查，用户已把这项审查推迟到 Epic #780 统一签收，PR 描述写明触及关键路径、人工白盒审查推迟到 Epic #780、目前未通过；本 PR 不改 Dockerfile，镜像内容不变）、新文件格式（之后每次预装包版本变化都要改它，键和值的格式此后不能随意改）、Canonicality（仓库里没有可扩展的版本比对；目录的校验不重复实现）、测试证据（比对逻辑只在测试文件里，所以突变表常驻，证明它会失败）。not selected - Public API / Schema、Auth、Config、数据迁移、平台代码、运行时读取方（第 19–23 组都不读清单，见下文「消费方」）、Documentation（约束说明已由 2.3 写进 `plugins/office-agents/README.md:165-171`，部署文档归 25.1）。
+Governing invariant (21.1): `preinstalled-versions.json` 的键集合恰为 `catalog.json` 全部条目的 `package`，键按 UTF-16 码元升序；每个值与该包唯一的版本来源逐字相等：有 `plugins/<id>/package.json` 的条目取它的 `version`，其余条目取 Dockerfile 里恰好一处 `<package>@<version>` 安装说明符。任一不成立时 `pnpm test` 失败，一次列出全部问题，每条以 `preinstalled-version-pin: ` 开头并点名包。
+Build shape (21.1):
+
+- 现状（哪些是预装包）：「插件目录」就是 `images/dsh-user/catalog.json`。它是「the single list of preinstalled items」（`Dockerfile:142-143`），后台插件目录页读同一文件（`platform/src/plugin-catalog/catalog.ts:7-16`），启动前同步的范围也是它的每个包（design 决定 11，`design.md:155`）。今天共 8 项：
+  - 6 个仓库插件 `knowledge-base`、`office-agents`、`office-hints`、`permission-tiers`、`platform-nav`、`zh-locale`，经 `COPY --from=<id>` 命名上下文进镜像（`Dockerfile:118-141`），Dockerfile 里没有它们的版本字面量；版本只在 `plugins/<id>/package.json`：`office-agents` 为 0.3.0，其余为 0.1.0。
+  - 2 个第三方 npm 包。
+- 现状（第三方的钉定处，没有 `ARG`）：
+  - `dsh-better-sidebar` 有三处：安装说明符 `dsh-better-sidebar@0.28.0`（`Dockerfile:71`）、独立的期望字面量 `expected="0.28.0"`（`:81`，构建期比对见 `:80-85`）、补丁钉定 `version: '0.28.0'`（`patch-package.mjs:129`，版本漂移时构建失败，见 `:220`）。
+  - `dsh-sidebar-onlyoffice` 同样三处：`@0.2.0`（`:90`）、`expected="0.2.0"`（`:98`，比对见 `:97-102`）、`patch-package.mjs:59`。
+  - `npm install -g pnpm@10.34.6 @deepseek-ai/dsh@0.2.1-rc.2`（`:54`）是工具链和 DSH 基线。目录门禁不把它算作预装项（`:57-60`），它也不在 `catalog.json` 里，所以不进清单。
+- 现状（没有可扩展的实现）：
+  - `catalog-check.mjs` 只在镜像文件系统上检查集合、登记、bundle 和兼容性，导出 `recordBaseline`、`verifyCatalog`、`registerCatalog`、`main`（`:451,463,536,709`）。它不读仓库的 `plugins/`，也不比版本。
+  - 两个目录解析器都拒绝未知键（`catalog-check.mjs:287-288`、`catalog.ts:51-53`）。版本加进 `catalog.json` 就要改这两处解析器和平台镜像，所以按 design 决定 12（`design.md:184`）另立文件。
+- 消费方：
+  - 第 19–23 组都不读清单。20.1 的版本输入是助手读出的种子和员工副本两边 `package.json` 的 `version`（`design.md:157`，`tasks.md:456`）；23.1 的范围按 `catalog.json`。
+  - 平台镜像只带 `catalog.json`（`platform/Dockerfile:35`、`platform/Dockerfile.dockerignore:19`），用户镜像也不 `COPY` 清单。清单只为审查可见，没有运行时读者，之后的组不需要它改形状。
+  - 键取 `package`，与 `profile_packages.package`（`tasks.md:447`）和 `instance.profile-synced` 细节里的 `package`（design 决定 11，`design.md:161`）同名。
+- 新文件 `images/dsh-user/preinstalled-versions.json`：
+  - 扁平对象 `{ "<package>": "<version>" }`，没有外层包装，也没有 `version` 字段。
+  - 键按码元升序：`Object.keys` 等于它排序后的结果。值是与来源逐字相同的字符串，格式由 prettier 决定。
+  - 内容恰为 8 项（文件 10 行）：`@dsh-team/knowledge-base` 0.1.0、`@dsh-team/office-agents` 0.3.0、`@dsh-team/office-hints` 0.1.0、`@dsh-team/permission-tiers` 0.1.0、`@dsh-team/platform-nav` 0.1.0、`@dsh-team/zh-locale` 0.1.0、`dsh-better-sidebar` 0.28.0、`dsh-sidebar-onlyoffice` 0.2.0。
+- 新文件 `images/dsh-user/preinstalled-versions.test.mjs`：
+  - 收集：`unit` 项目经 `vitest.config.ts:19` 收集。覆盖率排除测试（`:183`），`check-test-pairing.sh:33` 豁免 `*.test.mjs`，jscpd 只扫 `platform`。不新增非测试的 `.mjs`，所以没有配对和覆盖率义务；文件不导出任何东西（knip 把 `images/dsh-user/*.mjs` 当入口）。
+  - `readRepository()` 读真实文件：
+    - 清单；
+    - `catalog.json` 的 `entries`，只取 `id` 和 `package`，用纯 `JSON.parse`，不重复目录校验（那是 `catalog-check.mjs` 和 `catalog.ts` 的事）；
+    - 每个有 `plugins/<id>/package.json` 的条目的 `version`；
+    - Dockerfile 文本。
+  - 纯函数 `pinProblems({ manifest, entries, pluginVersions, dockerfile })` 返回字符串数组，顺序固定：① 键序；② 目录有而清单没有的包，按目录顺序；③ 清单有而目录没有的键，按清单顺序；④ 两边都有的条目，按目录顺序比版本。仓库插件条目只看 `package.json`，不查 Dockerfile。
+  - Dockerfile 解析：去掉首个非空白字符为 `#` 的行，其余按空白切分；某个第三方包的钉定是恰以 `<package>@` 开头的词元，`@` 之后为版本。今天恰好匹配 2 个词元：`dsh-better-sidebar@0.28.0`、`dsh-sidebar-onlyoffice@0.2.0`。
+  - 失败消息逐字如下，`<m>`、`<v>` 经 `JSON.stringify`：
+    - `preinstalled-version-pin: manifest keys are not in ascending order`
+    - `preinstalled-version-pin: <package> is missing from the manifest`
+    - `preinstalled-version-pin: <key> is in the manifest but not in the catalog`
+    - `preinstalled-version-pin: <package> manifest=<m> plugins/<id>/package.json=<v>`
+    - `preinstalled-version-pin: <package> has <n> Dockerfile pins, expected 1`
+    - `preinstalled-version-pin: <package> manifest=<m> Dockerfile=<v>`
+  - 用例：真实仓库的 `pinProblems(readRepository())` 恰为 `[]`；`it.each` 突变表在真实输入的拷贝上改一处，断言问题数组逐项相等（见证据 ②）。
+- 集合的取舍：只有目录条目算预装包。`plugins/` 下不在目录里的目录不会被交付；镜像里多出的目录外预装项（含 `--prefix` 安装）由 `catalog-check.mjs verify` 拒绝（`Dockerfile:194-200`），本测试不重复。
+- 第三方只比安装说明符，不比 `expected=` 和补丁钉定：这两处与安装版本不一致时构建已经失败（`Dockerfile:80-85,97-102`；`patch-package.mjs:220`）；只改 `expected=` 也不改变装进镜像的版本。所以只改 `expected=` 时本测试通过（见证据 ③ 的对照）。
+- PR：本分支先提交本块，实现提交在同一分支、同一 PR（40.1 的做法），除非父会话把本块单独拆成 docs-only PR。实现约 120 行（清单 10，测试约 110：读取 15、`pinProblems` 35、真实仓库用例 5、突变表 55），按 25% 超支约 150 行，加本块 76 行约 230 行，不超过 400，不需要 `diff-limit-exempt`。
+- 勾选：21.1 不在实现 PR 勾选，放进阶段末的批量勾选 PR（同 28.1）。
+  Sibling surfaces (21.1): Dockerfile 的 `expected=` 检查和 `patch-package.mjs` 的版本钉定（构建门禁，不改）；`catalog-check.mjs`、`platform/src/plugin-catalog/catalog.ts`（目录解析，不改）；`catalog-check-fixture.mjs:76` 的夹具版本（测试数据，不是钉定处）；`plugins/office-agents/README.md:165-171`（2.3 已写，不改）；`docs/DEPLOY.md` 的版本约束（25.1）。
+  Must preserve (21.1): `Dockerfile`、`catalog.json`、`patch-package.mjs`、`catalog-check.mjs` 和 `plugins/` 下全部文件逐字不变；现有测试不改；用户镜像和平台镜像内容不变：两个新文件都不被 `COPY`；用户镜像的构建上下文 `images/dsh-user` 没有 `.dockerignore`，新文件进上下文但不进层；平台构建上下文是白名单。
+  Required evidence (21.1):
+
+- ① 红（本机，不提交）：先写测试，清单先写成 `{}`，运行 `pnpm exec vitest run --project unit images/dsh-user/preinstalled-versions.test.mjs`：命令失败，真实仓库用例恰报 8 条 `is missing from the manifest`。填上 8 项后同一命令通过。
+- ② 突变表（常驻的 `it.each`，每行断言完整的问题数组）：
+  1. `office-agents` 的 `package.json` 版本改为 0.4.0：`preinstalled-version-pin: @dsh-team/office-agents manifest="0.3.0" plugins/office-agents/package.json="0.4.0"`。这是 spec「改了一个预装包的版本」。
+  2. Dockerfile 的 `dsh-better-sidebar@0.28.0` 改为 `@0.28.1`：`preinstalled-version-pin: dsh-better-sidebar manifest="0.28.0" Dockerfile="0.28.1"`。
+  3. 目录追加一项 `{ id: 'extra-plugin', package: '@dsh-team/extra-plugin' }`，清单不加：`preinstalled-version-pin: @dsh-team/extra-plugin is missing from the manifest`。
+  4. 清单删去 `@dsh-team/zh-locale`：`preinstalled-version-pin: @dsh-team/zh-locale is missing from the manifest`。
+  5. 清单的 `dsh-sidebar-onlyoffice` 改为 0.2.1：`preinstalled-version-pin: dsh-sidebar-onlyoffice manifest="0.2.1" Dockerfile="0.2.0"`。
+  6. 清单末尾多一个键 `extra-package`：`preinstalled-version-pin: extra-package is in the manifest but not in the catalog`。
+  7. 清单键反序：`preinstalled-version-pin: manifest keys are not in ascending order`。
+  8. Dockerfile 追加一行 `RUN npm install dsh-better-sidebar@0.28.0`：`preinstalled-version-pin: dsh-better-sidebar has 2 Dockerfile pins, expected 1`。删去 `:71` 的说明符：`preinstalled-version-pin: dsh-better-sidebar has 0 Dockerfile pins, expected 1`。
+  9. Dockerfile 追加注释行 `# dsh-better-sidebar@9.9.9`：`[]`，注释不算钉定。
+- ③ 工作区突变：改真实文件，每项都跑 ① 的命令并贴红输出；还原后 `git diff --exit-code` 退出 0，再跑一次贴绿输出。
+  - M1：`plugins/office-agents/package.json` 改为 0.4.0（issue 的验证）。
+  - M2：`Dockerfile:71`。
+  - M3：`catalog.json` 加一项。
+  - M4：清单删一项。
+  - M5：清单改一个值。
+  - 对照 N：只把 `Dockerfile:81` 的 `expected=` 改为 0.28.1，本测试仍通过（这一处由构建门禁负责），然后还原。
+- ④ `pnpm check` 退出 0；`pnpm lint:tests` 报告的源文件数与 main 相同；`openspec validate stage-3-agents-offline-capacity --strict` 退出 0。
+- ⑤ 车道：`images/` 不是 docs-only（`scripts/docs-only-diff.sh:51`）。受信父会话从 HEAD 恰为冻结 head、工作区干净的检出运行 `pnpm lane:vps <label> <sha> <branch>`，再 `pnpm lane:vps:post <pr> <label>`（`scripts/README.md:88-89`），要求通过。车道只证明镜像照旧构建并通过现有用例，不新增 Docker 用例。
+- ⑥ PR 描述：
+  - 写明触及关键路径、人工白盒审查推迟到 Epic #780、目前未通过；
+  - 贴 `scripts/pr-diff-lines.sh origin/main HEAD` 的实测值；
+  - `## Runtime evidence` 写出 ①–⑤ 的命令、退出码和相关输出；
+  - 写明没有测试的部分：Dockerfile 的 `expected=` 和补丁钉定（由构建门禁负责）；清单不进任何镜像，没有运行时效果。
+
+Non-goals (21.1): 改任何包的版本；改 Dockerfile、`catalog.json`、`patch-package.mjs`、`catalog-check.mjs`；把版本加进 `catalog.json`；把清单 `COPY` 进镜像或让平台读取它；比对工具链和 DSH 基线（pnpm、`@deepseek-ai/dsh`）、Python 包或 apt 包；新增非测试模块或导出；README 和部署文档（2.3、25.1）；`pnpm lint:pr` 式的逐提交版本门禁。
+Review focus (21.1): 集合是否双向比较（目录多出的包、清单多出的键都失败）；仓库插件是否只取 `package.json`、第三方是否要求恰好一处说明符；`pkg@` 前缀匹配会不会把另一个包的说明符算进来（例如 `@deepseek-ai/dsh@…` 的词元不以 `dsh@` 开头）；注释行是否被排除；突变表是否覆盖每条失败消息，并逐项断言完整数组而不只断言「非空」；没有新的非测试 `.mjs` 或辅助模块；清单的键序和值是否与来源逐字一致。
+
 ## 22. 同步审计事件与 HTTP 投影（`platform/src/audit/`、`platform/src/admin/`）
 
 依赖：第 19 组。与第 15 组改同一个投影文件，按合入先后 rebase，不互为前提；第 15 组因 11.1(b) 暂停时本组照常进行。
