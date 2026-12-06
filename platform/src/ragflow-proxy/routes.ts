@@ -329,6 +329,19 @@ function retrievalBodyError(
   void reply.code(500).send(INSTANCE_ERRORS[500]);
 }
 
+/** The saved RAGFlow connection and retrieval parameters, from one settings read. */
+export function readRagflowSettings(database: DatabaseHandle): RagflowSettings {
+  const settings = readSettings(database);
+  return {
+    baseURL: settings.ragflowBaseUrl,
+    apiKey: settings.ragflowApiKey,
+    retrievalTopK: settings.retrievalTopK,
+    retrievalSimilarityThreshold: settings.retrievalSimilarityThreshold,
+    retrievalKeywordsWeight: settings.retrievalKeywordsWeight,
+    retrievalRerankId: settings.retrievalRerankId,
+  };
+}
+
 /**
  * Instance-facing RAGFlow routes. The root authentication hook has admitted every request that
  * reaches them; an answered request is HTTP 200 with a closed-set `result`.
@@ -348,21 +361,9 @@ export const ragflowProxyRoutes: FastifyPluginCallback<{
     failure: string,
   ): Promise<T> {
     try {
-      return await withRequestAbort(reply, shutdown, (signal) => {
-        const settings = readSettings(database);
-        return read(
-          {
-            baseURL: settings.ragflowBaseUrl,
-            apiKey: settings.ragflowApiKey,
-            retrievalTopK: settings.retrievalTopK,
-            retrievalSimilarityThreshold: settings.retrievalSimilarityThreshold,
-            retrievalKeywordsWeight: settings.retrievalKeywordsWeight,
-            retrievalRerankId: settings.retrievalRerankId,
-          },
-          signal,
-          RAGFLOW_TIMEOUT_MS,
-        );
-      });
+      return await withRequestAbort(reply, shutdown, (signal) =>
+        read(readRagflowSettings(database), signal, RAGFLOW_TIMEOUT_MS),
+      );
     } catch {
       // Storage and cancellation text stay out; the outcome set has no failure of its own.
       app.log.error(failure);

@@ -1,12 +1,13 @@
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { queryAuditEvents } from '../src/audit/index.ts';
 import { getSessionUser, verifyPassword } from '../src/auth/index.ts';
-import { openDatabase } from '../src/db/index.ts';
+import { applyMigrations, openDatabase, writeSettings } from '../src/db/index.ts';
 import type { DatabaseHandle } from '../src/db/index.ts';
 import {
   CLI_EMAIL,
@@ -25,8 +26,10 @@ import {
   seedCliAccounts,
   withCliHttp,
 } from './cli-process-fixture.ts';
-import type { PromptAction } from './cli-process-fixture.ts';
+import type { CliWorkspace, PromptAction } from './cli-process-fixture.ts';
 import { sessionCookieToken } from './auth-fixture.ts';
+import { startModelUpstream } from './model-upstream-fixture.ts';
+import type { ModelUpstream } from './model-upstream-fixture.ts';
 
 const cliPath = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
 
@@ -89,6 +92,235 @@ describe('administrator deployment command', () => {
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
+  });
+});
+
+const hex = () => randomBytes(8).toString('hex');
+const RAGFLOW_KEY = `owned-ragflow-key-${hex()}`;
+const CHUNK_MARKER = `owned-chunk-marker-${hex()}`;
+const FILE_MARKER = `owned-file-marker-${hex()}`;
+const MESSAGE_MARKER = `owned-message-marker-${hex()}`;
+const [DATASET_A, DATASET_B] = [randomBytes(16).toString('hex'), randomBytes(16).toString('hex')];
+const LIST_PATH = '/api/v1/datasets?page=1&page_size=1001&orderby=create_time&desc=false';
+const RETRIEVAL_PATH = '/api/v1/retrieval';
+const documentsPath = (id: string) =>
+  `/api/v1/datasets/${id}/documents?page=1&page_size=1&orderby=create_time&desc=false`;
+type Handler = Parameters<ModelUpstream['setHandler']>[0];
+
+/**
+ * Answers like RAGFlow v1.0.0-rc2 for the key: list rows with their embedding model, a document
+ * page and retrieval chunks whose text and file name are markers; anything else is a marked 404.
+ * `served` counts the chunks it returned.
+ */
+function rc2(models: readonly [string, string], served: { chunks: number }): Handler {
+  return (request, response) => {
+    const answer = (status: number, body: Record<string, unknown>) => {
+      response.writeHead(status, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ message: MESSAGE_MARKER, ...body }));
+    };
+    const datasets = [DATASET_A, DATASET_B];
+    const documents = datasets.find((id) => request.path === documentsPath(id));
+    if (request.headers.authorization !== `Bearer ${RAGFLOW_KEY}`) answer(401, { code: 401 });
+    else if (request.method === 'GET' && request.path === LIST_PATH) {
+      const data = datasets.map((id, index) => ({
+        id,
+        name: index === 0 ? '制度库' : '产品库',
+        embedding_model: models[index],
+        description: MESSAGE_MARKER,
+      }));
+      answer(200, { code: 0, data, total_datasets: data.length });
+    } else if (request.method === 'GET' && documents !== undefined) {
+      const docs = [
+        { id: randomBytes(16).toString('hex'), name: FILE_MARKER, dataset_id: documents },
+      ];
+      answer(200, { code: 0, data: { total: 3, docs } });
+    } else if (request.method === 'POST' && request.path === RETRIEVAL_PATH) {
+      const { dataset_ids: ids } = JSON.parse(request.body) as { dataset_ids: string[] }; // the client's body
+      const chunks = ids.map((id) => ({
+        content: CHUNK_MARKER,
+        document_keyword: FILE_MARKER,
+        dataset_id: id,
+      }));
+      served.chunks += chunks.length;
+      answer(200, { code: 0, data: { chunks, total: chunks.length } });
+    } else answer(404, { code: 404 });
+  };
+}
+
+interface ProbeRun {
+  readonly status: number | string | null;
+  readonly signal: NodeJS.Signals | null;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+/** `probe ragflow` in its own process, started asynchronously so the fake RAGFlow can answer. */
+function runProbe(directory: string, dataDir: string): Promise<ProbeRun> {
+  return new Promise((resolve) => {
+    execFile(
+      process.execPath,
+      [cliPath, 'probe', 'ragflow'],
+      {
+        cwd: directory,
+        env: { PLATFORM_DATA_DIR: dataDir, PLATFORM_PUBLIC_URL: CLI_ORIGIN },
+        encoding: 'utf8',
+        // Kill a probe that does not finish on its own before Vitest times the case out.
+        timeout: 3000,
+        killSignal: 'SIGKILL',
+      },
+      (error, stdout, stderr) => {
+        resolve({
+          status: error === null ? 0 : (error.code ?? null),
+          signal: error?.signal ?? null,
+          stdout,
+          stderr,
+        });
+      },
+    );
+  });
+}
+
+/** Saves `patch` in the workspace's database and closes it before the probe opens it. */
+function saveSettings(databasePath: string, patch: Record<string, string>): void {
+  const database = openDatabase(databasePath);
+  try {
+    applyMigrations(database);
+    writeSettings(database, patch);
+  } finally {
+    database.close();
+  }
+}
+
+/** Which canaries reached stdout or stderr: none may, and the process ended on its own. */
+function expectNoLeak(run: ProbeRun, upstream: ModelUpstream, keys = [RAGFLOW_KEY]): void {
+  const output = `${run.stdout}${run.stderr}`;
+  const canaries = [
+    ...keys,
+    CHUNK_MARKER,
+    FILE_MARKER,
+    MESSAGE_MARKER,
+    new URL(upstream.origin).host,
+  ];
+  expect(canaries.filter((canary) => output.includes(canary))).toEqual([]);
+  expect(run.signal).toBeNull();
+}
+
+describe('RAGFlow probe command', () => {
+  let upstream: ModelUpstream;
+  const served = { chunks: 0 };
+  let workspace: CliWorkspace;
+  beforeEach(async () => {
+    workspace = createCliWorkspace();
+    served.chunks = 0;
+    upstream = await startModelUpstream(
+      rc2(['BAAI/bge-m3@Builtin', 'BAAI/bge-m3@Builtin'], served),
+    );
+  });
+  afterEach(async () => {
+    await upstream.close();
+    removeCliWorkspace(workspace);
+  });
+  const sequence = () => upstream.requests.map(({ method, path }) => [method, path]);
+  const sentBody = (index: number): unknown => JSON.parse(upstream.requests[index]?.body ?? '');
+
+  it('reads, retrieves and passes with consistent embedding models', async () => {
+    saveSettings(workspace.databasePath, {
+      ragflowBaseUrl: upstream.origin,
+      ragflowApiKey: RAGFLOW_KEY,
+    });
+
+    const run = await runProbe(workspace.directory, workspace.dataDir);
+
+    expectNoLeak(run, upstream);
+    expect(run.status).toBe(0);
+    expect(run.stderr).toBe('');
+    expect(run.stdout).toBe(
+      [
+        'datasets: ok 2',
+        'documents "制度库": ok 3',
+        'documents "产品库": ok 3',
+        'retrieval "制度库": ok 1',
+        'embedding: consistent "BAAI/bge-m3@Builtin"',
+        'multi-retrieval: ok 2 "制度库" "产品库"',
+        'probe: pass',
+        '',
+      ].join('\n'),
+    );
+    expect(sequence()).toEqual([
+      ['GET', LIST_PATH],
+      ['GET', documentsPath(DATASET_A)],
+      ['GET', documentsPath(DATASET_B)],
+      ['GET', LIST_PATH],
+      ['POST', RETRIEVAL_PATH],
+      ['GET', LIST_PATH],
+      ['POST', RETRIEVAL_PATH],
+    ]);
+    expect([sentBody(4), sentBody(6)]).toMatchObject([
+      { question: '制度', dataset_ids: [DATASET_A] },
+      { question: '制度', dataset_ids: [DATASET_A, DATASET_B] },
+    ]);
+    expect(upstream.requests.map(({ headers }) => headers.authorization)).toEqual(
+      Array.from({ length: 7 }, () => `Bearer ${RAGFLOW_KEY}`),
+    );
+    expect(served.chunks).toBe(3);
+  });
+
+  it('lists each model and skips the multi-dataset retrieval when the models differ', async () => {
+    upstream.setHandler(rc2(['BAAI/bge-m3@Builtin', 'text-embedding-v3@Tongyi'], served));
+    saveSettings(workspace.databasePath, {
+      ragflowBaseUrl: upstream.origin,
+      ragflowApiKey: RAGFLOW_KEY,
+    });
+
+    const run = await runProbe(workspace.directory, workspace.dataDir);
+
+    expectNoLeak(run, upstream);
+    expect(run.status).toBe(1);
+    expect(run.stderr).toBe('');
+    expect(run.stdout.split('\n').slice(-4)).toEqual([
+      'embedding: inconsistent "制度库"="BAAI/bge-m3@Builtin" "产品库"="text-embedding-v3@Tongyi"',
+      'multi-retrieval: skipped, embedding models differ',
+      'probe: fail',
+      '',
+    ]);
+    expect(sequence()).toEqual([
+      ['GET', LIST_PATH],
+      ['GET', documentsPath(DATASET_A)],
+      ['GET', documentsPath(DATASET_B)],
+      ['GET', LIST_PATH],
+      ['POST', RETRIEVAL_PATH],
+    ]);
+  });
+
+  it.each([
+    ['nothing is saved', () => ({})],
+    ['only the address is saved', () => ({ ragflowBaseUrl: upstream.origin, ragflowApiKey: '' })],
+  ])('sends nothing and exits 1 when %s', async (_label, patch) => {
+    saveSettings(workspace.databasePath, patch());
+
+    const run = await runProbe(workspace.directory, workspace.dataDir);
+
+    expectNoLeak(run, upstream);
+    expect(run.status).toBe(1);
+    expect(run.stdout).toBe('');
+    expect(run.stderr).toBe('RAGFlow is not configured\n');
+    expect(upstream.requests).toEqual([]);
+  });
+
+  it('sends nothing when the saved key cannot form a request header', async () => {
+    const halves = [`owned-ragflow-key-${hex()}`, `owned-ragflow-key-tail-${hex()}`];
+    saveSettings(workspace.databasePath, {
+      ragflowBaseUrl: upstream.origin,
+      ragflowApiKey: halves.join('\n'),
+    });
+
+    const run = await runProbe(workspace.directory, workspace.dataDir);
+
+    expectNoLeak(run, upstream, halves);
+    expect(run.status).toBe(1);
+    expect(run.stdout).toBe('datasets: not-configured\nprobe: fail\n');
+    expect(run.stderr).toBe('');
+    expect(upstream.requests).toEqual([]);
   });
 });
 

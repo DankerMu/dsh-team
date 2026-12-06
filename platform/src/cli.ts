@@ -9,10 +9,11 @@ import {
 import { loadConfig } from './config.ts';
 import { applyMigrations, openDatabase } from './db/index.ts';
 import type { DatabaseHandle } from './db/index.ts';
+import { probeRagflow, readRagflowSettings } from './ragflow-proxy/index.ts';
 import { createTerminal, TerminalInputError } from './terminal.ts';
 import type { TerminalInput, TerminalOutput, TerminalSession } from './terminal.ts';
 
-const USAGE = 'Usage: admin create <email>';
+const USAGE = 'Usage: admin create <email> | probe ragflow';
 
 const SUCCESS_MESSAGES = {
   created: 'Administrator created',
@@ -64,6 +65,43 @@ function failureMessage(error: unknown, cancelled: boolean): string {
   return 'Administrator command failed';
 }
 
+/**
+ * Probes the saved RAGFlow read-only. It needs no terminal and registers no signal listener:
+ * there is no terminal state to restore, and every request ends at its own deadline.
+ */
+async function runProbe(
+  env: NodeJS.ProcessEnv,
+  output: Writable,
+  errorOutput: Writable,
+  open: (filename: string) => DatabaseHandle,
+): Promise<number> {
+  let database: DatabaseHandle | undefined;
+  let message = '';
+  try {
+    const config = loadConfig(env);
+    database = open(join(config.dataDir, 'platform.db'));
+    applyMigrations(database);
+    const settings = readRagflowSettings(database);
+    if (settings.baseURL === '' || settings.apiKey === '') {
+      message = 'RAGFlow is not configured';
+      return 1;
+    }
+    const passed = await probeRagflow(settings, (text) => {
+      output.write(text);
+    });
+    return passed ? 0 : 1;
+  } catch {
+    // Configuration and storage errors can quote paths or values; only the fixed text is written.
+    message = 'RAGFlow probe failed';
+    return 1;
+  } finally {
+    database?.close();
+    if (message !== '') {
+      errorOutput.write(`${message}\n`);
+    }
+  }
+}
+
 /** Runs the deployment command without starting HTTP or issuing a session cookie. */
 export async function runCli(
   args: readonly string[],
@@ -77,6 +115,9 @@ export async function runCli(
   if (args.length === 1 && args[0] === '--help') {
     output.write(`${USAGE}\n`);
     return 0;
+  }
+  if (args.length === 2 && args[0] === 'probe' && args[1] === 'ragflow') {
+    return runProbe(env, output, errorOutput, open);
   }
   let database: DatabaseHandle | undefined;
   let terminal: TerminalSession | undefined;

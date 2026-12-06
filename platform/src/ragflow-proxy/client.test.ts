@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import {
   RAGFLOW_RESULTS,
   RAGFLOW_TIMEOUT_MS,
+  listRagflowDatasetModels,
   listRagflowDatasets,
   listRagflowDocuments,
   ragflowVersion,
@@ -556,6 +557,44 @@ it('propagates an external cancellation while listing instead of classifying it'
   await expect(
     listRagflowDatasets({ baseURL: BASE, apiKey: KEY }, owner.signal, 60_000, send),
   ).rejects.toThrow();
+});
+
+it.each([
+  ['a model', 'BAAI/bge-m3@Builtin', 'BAAI/bge-m3@Builtin'],
+  ['a model of exactly 1024 UTF-8 bytes', '库'.repeat(341) + 'x', '库'.repeat(341) + 'x'],
+  ['no model', undefined, null],
+  ['a numeric model', 7, null],
+  ['an empty model', '', null],
+  ['a model over 1024 UTF-8 bytes', '库'.repeat(341) + 'xx', null],
+])(
+  'lists a dataset with %s as a valid row with its embedding model',
+  async (_label, model, expected) => {
+    const send = sender(() => new Response(listing([{ ...row(1), embedding_model: model }])));
+
+    const outcome = await listRagflowDatasetModels(
+      { baseURL: BASE, apiKey: KEY },
+      new AbortController().signal,
+      1_000,
+      send,
+    );
+
+    expect(outcome).toStrictEqual({
+      result: 'ok',
+      datasets: [{ id: ID(1), name: '库 1', embeddingModel: expected }],
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+  },
+);
+
+it('lists datasets without their embedding models', async () => {
+  const send = sender(
+    () => new Response(listing([{ ...row(1), embedding_model: 'BAAI/bge-m3@Builtin' }])),
+  );
+
+  expect(await list(send)).toStrictEqual({
+    result: 'ok',
+    datasets: [{ id: ID(1), name: '库 1' }],
+  });
 });
 
 const DATASET = 'd'.repeat(32);
