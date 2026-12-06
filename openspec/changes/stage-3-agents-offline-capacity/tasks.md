@@ -388,23 +388,26 @@ Required evidence (6.1–6.2):
 - ④ 命令行用例（`model-entry.integration.test.ts`）：
   - `:122-130` 的表改为断言 stderr 含 `Usage:`，并加这些行：`--agents=`、`--agents=office-writer,`、`--agents=,office-writer`、`--agents=office-writer,,office-general`、`--agents=Office-Writer`、`--agents=office_writer`、`--agents=../office-writer`、`--agents` `office-writer`（两个参数）、`--agents=office-writer` `--agents=office-general`、`--rerun=1` `--rerun=2`。其中现有的 `'unexpected'` 行和 `--rerun=1 --rerun=2` 今天会走到 `Reviewed operator source unavailable`（`:12` 放过第四个参数），是红；其余今天已经是用法错误，作保持证据。
   - 接受（红）：`--agents=office-writer`、`--agents=office-writer,office-general --rerun=1`、`--rerun=1 --agents=office-writer` 都走到 `Reviewed operator source unavailable`，stderr 不含 `Usage:`（同 `:132-140`）。前两行今天是用法错误（第三个参数不是 `--rerun`），是红；第三行今天已经通过（`:11-12` 放过第四个参数），只作保持证据。
-  - 签发前的版本、暂存和端到端检查（红）：临时 git 仓库建在 `realpath(mkdtemp(…))` 下（同 `ci-vps-owner-fixture.ts:206`；git 给出的仓库根与 owner 的 `process.cwd()` 必须一致，`ci-vps-owner.mjs:28`）。以真实的 `scripts/ci-vps-run.mjs` 运行，`cwd` 为临时仓库，`PATH` 只含一个指向 `/usr/bin/git` 的符号链接，不放假的 `gh`、`ssh`。表驱动三行：
-    - (a) 提交里的 `scripts/ci-vps-owner.mjs` 与本仓库不同 → stderr 含版本不一致消息。
-    - (b) owner 与本仓库逐字节相同，提交里没有 `plugins/office-agents/agents.json`，工作区里另有一个未提交的 `agents.json`（含 `office-unknown`）→ `Reviewed Agent selection unavailable`。
-    - (c) 端到端：提交 owner 的完整导入闭包的逐字副本——`scripts/ci-vps-owner.mjs`、`scripts/probe-browser-receipt.mjs`（owner 唯一的静态相对导入，`:6`；它自己只导入 Node 内置模块）、`scripts/model-agents.mjs`（动态导入；只导入 `node:fs`、`node:url`）——以及只含 `office-writer` 的 `plugins/office-agents/agents.json`；然后把工作区的 `agents.json` 改成含 `office-unknown`，不提交。运行 `--agents=office-unknown`，断言：退出 1；输出（前台转录的 `operator.log`）含 `MODEL_SELECTION_MESSAGES.unknownAgent`；`.run/ci-model/` 下恰有一个调用目录，其 `request.json` 含 `"agents":["office-unknown"]`；该目录没有 `result.json` 和 `invocation.json`。
+  - 签发前的版本、暂存和端到端检查（红）：临时 git 仓库建在 `realpath(mkdtemp(…))` 下（同 `ci-vps-owner-fixture.ts:206`；git 给出的仓库根与 owner 的 `process.cwd()` 必须一致，`ci-vps-owner.mjs:28`）。以真实的 `scripts/ci-vps-run.mjs` 运行，`cwd` 为临时仓库，`PATH` 只含一个指向 `/usr/bin/git` 的符号链接，不放假的 `gh`、`ssh`。表驱动四行，都运行 `--agents=office-writer`：
+    - (a) 只提交一份与本仓库不同的 `scripts/ci-vps-owner.mjs` → stderr 含版本不一致消息。
+    - (b) 提交 `scripts/ci-vps-owner.mjs` 和 `scripts/model-agents.mjs` 的逐字副本，不提交 `plugins/office-agents/agents.json`；工作区另有一个未提交的 `agents.json`（含 `office-writer`）→ `Reviewed Agent selection unavailable`。
+    - (b′) 提交 owner 的逐字副本和 (c) 的已提交清单，不提交 `scripts/model-agents.mjs` → `Reviewed Agent selection unavailable`。
+    - (c) 端到端：提交 owner 的完整导入闭包的逐字副本——`scripts/ci-vps-owner.mjs`、`scripts/probe-browser-receipt.mjs`（owner 唯一的静态相对导入，`:6`；它自己只导入 Node 内置模块）、`scripts/model-agents.mjs`（动态导入；只导入 `node:fs`、`node:url`）——以及 `plugins/office-agents/agents.json` = `{"agents":[{"id":"office-general"}]}`；然后把工作区的 `agents.json` 改成 `{"agents":[{"id":"office-general"},{"id":"office-writer"}]}`，不提交。断言：退出 1；输出（前台转录的 `operator.log`）含 `MODEL_SELECTION_MESSAGES.unknownAgent`；`.run/ci-model/` 下恰有一个调用目录，其 `request.json` 含 `"agents":["office-writer"]`；该目录没有 `result.json` 和 `invocation.json`。设计目的是让客户端的每一种误读都能通过客户端、进入 `prepare()`，从而有多条断言同时失败：工作区清单和正在运行的 checkout 的清单（`plugins/office-agents/agents.json` 今天是 `office-general`、`office-writer`）都含 `office-writer`，而 `office-writer` 在登记表里有用例（`model-agents.mjs:9-14`），所以读错清单的 owner 会通过全部检查。已提交的 id 不必有登记用例：真实登记表只有 `office-writer`，不存在「有用例又不是 `office-writer`」的 id；而 `selectModelAgents` 只对选中的 id 查 `noAgentCase`，`unknownAgent`（`:49`）先于 `noAgentCase`（`:51-52`）触发，正确行为下后者不会被走到。
 
-    (a)(b) 退出 1，临时仓库里没有 `.run`。三行今天都是用法错误。不需要假的 `gh`、`git`、`ssh`：(c) 的拒绝发生在 owner 的任何外部命令之前；变异后 owner 若进入 `prepare()`，`git rev-parse`（`:208`）在本地成功，接着 `gh api`（`:210`）因 `PATH` 里没有 `gh` 而失败，早于第一个 `ssh`（`:214`），`finally` 写出 `result.json`，用例失败，整个过程不联网。
+    (a)(b)(b′) 退出 1，临时仓库里没有 `.run`。四行今天都是用法错误。不需要假的 `gh`、`git`、`ssh`：(c) 的拒绝发生在 owner 的任何外部命令之前；变异后 owner 若进入 `prepare()`，`git rev-parse`（`:208`）在本地成功，接着 `gh api`（`:210`）因 `PATH` 里没有 `gh` 而失败，早于第一个 `ssh`（`:214`），`finally` 写出 `result.json`，用例失败，整个过程不联网。
 
 - ⑤ 变异：一次性、不提交，每个跑对应的测试命令，红输出贴进 PR。
-  - M1 去掉绑定（`approved` 不加 `agents`）→ ② 的绑定用例失败。worker 侧由 ③「字段缺失」一行保证不会退化为全部。
-  - M2 接受未知标识（owner 只查形状，不调用 `selectModelAgents`）→ ② 的三行标识拒绝失败。
-  - M3 跳过重复检查（owner 用 `[...new Set(agents)]` 校验并绑定）→ ② 的 `duplicateAgent` 行失败。
-  - M4 受信端不按能力（驱动参数改为 `['test:model', ...(process.env.DSH_TEAM_MODEL_AGENTS?.split(',') ?? [])]`；驱动脚本在 `loadEnvFile` 之后，能读到环境文件里的值）→ ③「只按能力运行」失败。
-  - M5 空选择放宽为全部，分三处各做一次：(a) owner 改用 `agents?.length` 判断 → ② 的 `[]` 行失败；(b) worker 把 `[]` 当 `null` → ③ 的 `[]` 行失败；(c) 命令行把 `--agents=` 当作没有旗标 → ④ 的该行失败。
-  - M6 去掉版本一致检查 → ④ 的 (a) 行失败。
-  - M7 客户端不把 `agents` 写进 `request.json` → owner 绑定 `null` 并进入 `prepare()`，④ (c) 行的 `request.json`、消息和「没有 `result.json`」三条断言失败。
-  - M8 客户端读工作区的 `agents.json`，而不是 `git show <sha>:` → 暂存的清单含 `office-unknown`，owner 接受，④ (c) 行失败；(b) 行也失败（不再报暂存不可用）。
-  - M9 owner 不做 `MODEL_AGENT_ID` 检查 → ② 的 `office_bad` 行得到 `noAgentCase`，失败。
+  - M1 去掉绑定（`approved` 不加 `agents`）→ ② 绑定用例的 `approval.agents` 断言失败（`undefined`）。worker 侧由 ③「字段缺失」一行保证不会退化为全部。
+  - M2 接受未知标识（owner 只查形状，不调用 `selectModelAgents`）→ ② 的 `unknownAgent`、`duplicateAgent`、`noAgentCase` 三行进入 `prepare()`：消息、`result` 不存在、`approval` 不存在三条断言失败（`office_bad` 行仍被 `MODEL_AGENT_ID` 拒绝）。
+  - M3 跳过重复检查（owner 用 `[...new Set(agents)]` 校验并绑定）→ ② 的 `duplicateAgent` 行进入 `prepare()`：消息、`result` 不存在、`approval` 不存在三条断言失败。
+  - M4 受信端不按能力（驱动参数改为 `['test:model', ...(process.env.DSH_TEAM_MODEL_AGENTS?.split(',') ?? [])]`；驱动脚本在 `loadEnvFile` 之后，能读到环境文件里的值）→ ③「只按能力运行」的 `args` 断言失败（得到 `['test:model','office-general']`）。
+  - M5 空选择放宽为全部，分三处各做一次：(a) owner 改用 `agents?.length` 判断 → ② 的 `[]` 行绑定 `null` 并进入 `prepare()`，消息和 `result` 不存在两条断言失败；(b) worker 把 `[]` 当 `null` → ③ 的 `[]` 行的 `phase`、`execution`、`calls` 三条断言失败；(c) 命令行把 `--agents=` 当作没有旗标 → ④ 该行走到 `Reviewed operator source unavailable`，`Usage:` 断言失败。
+  - M6 去掉版本一致检查 → ④ (a) 行改报 `Reviewed Agent selection unavailable`（提交里没有 `model-agents.mjs`），消息断言失败。
+  - M7 客户端不把 `agents` 写进 `request.json` → owner 绑定 `null`，进入 `prepare()`，在 `gh api` 失败后写出 `result.json`：④ (c) 行的 `request.json`、消息、没有 `result.json` 三条断言失败。
+  - M8 客户端读临时仓库工作区的 `agents.json`，而不是 `git show <sha>:` → 暂存清单含 `office-writer`，owner 通过全部检查并进入 `prepare()`：④ (c) 行的消息、没有 `result.json` 两条断言失败；(b) 行暂存成功，随后因提交里没有 `probe-browser-receipt.mjs` 而以 `Reviewed receipt writer unavailable` 失败：消息断言失败；这次读取今天在 `mkdir` 之后（`ci-vps-run.mjs:31`），位置不变时没有 `.run` 的断言也失败。
+  - M8′ 客户端按自己的模块 URL 读正在运行的 checkout 的清单（同 `model-agents.mjs:24` 的写法）→ 与 M8 相同，那份清单也含 `office-writer`：(c) 和 (b) 失败的断言同 M8。
+  - M8″ 客户端从正在运行的 checkout 暂存 `model-agents.mjs`，而不是 `git show <sha>:` → (b′) 行暂存成功，随后同样以 `Reviewed receipt writer unavailable` 失败：消息断言失败（没有 `.run` 的断言是否也失败，同 M8 的说明）。
+  - M9 owner 不做 `MODEL_AGENT_ID` 检查 → ② 的 `office_bad` 行得到 `noAgentCase`，只有消息断言失败（仍是顶层拒绝，`result` 不存在）。
 - ⑥ 绿：① 的命令通过；`pnpm check` 退出 0。
 - ⑦ giap-vps：改的不是文档，所以受信父会话在冻结的 head 上跑 `pnpm lane:vps <label> <sha> <branch>` 和 `pnpm lane:vps:post <pr> <label>`。
 - ⑧ 真实模型（必需，做法同 #868）：
@@ -421,6 +424,9 @@ Required evidence (6.1–6.2):
   - 本块先作为 docs-only fixture PR 合入（父会话决定，先例 #866、#879），实现另开 PR，只含实现和测试。实现 PR 的 `scripts/pr-diff-lines.sh origin/main HEAD` 不超过 400，超出就停下报告，不加豁免标签。估算：`ci-vps-run.mjs` 约 35、owner 约 14、worker 约 10、`model-agents.mjs` 约 3、三个夹具约 35、三个测试文件约 175、README 约 8，合计约 280，按 25% 超支约 350。
   - `## Runtime evidence` 写 ①–⑧ 的命令、退出码和相关输出。
   - 写明没有测试的部分：真实 Actions 路径上读不懂的能力（只有夹具证明）；对真实旧 SHA 的版本错配（只有临时仓库证明）；`--rerun` 与 `--agents` 同用的真实运行；`serve` 收据的 `command` 改动（只由 ⑧ 的 Actions 日志证明）。
+  - 残余风险，实现 PR 的 Risk 段写明：
+    - N1：改动前的旧客户端接受 `<sha> <ref> --rerun=<n> --agents=<ids>`，它不检查第四个参数（`ci-vps-run.mjs:7,12`），会悄悄丢掉 `--agents`；新 owner 收到没有 `agents` 的请求，绑定 `null`，运行全部。版本一致检查拦不住，因为它在新客户端里。⑧ 通过 `invocation.json` 的 `approval.agents` 发现这种情况；按 ⑧ 的要求，从 `<sha>` 的 checkout 运行就是新客户端。
+    - 版本一致检查只比较 owner。这之所以够用，是因为 worker 和 owner 在同一 PR 里改动，owner 又从同一 SHA 归档 worker（`ci-vps-owner.mjs:256-277`），owner 相同就意味着 worker 是同一版本。
 
 Non-goals (6.1–6.2): 改 `model.yml` 或任何 workflow；改 OIDC 身份校验或 `VpsApproval`；给能力加哈希或签名；owner 拒绝后前台的失败文字（今天的无效请求同样以读不到 `result.json` 结束）；worker 按清单再校验（由 checkout 里的 `pnpm test:model` 做）；5.3 的花费规则文档；改 `selectModelAgents` 或它的消息；为不满足 `MODEL_AGENT_ID` 的标识开通道（`lint:pr` 已拒绝这种清单）；对早于本改动的 SHA 使用 `--agents`（被版本一致检查拒绝）；前台对 `result.json` 的事后选择核对；改 `check-pr-range.sh` 的文法副本。
 Review focus (6.1–6.2): 每条拒绝是否都在 owner 的第一条外部命令之前（② 的 `result` 不存在）；空选择、缺字段和非数组在三层是否都被拒绝，而不是变成全部；worker 是否只用 `:237` 读出的值，驱动参数是否逐项来自能力；嵌进驱动脚本的 `JSON.stringify` 是否安全（标识已满足文法）；版本一致检查是否在 `mkdir` 之前、是否只在带 `--agents` 时生效；不带旗标时请求、外部命令序列和驱动参数是否逐字不变；消息是否只来自 `MODEL_SELECTION_MESSAGES`；受信文件表是否只多了 `scripts/model-agents.mjs`；owner 是否用暂存副本的 `MODEL_AGENT_ID` 先检查再绑定；`approval()` 的新检查同时作用于 `execute`（`ci-vps-worker.ts:237`）、`watch`（`:521`）和 `serve`（`:326`），三者共用同一份解析，合法能力在三处都必须通过，不合法的在三处都失败。
