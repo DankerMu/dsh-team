@@ -37,27 +37,36 @@ function next(name, values) {
   return values[Math.min(index, values.length - 1)];
 }
 
-const imageTag = (role) => join(state, 'images', role);
-const roleOf = (tag) => tag.slice(tag.lastIndexOf(':') + 1);
+// buildx takes its role from the -f Dockerfile and needs it and ../source.tar relative to its
+// cwd, so only the extracted source/ works; later calls find the image by its tag.
+const DOCKERFILES = {
+  'platform/Dockerfile': 'platform',
+  'images/dsh-user/Dockerfile': 'user',
+  'images/browser-verification/Dockerfile': 'browser',
+};
+const imageFile = (tag) => join(state, 'images', encodeURIComponent(tag));
 
 function localDocker() {
   const tag = args.at(-1) ?? '';
   if (args[0] === 'buildx') {
-    const tagged = args[args.indexOf('-t') + 1];
-    if (scenario.buildFail === roleOf(tagged)) return fail('ERROR: failed to solve: exit code 1');
+    const dockerfile = args[args.indexOf('-f') + 1] ?? '';
+    const role = DOCKERFILES[dockerfile];
+    if (!role || !existsSync(dockerfile) || !existsSync('../source.tar'))
+      return fail(`ERROR: no ${dockerfile} and ../source.tar in ${process.cwd()}`);
+    if (scenario.buildFail === role) return fail('ERROR: failed to solve: exit code 1');
     mkdirSync(join(state, 'images'), { recursive: true });
-    return writeFileSync(imageTag(roleOf(tagged)), tagged);
+    return writeFileSync(imageFile(args[args.indexOf('-t') + 1]), role);
   }
+  if (!existsSync(imageFile(tag))) return fail(`Error: No such image: ${tag}`);
   if (args[0] === 'save') {
-    copyFileSync(scenario.oci[roleOf(tag)], args[args.indexOf('-o') + 1]);
+    copyFileSync(scenario.oci[readFileSync(imageFile(tag), 'utf8')], args[args.indexOf('-o') + 1]);
     return undefined;
   }
-  if (!existsSync(imageTag(roleOf(tag)))) return fail(`Error: No such image: ${tag}`);
   if (args[0] === 'image' && args[1] === 'inspect') {
     const id = createHash('sha256').update(tag).digest('hex');
     return out(`sha256:${id}|linux/amd64\n`);
   }
-  rmSync(imageTag(roleOf(tag)));
+  rmSync(imageFile(tag));
   return out(`Untagged: ${tag}\n`);
 }
 

@@ -312,6 +312,8 @@ export interface Lane {
   sha: string;
   remote: string;
   state: string;
+  /** The fake tools directory, for children that are not the lane. */
+  bin: string;
   runDir: (label: string) => string;
   scenario: (change: (scenario: Scenario) => void) => Promise<void>;
   gh: (change: (state: GhState) => void) => Promise<void>;
@@ -416,6 +418,7 @@ async function setUpLane(root: string, options: LaneOptions): Promise<Lane> {
     sha,
     remote,
     state,
+    bin,
     secret,
     local,
     runDir: (label) => join(repo, '.run', 'vps-lane', label),
