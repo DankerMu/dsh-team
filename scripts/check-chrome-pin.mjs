@@ -36,8 +36,9 @@ for (const file of new Set(listed.stdout.split('\0'))) {
       problems.push(`  ${file}  does not name the pinned Chrome ${CHROME_VERSION}`);
     continue;
   }
+  // Backslashes are dropped first, so a regex-escaped copy counts too.
   text.split('\n').forEach((line, index) => {
-    if (line.includes(CHROME_VERSION))
+    if (line.replaceAll('\\', '').includes(CHROME_VERSION))
       problems.push(`  ${file}:${String(index + 1)}  copies the Chrome pin ${CHROME_VERSION}`);
   });
 }

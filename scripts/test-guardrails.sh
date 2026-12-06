@@ -1126,6 +1126,17 @@ writeFileSync(path, readFileSync(path, 'utf8').replaceAll(process.env.PIN, '1.0.
 NODE
 expect_reject "Chrome pin (stale listed document)" "platform/AGENTS.md  does not name the pinned Chrome" \
   pnpm lint:chrome-pin
+PIN="$pin" node --input-type=module <<'NODE'
+import { appendFileSync } from 'node:fs';
+const escaped = process.env.PIN.replaceAll('.', '\\.');
+appendFileSync('scripts/probe-dsh-api-cdp.mjs', `export const OLD = /^(?:HeadlessChrome|Chrome)\\/${escaped}$/;\n`);
+NODE
+expect_reject "Chrome pin (regex-escaped copy)" "scripts/probe-dsh-api-cdp.mjs:" pnpm lint:chrome-pin
+printf 'Chrome %s\n' "$pin" >scripts/pin-note.txt
+expect_reject "Chrome pin (new untracked file)" "scripts/pin-note.txt:1" pnpm lint:chrome-pin
+rm images/browser-verification/Dockerfile
+expect_reject "Chrome pin (listed document deleted)" \
+  "images/browser-verification/Dockerfile  is listed as a pin document but is missing" pnpm lint:chrome-pin
 
 echo "export   const   spaced=1" >platform/src/spaced.ts
 expect_reject "format (unformatted file)" "platform/src/spaced.ts" pnpm fmt:check
