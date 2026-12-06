@@ -227,6 +227,13 @@ it('retains an unconfirmed helper and fences later reset/start after cleanup fai
   await expect(owner.restoreUserProfiles(input)).rejects.toThrow('cleanup unconfirmed');
   expect(daemon.requests.length).toBe(count);
   expect(daemon.containers.has(START_HELPER)).toBe(true);
+  await expect(
+    owner.removeUserResources({
+      userId: START_USER,
+      managedConfigDir: input.config.managedConfigDir,
+    }),
+  ).rejects.toHaveProperty('reason', 'lifecycle-unsettled');
+  expect(daemon.requests.length).toBe(count);
 });
 
 it('fences later starts when submitted helper creation has no trustworthy result or absence proof', async () => {
@@ -313,4 +320,24 @@ it('settles a daemon-accepted create response before cancellation cleanup and qu
   expect(restored.reason).toBeInstanceOf(Error);
   expect(next.value).toMatchObject({ outcome: 'starting' });
   expect(daemon.containers.has(START_HELPER)).toBe(false);
+});
+
+it('a removal queued behind a restore reads the unsettled-helper marker in its own slot', async () => {
+  const { owner, input, daemon } = await fixture();
+  daemon.overrides.set(`DELETE /containers/${START_HELPER}?force=true`, { status: 500 });
+
+  const mark = daemon.requests.length;
+  const restored = owner.restoreUserProfiles(input);
+  const removed = owner
+    .removeUserResources({ userId: START_USER, managedConfigDir: input.config.managedConfigDir })
+    .catch((error: unknown) => error);
+
+  await expect(restored).rejects.toThrow('cleanup unconfirmed');
+  expect(await removed).toHaveProperty('reason', 'lifecycle-unsettled');
+  expect(
+    daemon.requests
+      .slice(mark)
+      .filter(({ method, path }) => method === 'DELETE' && /^\/(volumes|networks)\//.test(path)),
+  ).toEqual([]);
+  expect(daemon.containers.has(START_HELPER)).toBe(true);
 });

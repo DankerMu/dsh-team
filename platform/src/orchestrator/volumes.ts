@@ -1,6 +1,6 @@
 import type { DockerClient } from './client.ts';
 
-function assertUserVolume(document: unknown, name: string, userId: string): void {
+export function assertUserVolume(document: unknown, name: string, userId: string): void {
   if (
     typeof document !== 'object' ||
     document === null ||

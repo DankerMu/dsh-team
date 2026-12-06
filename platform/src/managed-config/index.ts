@@ -2,6 +2,6 @@ export { generateManagedConfig, hasCompleteModelSettings, ONLYOFFICE } from './g
 export type { ManagedConfigInput, ManagedConfigResult, ManagedOffice } from './generate.ts';
 export { hasCompleteModelSnapshot, modelSnapshot } from './model-settings.ts';
 export type { ModelSnapshot } from './model-settings.ts';
-export { writeManagedConfig } from './write.ts';
+export { removeManagedConfig, writeManagedConfig } from './write.ts';
 export { ProfileIncompatibleError, readManagedComposition } from './read.ts';
 export type { ManagedComposition } from './read.ts';

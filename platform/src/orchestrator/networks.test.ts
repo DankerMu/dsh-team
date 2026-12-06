@@ -583,6 +583,15 @@ it('loss of an accepted create response reports uncertainty and never adopts or 
   expect(state()).toEqual(before);
   await expect(uncertainOwner.reconcile()).rejects.toThrow('Instance reconciliation failed');
   expect(state()).toEqual(before);
+  const observed = structuredClone(fixture.daemon.requests);
+  await expect(
+    uncertainOwner.removeUserResources({
+      userId: START_USER,
+      managedConfigDir: input.config.managedConfigDir,
+    }),
+  ).rejects.toHaveProperty('reason', 'lifecycle-unsettled');
+  expect(state()).toEqual(before);
+  expect(fixture.daemon.requests).toEqual(observed);
 });
 
 it('a definite daemon create rejection remains an explicit failure without transport-uncertainty or compensation', async () => {
@@ -605,4 +614,36 @@ it('a definite daemon create rejection remains an explicit failure without trans
       ({ method, path }) => method === 'DELETE' && path.startsWith('/networks'),
     ),
   ).toBe(false);
+});
+
+it('a removal queued behind a start reads the unconfirmed-network marker in its own slot', async () => {
+  const client: typeof fixture.client = {
+    ...fixture.client,
+    async json(method, path, body, signal, maxBytes) {
+      const response = await fixture.client.json(method, path, body, signal, maxBytes);
+      if (method === 'POST' && path === '/networks/create')
+        throw new Error('fixture transport response lost');
+      return response;
+    },
+  };
+  const queued = createOrchestrator({
+    client,
+    database,
+    config: { upstreamMode: 'published-loopback', platformContainerName: 'dsh-team-platform' },
+  });
+
+  const mark = fixture.daemon.requests.length;
+  const started = queued.startUserContainer(input);
+  const removed = queued
+    .removeUserResources({ userId: START_USER, managedConfigDir: input.config.managedConfigDir })
+    .catch((error: unknown) => error);
+
+  await expect(started).rejects.toThrow('network creation outcome unconfirmed');
+  expect(await removed).toHaveProperty('reason', 'lifecycle-unsettled');
+  expect(
+    fixture.daemon.requests
+      .slice(mark)
+      .filter(({ method, path }) => method === 'DELETE' && /^\/(volumes|networks)\//.test(path)),
+  ).toEqual([]);
+  expect(owned().Containers).toEqual({});
 });

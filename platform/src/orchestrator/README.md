@@ -43,6 +43,12 @@ Moved verbatim from the root `AGENTS.md`; normative behaviour lives in the OpenS
 
 - Exact indexed-container404 plus unchanged account/instance snapshot emits the owner's typed verified-absence observation before replacement image/composition work. Only that matching old identity becomes pending/non-routable; a failed replacement retains the exceptional receipt even for a formerly running row. Gateway and status use the same observation. Generic inspect failures do not invalidate healthy running reuse, and different replacement/sibling identities remain independent.
 
+## User resource removal
+
+- Task34.1 (#837): `InstanceService.removeUserResources(userId)` is the only deletion entry; it refuses while the service is closing (`Instance service unavailable`) or a start, stop or reset for the user is in flight (`lifecycle-unsettled`), then runs in the user's owner FIFO slot (`user-resources.ts`). Owner-lifetime network-creation or home-helper uncertainty also refuses as `lifecycle-unsettled`.
+- Checks issue only `GET`s, in order: creation attempt row (`creation-attempt`); `dsh-team-home-<id>` and `dsh-team-work-<id>` by exact name with the exact `dsh-team.user` label (`owner-mismatch`); any container labelled for the user, stopped or created included (`container-present`); `dsh-team-net-<id>` owned per `inspectedNetwork` (`owner-mismatch`) with no endpoint and no recorded Document Server (`network-endpoints`). Every refusal is a `UserResourcesRefusedError` raised before the first deletion; only a 404 counts as absent.
+- Deletion then targets only what the checks found: the volumes by exact name without `force`, the bridge by the captured ID through `deleteEmptyUserNetwork`, each read back to 404, then the managed overlay file. One 10-second deadline bounds every Docker request. Any other failure is the fixed `User resource removal failed` after a possible prefix of that order; a retry re-checks and deletes only what remains. Serialization holds only within the service process that owns the `InstanceService`.
+
 ## Instance mounts
 
 - Every employee container has exactly three mounts: the `dsh-team-home-<user>` volume at `/data/home`, the `dsh-team-work-<user>` volume at `/data/work`, and the read-only managed overlay bind at `/managed/patch.yml`.

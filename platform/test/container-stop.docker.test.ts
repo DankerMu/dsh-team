@@ -1,10 +1,11 @@
+import { existsSync, readFileSync } from 'node:fs';
 import { arch, platform } from 'node:os';
 import { dirname, join } from 'node:path';
 import { expect, it } from 'vitest';
 import { applyMigrations, openDatabase } from '../src/db/index.ts';
 import type { DatabaseHandle } from '../src/db/index.ts';
 import { createOrchestrator } from '../src/orchestrator/index.ts';
-import type { StartUserContainerInput } from '../src/orchestrator/index.ts';
+import type { Orchestrator, StartUserContainerInput } from '../src/orchestrator/index.ts';
 import { START_MODEL } from './container-start-fixture.ts';
 import { inspect, record, startupClient } from './container-start-docker-fixture.ts';
 import { isAbsentResource } from './docker-command.ts';
@@ -124,6 +125,52 @@ function assertStarted(
   );
 }
 
+function bridgeId(container: Record<string, unknown>, userId: string): unknown {
+  return record(record(record(container.NetworkSettings).Networks)[`dsh-team-net-${userId}`])
+    .NetworkID;
+}
+
+/** After A's idle stop, A is removed; running B is refused by the real label filter and stays unchanged. */
+async function removalPhase(
+  lifecycle: UserImageLifecycle,
+  requests: readonly { method: string; path: string }[],
+  remove: Orchestrator['removeUserResources'],
+  userId: string,
+  siblingId: string,
+): Promise<void> {
+  const overlay = (id: string) => join(lifecycle.overlayDirectory, `${id}.patch.yml`);
+  const mutations = (from: number) => requests.slice(from).filter(({ method }) => method !== 'GET');
+  const sibling = () => inspect(lifecycle, `dsh-team-u-${siblingId}`);
+  const siblingVolumes = volumes(lifecycle, siblingId);
+  const siblingBridge = bridgeId(sibling(), siblingId);
+  const siblingStartedAt = record(sibling().State).StartedAt;
+  const siblingOverlay = readFileSync(overlay(siblingId));
+  expect(existsSync(overlay(userId))).toBe(true);
+  const refused = requests.length;
+  await expect(
+    remove({ userId: siblingId, managedConfigDir: lifecycle.overlayDirectory }),
+  ).rejects.toHaveProperty('reason', 'container-present');
+  expect(mutations(refused)).toEqual([]);
+  const removed = requests.length;
+  await remove({ userId, managedConfigDir: lifecycle.overlayDirectory });
+  expect(mutations(removed)).toEqual([
+    { method: 'DELETE', path: `/volumes/dsh-team-home-${userId}` },
+    { method: 'DELETE', path: `/volumes/dsh-team-work-${userId}` },
+  ]);
+  for (const name of [`dsh-team-home-${userId}`, `dsh-team-work-${userId}`])
+    expect(
+      isAbsentResource(lifecycle.command(['volume', 'inspect', name], 15_000), 'volume', name),
+    ).toBe(true);
+  expect(existsSync(overlay(userId))).toBe(false);
+  expect(volumes(lifecycle, siblingId)).toEqual(siblingVolumes);
+  expect(bridgeId(sibling(), siblingId)).toBe(siblingBridge);
+  expect(record(sibling().State).StartedAt).toBe(siblingStartedAt);
+  expect(readFileSync(overlay(siblingId))).toEqual(siblingOverlay);
+  const repeated = requests.length;
+  await remove({ userId, managedConfigDir: lifecycle.overlayDirectory });
+  expect(mutations(repeated)).toEqual([]);
+}
+
 async function retirementScenario(lifecycle: UserImageLifecycle): Promise<string> {
   const identity = lifecycle.runId.replaceAll('-', '');
   const userId = identity.slice(0, 12);
@@ -132,8 +179,8 @@ async function retirementScenario(lifecycle: UserImageLifecycle): Promise<string
   const database = openDatabase(
     join(dirname(lifecycle.overlayDirectory), 'retirement-platform.db'),
   );
-  const { client } = startupClient(lifecycle);
-  const { startUserContainer, stopUserContainer } = createOrchestrator({
+  const { client, requests } = startupClient(lifecycle);
+  const { startUserContainer, stopUserContainer, removeUserResources } = createOrchestrator({
     client,
     database,
     config: { upstreamMode: 'published-loopback', platformContainerName: 'dsh-team-platform' },
@@ -225,6 +272,8 @@ async function retirementScenario(lifecycle: UserImageLifecycle): Promise<string
     expect(
       database.prepare('SELECT * FROM audit_events WHERE target = ? ORDER BY id').all(siblingId),
     ).toEqual(siblingEvents);
+    await stopUserContainer({ userId, reason: 'idle' });
+    await removalPhase(lifecycle, requests, removeUserResources, userId, siblingId);
     return JSON.stringify({
       stoppedReason: 'idle',
       oldContainerAbsent: true,
@@ -233,6 +282,7 @@ async function retirementScenario(lifecycle: UserImageLifecycle): Promise<string
       exactUid1001Contents: true,
       stableHostname: true,
       siblingUnchanged: true,
+      removal: true,
     });
   } finally {
     database.close();
@@ -253,6 +303,7 @@ it('preserves exact uid1001 state and workspace files across production stop/del
         exactUid1001Contents: true,
         stableHostname: true,
         siblingUnchanged: true,
+        removal: true,
       });
     },
     undefined,
