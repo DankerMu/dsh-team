@@ -183,7 +183,7 @@ pnpm test:stack
 | 用例计数 | vitest 报告的文件数与用例数，以及用例打印的 `stackEvidence` 行 |
 | 清理 | 运行目录已删除；带 `dsh-team.test-run` 标签的容器、网络、卷为 0；名字以 `dsh-team-` 开头的容器、网络、卷清单与运行前逐行相同（覆盖只带 `dsh-team.user` 的员工实例资源；`docker … --filter name=` 是子串匹配，按名字前缀筛选时容器用 `docker ps -a --format '{{.Names}}'`、网络和卷用 `--format '{{.Name}}'`，再加 `grep '^dsh-team-'`）；带运行标签的镜像清单与运行前相同；用例已断言 Document Server 容器的匿名卷在退休后不存在，运行前后的全部卷清单（`docker volume ls -q`）也逐行相同 |
 | RAGFlow 测试栈 | 运行前后的 6 个 `ragflow-rc2-*` 容器 ID、状态与数据卷清单一致；只有 `ragflow-cpu` 的 `StartedAt` 和重启次数因用例自己的停启而改变（`docker start` 把重启次数清零），其他 5 个容器逐行一致 |
-| 代理 | 用例打印的 `stackEvidence.proxy`：停机期间四个接口与测试连接的结果、恢复后的版本、种子库数、文件数、检索结果与片段数、剔除数、改阈值后的结果 |
+| 代理 | 用例打印的 `stackEvidence.proxy`：停机期间四个接口（版本、知识库、文件列表、检索；#762 的文件预览不在其中）与测试连接的结果、恢复后的版本、种子库数、文件数、检索结果与片段数、剔除数、改阈值后的结果 |
 | 知识库面板 | 用例打印的 `stackEvidence.panel`：未配置、停机、恢复后各步（含文件预览与预览失败）的状态名、库数、文件数与截图名；面板会话的控制台错误、页面错误、失败请求与对外请求都是 0；页面资源秘密扫描通过（用例失败时只报针的种类与路径） |
 | 检索范围控件 | 用例打印的 `stackEvidence.scope`：各步的按钮文字、选择的库数、快照的库数与截图名（`scope-default.png`、`scope-running.png`、`scope-restored.png`）；范围会话的控制台错误、页面错误、失败请求与对外请求都是 0；provider 的 `forbiddenRequests` 为 0 |
 | 检索工具 | 用例打印的 `stackEvidence.search`：子 Agent 检索的结局、片段数、来源库名（取自原生历史）、剔除数、各步耗时与截图名（`search-sources.png`，子 Agent 视图里恰有一张展开的检索卡片）；provider 计数 `delegations` 与 `searches` 各为 1，`forbiddenRequests` 为 0；检索会话的控制台错误、页面错误、失败请求与对外请求都是 0 |
