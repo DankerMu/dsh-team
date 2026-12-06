@@ -17,7 +17,7 @@ import type * as FsPromises from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { generateManagedConfig, writeManagedConfig } from './index.ts';
+import { generateManagedConfig, removeManagedConfig, writeManagedConfig } from './index.ts';
 import type { ManagedConfigInput, ManagedConfigResult } from './index.ts';
 
 const USER_ID = 'abc123def456';
@@ -658,5 +658,54 @@ describe('writeManagedConfig', () => {
       releaseSecond?.();
       await settled;
     }
+  });
+});
+
+describe('removeManagedConfig', () => {
+  let dir = '';
+  beforeEach(() => {
+    resetFsFault();
+    dir = mkdtempSync(join(tmpdir(), 'dsh-team-managed-config-'));
+  });
+  afterEach(() => {
+    resetFsFault();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('deletes the user overlay that writeManagedConfig published and leaves other files', async () => {
+    const destination = await writeManagedConfig(dir, USER_ID, OLD_DOCUMENT);
+    writeFileSync(join(dir, `${SENTINEL_ID}.patch.yml`), SENTINEL_DOCUMENT);
+
+    await removeManagedConfig(dir, USER_ID);
+
+    expect(existsSync(destination)).toBe(false);
+    expect(readdirSync(dir)).toEqual([`${SENTINEL_ID}.patch.yml`]);
+  });
+
+  it('succeeds when the user overlay is already absent', async () => {
+    await expect(removeManagedConfig(join(dir, 'missing-root'), USER_ID)).resolves.toBeUndefined();
+  });
+
+  it.each(['../escape0000', 'ABCDEFGHIJKL', 'abc123def45'])(
+    'rejects user id %j without touching the directory',
+    async (userId) => {
+      writeFileSync(join(dir, `${SENTINEL_ID}.patch.yml`), SENTINEL_DOCUMENT);
+
+      await expect(removeManagedConfig(dir, userId)).rejects.toThrow(
+        'user id must be 12 lowercase ASCII letters or digits',
+      );
+
+      expect(readdirSync(dir)).toEqual([`${SENTINEL_ID}.patch.yml`]);
+      expect(fsFault.calls).not.toContain('unlink');
+    },
+  );
+
+  it('propagates an unlink failure other than absence', async () => {
+    const destination = await writeManagedConfig(dir, USER_ID, OLD_DOCUMENT);
+    fsFault.failUnlink = true;
+
+    await expect(removeManagedConfig(dir, USER_ID)).rejects.toThrow('unlink failed');
+
+    expect(existsSync(destination)).toBe(true);
   });
 });

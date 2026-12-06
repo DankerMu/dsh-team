@@ -5,6 +5,10 @@ import {
   configureInstanceModel as configure,
 } from '../../test/instance-fixture.ts';
 import { writeSettings } from '../db/index.ts';
+import { existsSync } from 'node:fs';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { UserResourcesRefusedError } from './index.ts';
 
 it('observes current model completeness and canonical capacity without Docker or durable invented states', async () => {
   const f = await fixture();
@@ -598,5 +602,90 @@ it('reports one user database failure before another held lifecycle settles and 
     } finally {
       vi.useRealTimers();
     }
+  }
+});
+
+it('admits no removal after close', async () => {
+  const f = await fixture();
+  try {
+    await f.service.close();
+
+    const error = await f.service
+      .removeUserResources(START_USER)
+      .catch((caught: unknown) => caught);
+
+    expect(error).not.toBeInstanceOf(UserResourcesRefusedError);
+    expect(error).toHaveProperty('message', 'Instance service unavailable');
+    expect(f.daemon.requests).toEqual([]);
+  } finally {
+    await f.close();
+  }
+});
+
+it('refuses removal as lifecycle-unsettled while a start is in flight', async () => {
+  const f = await fixture();
+  const gate = startupBarrier();
+  try {
+    configure(f.database);
+    f.beforeRequest(async (method, path) => {
+      if (method === 'GET' && path.startsWith('/images/')) await gate.hold();
+      return undefined;
+    });
+    const started = f.service.start(START_USER).catch(() => undefined);
+    await gate.reached;
+    const count = f.daemon.requests.length;
+
+    const error = await f.service
+      .removeUserResources(START_USER)
+      .catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(UserResourcesRefusedError);
+    expect(error).toHaveProperty('reason', 'lifecycle-unsettled');
+    expect(f.daemon.requests.length).toBe(count);
+    gate.release();
+    await started;
+  } finally {
+    gate.release();
+    await f.close();
+  }
+});
+
+it.each(['stop', 'reset'])(
+  'refuses removal as lifecycle-unsettled while a %s is in flight',
+  async (operation) => {
+    const f = await fixture();
+    try {
+      const pending = (
+        operation === 'stop'
+          ? f.service.stop(START_USER, 'admin')
+          : f.service.resetConfig(START_USER, () => undefined)
+      ).catch(() => undefined);
+
+      const error = await f.service
+        .removeUserResources(START_USER)
+        .catch((caught: unknown) => caught);
+
+      expect(error).toBeInstanceOf(UserResourcesRefusedError);
+      expect(error).toHaveProperty('reason', 'lifecycle-unsettled');
+      await pending;
+    } finally {
+      await f.close();
+    }
+  },
+);
+
+it('removes through the owner with the configured managed overlay directory', async () => {
+  const f = await fixture();
+  try {
+    const overlay = join(f.root, 'managed', `${START_USER}.patch.yml`);
+    await mkdir(join(f.root, 'managed'));
+    await writeFile(overlay, 'managed overlay\n');
+
+    await f.service.removeUserResources(START_USER);
+
+    expect(existsSync(overlay)).toBe(false);
+    expect(f.daemon.requests.every(({ method }) => method === 'GET')).toBe(true);
+  } finally {
+    await f.close();
   }
 });

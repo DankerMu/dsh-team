@@ -8,6 +8,7 @@ import type { DockerClient } from './client.ts';
 import { createOrchestrator } from './orchestrator.ts';
 import type { GetUserActivity, RuntimeRow } from './idle.ts';
 import { readCreationAttempt } from './creation-attempt.ts';
+import { UserResourcesRefusedError } from './user-resources.ts';
 
 type InstanceStatus = 'running' | 'stopped' | 'starting' | 'full' | 'error' | 'unconfigured';
 interface InstanceState {
@@ -34,6 +35,7 @@ export interface InstanceService {
   readonly flushActivity: (phase?: 'shutdown') => Promise<void>;
   readonly checkIdle: (getActivity: GetUserActivity) => Promise<void>;
   readonly close: () => Promise<void>;
+  readonly removeUserResources: (userId: string) => Promise<void>;
 }
 interface FailureIdentity {
   containerId: string | null | undefined;
@@ -180,6 +182,21 @@ function resolveRunningUpstream(
     };
   }
   return { outcome: current.status === 'running' ? 'error' : current.status };
+}
+
+/** The only deletion entry: no in-flight start, stop or reset may share the user's resources. */
+function admitRemoval(
+  userId: string,
+  closing: boolean,
+  flights: ReadonlyMap<string, unknown>,
+  stops: ReadonlyMap<string, unknown>,
+  owner: ReturnType<typeof createOrchestrator>,
+  config: PlatformConfig,
+): Promise<void> {
+  if (closing) return Promise.reject(new Error('Instance service unavailable'));
+  if (flights.has(userId) || stops.has(userId))
+    return Promise.reject(new UserResourcesRefusedError('lifecycle-unsettled'));
+  return owner.removeUserResources({ userId, managedConfigDir: config.managedConfigDir });
 }
 
 /** Owns one start-through-readiness flight, never another lifecycle queue or capacity ledger. */
@@ -354,6 +371,7 @@ export function createInstanceService({
       }),
     status,
     hasStartupWork: (userId) => flights.has(userId),
+    removeUserResources: (userId) => admitRemoval(userId, closing, flights, stops, owner, config),
     checkIdle: idleChecks.checkIdle,
     // Release observations remain valid while close fences lifecycle admission.
     // App shutdown awaits its final flush before closing SQLite.

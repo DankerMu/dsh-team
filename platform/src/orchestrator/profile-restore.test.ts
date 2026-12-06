@@ -227,6 +227,13 @@ it('retains an unconfirmed helper and fences later reset/start after cleanup fai
   await expect(owner.restoreUserProfiles(input)).rejects.toThrow('cleanup unconfirmed');
   expect(daemon.requests.length).toBe(count);
   expect(daemon.containers.has(START_HELPER)).toBe(true);
+  await expect(
+    owner.removeUserResources({
+      userId: START_USER,
+      managedConfigDir: input.config.managedConfigDir,
+    }),
+  ).rejects.toHaveProperty('reason', 'lifecycle-unsettled');
+  expect(daemon.requests.length).toBe(count);
 });
 
 it('fences later starts when submitted helper creation has no trustworthy result or absence proof', async () => {

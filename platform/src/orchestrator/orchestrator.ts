@@ -18,6 +18,7 @@ import { discoverReconciliationNetworks, reconcileOrphanNetwork } from './networ
 import { restoreUserProfiles } from './profile-restore.ts';
 import type { RestoreUserProfilesInput } from './profile-restore.ts';
 import { HomeHelperUnconfirmedError } from './home-helper.ts';
+import { removeScheduled } from './user-resources.ts';
 import {
   CreationQuarantinedError,
   readCreationAttempt,
@@ -83,6 +84,10 @@ export interface Orchestrator {
   readonly recordActivity: (userId: string, lastActivityAt: number) => void;
   readonly flushActivity: (phase?: 'shutdown') => Promise<void>;
   readonly drain: () => Promise<void>;
+  readonly removeUserResources: (input: {
+    readonly userId: string;
+    readonly managedConfigDir: string;
+  }) => Promise<void>;
 }
 
 interface ActivityObservation {
@@ -518,6 +523,12 @@ export function createOrchestrator(dependencies: OrchestratorDependencies): Orch
         input,
         (captured) => retireScheduled(captured, retire, assertNetworkConfirmed),
         'User container retirement failed',
+      ),
+    removeUserResources: (input) =>
+      schedule(
+        input,
+        (captured) => removeScheduled(captured, uncertainNetworks, unsettledHomeHelpers),
+        'User resource removal failed',
       ),
   };
 }

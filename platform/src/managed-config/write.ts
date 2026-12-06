@@ -16,16 +16,20 @@ function asError(error: unknown): Error {
   return new Error('managed-config filesystem operation failed', { cause: error });
 }
 
+function overlayFile(root: string, userId: string): string {
+  if (!USER_ID.test(userId)) {
+    throw new Error('user id must be 12 lowercase ASCII letters or digits');
+  }
+  return resolve(root, `${userId}.patch.yml`);
+}
+
 export async function writeManagedConfig(
   directory: string,
   userId: string,
   content: string,
 ): Promise<string> {
-  if (!USER_ID.test(userId)) {
-    throw new Error('user id must be 12 lowercase ASCII letters or digits');
-  }
   const root = resolve(directory);
-  const destination = resolve(root, `${userId}.patch.yml`);
+  const destination = overlayFile(root, userId);
   const created = await mkdir(root, { recursive: true, mode: DIRECTORY_MODE });
   if (created !== undefined) {
     await chmod(root, DIRECTORY_MODE);
@@ -73,4 +77,15 @@ export async function writeManagedConfig(
     throw primary;
   }
   return destination;
+}
+
+/** Delete only the exact user overlay; an already absent file counts as removed. */
+export async function removeManagedConfig(directory: string, userId: string): Promise<void> {
+  const file = overlayFile(resolve(directory), userId);
+  try {
+    await unlink(file);
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return;
+    throw asError(error);
+  }
 }

@@ -583,6 +583,15 @@ it('loss of an accepted create response reports uncertainty and never adopts or 
   expect(state()).toEqual(before);
   await expect(uncertainOwner.reconcile()).rejects.toThrow('Instance reconciliation failed');
   expect(state()).toEqual(before);
+  const observed = structuredClone(fixture.daemon.requests);
+  await expect(
+    uncertainOwner.removeUserResources({
+      userId: START_USER,
+      managedConfigDir: input.config.managedConfigDir,
+    }),
+  ).rejects.toHaveProperty('reason', 'lifecycle-unsettled');
+  expect(state()).toEqual(before);
+  expect(fixture.daemon.requests).toEqual(observed);
 });
 
 it('a definite daemon create rejection remains an explicit failure without transport-uncertainty or compensation', async () => {

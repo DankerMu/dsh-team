@@ -30,7 +30,7 @@ export interface ReconciliationInput {
 
 // Bound discovery independently of per-user retirement; no lifetime/global lifecycle lock.
 const OPERATION_TIMEOUT_MS = 10_000;
-const MAX_DISCOVERY_BYTES = 4 * 1024 * 1024;
+export const MAX_DISCOVERY_BYTES = 4 * 1024 * 1024;
 
 async function bounded<Result>(
   caller: AbortSignal | undefined,

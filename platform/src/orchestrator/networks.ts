@@ -376,7 +376,7 @@ async function settleDisconnection(
 }
 
 /** Delete only the freshly inspected empty captured bridge, after optional orphan absence fencing. */
-async function deleteEmptyUserNetwork(
+export async function deleteEmptyUserNetwork(
   client: DockerClient,
   userId: string,
   network: OwnedNetwork,
