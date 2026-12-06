@@ -8,8 +8,8 @@
 「交付一个单机 Docker 部署的平台，满足基线全部功能需求，并通过基线第 7 节的 14 条验收。DSH 源码不改；所有定制通过平台代码、DSH 插件、受管覆盖层和镜像构建完成。」（`docs/IMPLEMENTATION_PLAN.md` §1）
 
 - **Primary users / consumers**: 内网员工（每人一个实例）和一名管理员。
-- **Business goal**: 员工用邮箱注册登录后，直接进入自己的 DSH 使用内网模型、知识库和 Office 编辑，互不可见。
-- **Lifecycle**: 生产使用，按年计；完全离线运行。
+- **Business goal**: 员工用邮箱注册登录后，直接进入自己的 DSH 使用统一配置的模型、知识库和 Office 编辑，互不可见。
+- **Lifecycle**: 生产使用，按年计；除模型出口外不依赖公网（D25）。
 
 ## Domain Language
 
