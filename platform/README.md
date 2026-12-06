@@ -58,7 +58,7 @@ Each check is one stdout line; names and models are JSON-quoted, counts are deci
 - `multi-retrieval: <result>[ <chunks> <source datasets…>][ excluded <n>]`, or `multi-retrieval: skipped, fewer than two datasets` / `skipped, embedding models differ`
 - `probe: pass` or `probe: fail`
 
-It exits 0 only when the list and every document read are `ok`, both retrievals are `ok` or `no-results` with nothing excluded, and every dataset has the same embedding model; otherwise 1. An unsaved address or key writes `RAGFlow is not configured` to stderr and exits 1 without a request; any other failure writes `RAGFlow probe failed`. The output never contains the key, the RAGFlow address, file names or chunk text.
+It exits 0 only when the list and every document read are `ok`, both retrievals are `ok` or `no-results` with nothing excluded, and every dataset has the same embedding model; otherwise 1. An unsaved address or key writes `RAGFlow is not configured` to stderr and exits 1 without a request. A failed check, including a rejected key, a timeout or an upstream error, appears only as its stdout line and the probe exits 1. Only an unexpected error, such as invalid platform configuration, writes `RAGFlow probe failed` to stderr. The output never contains the key, the RAGFlow address, file names or chunk text.
 
 Each request has its own 10-second deadline, so with N datasets it ends on its own within about (N+5) × 10 seconds (one list, N document reads, two retrievals each with its own list). Through `exec -T` there is no terminal and Ctrl-C may not reach it; wait for that bound instead.
 

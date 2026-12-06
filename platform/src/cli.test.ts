@@ -41,7 +41,7 @@ describe('administrator command validation', () => {
     const result = await invoke(['--help']);
 
     expect(result.status).toBe(0);
-    expect(result.stdout).toContain('admin create');
+    expect(result.stdout).toBe('Usage: admin create <email> | probe ragflow\n');
     expect(result.stderr).toBe('');
     expect(result.signals.eventNames()).toEqual([]);
   });
@@ -123,12 +123,6 @@ function memory(patch: Record<string, string> = {}) {
 describe('RAGFlow probe command', () => {
   afterEach(() => {
     vi.restoreAllMocks();
-  });
-
-  it('lists the probe in standalone help', async () => {
-    const result = await invoke(['--help']);
-
-    expect(result.stdout).toBe('Usage: admin create <email> | probe ragflow\n');
   });
 
   it.each([[['probe']], [['probe', 'ragflow', 'x']], [['probe', 'other']]])(

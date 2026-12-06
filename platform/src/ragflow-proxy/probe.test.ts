@@ -118,6 +118,13 @@ it.each([
     calls: 2,
   },
   {
+    label: 'the first document read times out',
+    send: rc2(both, { documents: silent }),
+    lines: ['datasets: ok 2', 'documents "制度库": timeout', 'probe: fail'],
+    calls: 2,
+    deadlineMs: 20,
+  },
+  {
     label: 'one document read is an invalid request',
     send: rc2(both, {
       documents: (request) =>
@@ -189,6 +196,34 @@ it.each([
       ...head,
       'retrieval "制度库": ok 1',
       `embedding: inconsistent "制度库"="${MODEL}" "产品库"=null`,
+      'multi-retrieval: skipped, embedding models differ',
+      'probe: fail',
+    ],
+    calls: 5,
+  },
+  {
+    label: 'the only dataset has no embedding model',
+    send: rc2([[A, '制度库']]),
+    lines: [
+      'datasets: ok 1',
+      'documents "制度库": ok 3',
+      'retrieval "制度库": ok 1',
+      'embedding: inconsistent "制度库"=null',
+      'multi-retrieval: skipped, fewer than two datasets',
+      'probe: fail',
+    ],
+    calls: 4,
+  },
+  {
+    label: 'no dataset has an embedding model',
+    send: rc2([
+      [A, '制度库'],
+      [B, '产品库'],
+    ]),
+    lines: [
+      ...head,
+      'retrieval "制度库": ok 1',
+      'embedding: inconsistent "制度库"=null "产品库"=null',
       'multi-retrieval: skipped, embedding models differ',
       'probe: fail',
     ],
