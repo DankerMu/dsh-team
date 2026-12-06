@@ -1260,6 +1260,17 @@ expect_reject "undocumented deployment interpolation" "undocumented DEPLOY_UNDOC
 echo "    x-inventory: \${DOCUMENT_SERVER_UNDOCUMENTED:?}" >>deploy/compose.yml
 expect_reject "undocumented Document Server interpolation" "undocumented DOCUMENT_SERVER_UNDOCUMENTED" \
   pnpm lint:config
+# Every interpolation form of a compose-only PLATFORM_* other than PLATFORM_IMAGE is collected.
+echo "    x-inventory: \${PLATFORM_UNDOCUMENTED:?}" >>deploy/compose.yml
+expect_reject "compose-only platform interpolation (:?)" \
+  "compose-only PLATFORM_UNDOCUMENTED; Compose-only inputs use the DEPLOY_* namespace" pnpm lint:config
+echo "    x-inventory: \${PLATFORM_UNDOCUMENTED-default}" >>deploy/compose.yml
+expect_reject "compose-only platform interpolation (-default)" "undocumented PLATFORM_UNDOCUMENTED" \
+  pnpm lint:config
+echo "    x-inventory: \${PLATFORM_UNDOCUMENTED:-}" >>deploy/compose.yml
+expect_reject "compose-only platform interpolation (:-)" "compose-only PLATFORM_UNDOCUMENTED" pnpm lint:config
+echo "    x-inventory: \$PLATFORM_UNDOCUMENTED" >>deploy/compose.yml
+expect_reject "compose-only platform interpolation (bare)" "compose-only PLATFORM_UNDOCUMENTED" pnpm lint:config
 echo "    labels: { inventory: \"\${DEPLOY_UNDOCUMENTED}\", other: \"fixed\" }" >>deploy/compose.yml
 expect_reject "flow mapping inventory" "does not support flow collections" pnpm lint:config
 echo "    group_add: [\"\${DEPLOY_UNDOCUMENTED}\", \"1000\"]" >>deploy/compose.yml

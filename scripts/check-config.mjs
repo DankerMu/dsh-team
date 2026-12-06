@@ -71,18 +71,19 @@ function composeReads() {
   for (const line of readFileSync('deploy/compose.yml', 'utf8').split('\n')) {
     const value = scalar(line).replaceAll('$$', '');
     for (const match of value.matchAll(
-      /\$(?:\{((?:DEPLOY|DOCUMENT_SERVER)_[A-Z0-9_]+|PLATFORM_IMAGE)(?=[:?+\-}])|((?:DEPLOY|DOCUMENT_SERVER)_[A-Z0-9_]+|PLATFORM_IMAGE(?![A-Z0-9_])))/g,
+      /\$(?:\{((?:DEPLOY|DOCUMENT_SERVER|PLATFORM)_[A-Z0-9_]+)(?=[:?+\-}])|((?:DEPLOY|DOCUMENT_SERVER|PLATFORM)_[A-Z0-9_]+))/g,
     ))
       names.add(match[1] ?? match[2]);
   }
   return names;
 }
 
-function compare(prefix, reads, example) {
+// counted: the consumers that make a declared name used; defaults to every consumer.
+function compare(prefix, reads, example, counted = reads) {
   const consumed = new Set([...reads].filter((name) => name.startsWith(prefix)));
   const declared = new Set(Object.keys(example).filter((name) => name.startsWith(prefix)));
   const missing = [...consumed].filter((name) => !declared.has(name));
-  const unused = [...declared].filter((name) => !consumed.has(name));
+  const unused = [...declared].filter((name) => !counted.has(name));
   for (const name of missing) process.stderr.write(`config inventory: undocumented ${name}\n`);
   for (const name of unused) process.stderr.write(`config inventory: unconsumed ${name}\n`);
   return missing.length === 0 && unused.length === 0;
@@ -92,13 +93,22 @@ try {
   const example = parseEnv(readFileSync('.env.example', 'utf8'));
   const compose = composeReads();
   const reads = platformReads();
-  const platform = compare('PLATFORM_', new Set([...reads, ...compose]), example);
+  // PLATFORM_IMAGE is the one PLATFORM_* that only compose interpolates. Any other compose-only
+  // PLATFORM_* is rejected and never counts as a consumer, so declaring it still reports unconsumed.
+  const composeOnly = [...compose].filter(
+    (name) => name.startsWith('PLATFORM_') && name !== 'PLATFORM_IMAGE' && !reads.has(name),
+  );
+  for (const name of composeOnly)
+    process.stderr.write(
+      `config inventory: compose-only ${name}; Compose-only inputs use the DEPLOY_* namespace\n`,
+    );
+  const counted = new Set([...reads, ...[...compose].filter((name) => name === 'PLATFORM_IMAGE')]);
+  const platform = compare('PLATFORM_', new Set([...reads, ...compose]), example, counted);
   const deployment = compare('DEPLOY_', compose, example);
   // Shared inputs: consumed when either the platform reads or compose interpolates them.
-  // DOCUMENT_SERVER_JWT_SECRET counts on both sides; PLATFORM_IMAGE is the one PLATFORM_* that
-  // only compose interpolates.
+  // DOCUMENT_SERVER_JWT_SECRET counts on both sides.
   const documentServer = compare('DOCUMENT_SERVER_', new Set([...reads, ...compose]), example);
-  if (!platform || !deployment || !documentServer) process.exitCode = 1;
+  if (composeOnly.length !== 0 || !platform || !deployment || !documentServer) process.exitCode = 1;
   else
     process.stdout.write(
       'Configuration inventories match: PLATFORM_*, DEPLOY_* and DOCUMENT_SERVER_*\n',
