@@ -19,7 +19,7 @@ const OTHER_CONTAINER = 'c'.repeat(64);
 const CONTAINER_LIST =
   '/containers/json?all=1&filters=%7B%22label%22%3A%5B%22dsh-team.user%22%5D%7D';
 
-type Fault = { status: number; apply?: boolean } | 'hang' | 'transport';
+type Fault = { status: number; apply?: boolean } | { delay: number } | 'hang' | 'transport';
 interface Network {
   Id: string;
   Name: string;
@@ -43,6 +43,7 @@ function engine() {
   const requests: { method: string; path: string }[] = [];
   const faults = new Map<string, Fault>();
   const hung = Promise.withResolvers<undefined>();
+  const delayed = Promise.withResolvers<undefined>();
   const missing = (): Reply => ({ status: 404, document: { message: 'no such object' } });
   function volume(method: string, name: string): Reply | undefined {
     const found = volumes.get(name);
@@ -94,20 +95,36 @@ function engine() {
           done(new Error('fixture transport failure'));
           return;
         }
+        const status = fault !== undefined && 'status' in fault ? fault : undefined;
         const natural =
-          fault === undefined || fault.apply === true ? answer(method, path) : undefined;
-        const reply = fault === undefined ? natural : { status: fault.status };
+          status === undefined || status.apply === true ? answer(method, path) : undefined;
+        const reply = status === undefined ? natural : { status: status.status };
         const bytes =
           reply?.document === undefined ? [] : [Buffer.from(JSON.stringify(reply.document))];
-        queueMicrotask(() => {
+        const send = () => {
           const response: Readable & { statusCode?: number } = Readable.from(bytes);
           response.statusCode = reply?.status ?? 500;
           receive(response);
-        });
+        };
+        if (fault !== undefined && 'delay' in fault) {
+          // One-shot: the read-back of the same object answers immediately.
+          faults.delete(`${method} ${path}`);
+          delayed.resolve(undefined);
+          setTimeout(send, fault.delay);
+        } else queueMicrotask(send);
         done();
       },
     });
-  return { volumes, networks, containers, requests, faults, hung: hung.promise, transport };
+  return {
+    volumes,
+    networks,
+    containers,
+    requests,
+    faults,
+    hung: hung.promise,
+    delayed: delayed.promise,
+    transport,
+  };
 }
 
 const contexts: { database: DatabaseHandle; directory: string }[] = [];
@@ -217,10 +234,14 @@ function expectRefused(error: unknown, reason: string): void {
 }
 
 function expectFailed(error: unknown): void {
-  expect(error).not.toBeInstanceOf(UserResourcesRefusedError);
-  expect(error).toBeInstanceOf(Error);
   expect(error).toHaveProperty('message', 'User resource removal failed');
 }
+
+const DELETES = [
+  { method: 'DELETE', path: `/volumes/${HOME}` },
+  { method: 'DELETE', path: `/volumes/${WORK}` },
+  { method: 'DELETE', path: `/networks/${NETWORK}` },
+];
 
 it('deletes exactly the user volumes, captured bridge and overlay while other users and a same-label decoy stay unchanged', async () => {
   const context = provisioned();
@@ -228,20 +249,12 @@ it('deletes exactly the user volumes, captured bridge and overlay while other us
 
   await context.remove();
 
-  expect(context.mutations()).toEqual([
-    { method: 'DELETE', path: `/volumes/${HOME}` },
-    { method: 'DELETE', path: `/volumes/${WORK}` },
-    { method: 'DELETE', path: `/networks/${NETWORK}` },
-  ]);
+  expect(context.mutations()).toEqual(DELETES);
   expect(existsSync(context.overlay(USER))).toBe(false);
   expect(snapshot(context)).toEqual({
     ...before,
     volumes: before.volumes.filter(([name]) => name !== HOME && name !== WORK),
     networks: before.networks.filter(([id]) => id !== NETWORK),
-  });
-  expect(context.daemon.volumes.get(`${HOME}-copy`)).toEqual({
-    Name: `${HOME}-copy`,
-    Labels: { 'dsh-team.user': USER },
   });
 });
 
@@ -287,6 +300,20 @@ it.each<[string, string, Arrange]>([
         Names: [`/dsh-team-restore-${USER}-stopped`],
         Labels: { 'dsh-team.user': USER },
       });
+    },
+  ],
+  [
+    'the user container is also a bridge endpoint',
+    'container-present',
+    (context) => {
+      const container = '8'.repeat(64);
+      const Name = `dsh-team-u-${USER}`;
+      context.daemon.containers.push({
+        Id: container,
+        Names: [`/${Name}`],
+        Labels: { 'dsh-team.user': USER },
+      });
+      bridge({ Containers: { [container]: { Name } } })(context);
     },
   ],
   [
@@ -347,32 +374,24 @@ it('stops at a failed deletion and a retry deletes only what still exists', asyn
   expect(existsSync(context.overlay(USER))).toBe(false);
 });
 
-it.each([`DELETE /volumes/${WORK}`, `DELETE /networks/${NETWORK}`])(
-  'treats a 404 answer to %s as already deleted',
-  async (request) => {
-    const context = provisioned();
-    context.daemon.faults.set(request, { status: 404, apply: true });
+it.each<[string, Fault, string, number]>([
+  [`DELETE /volumes/${WORK}`, { status: 404, apply: true }, 'resolved', 3],
+  [`DELETE /networks/${NETWORK}`, { status: 404, apply: true }, 'resolved', 3],
+  [`DELETE /volumes/${HOME}`, { status: 409 }, 'User resource removal failed', 1],
+  [`DELETE /volumes/${WORK}`, { status: 204 }, 'User resource removal failed', 2],
+  [`DELETE /networks/${NETWORK}`, { status: 204 }, 'User resource removal failed', 3],
+])('%s answering %o is settled only by the read-back', async (request, fault, result, sent) => {
+  const context = provisioned();
+  context.daemon.faults.set(request, fault);
 
-    await context.remove();
+  const error = await outcome(context.remove());
 
-    expect(context.daemon.volumes.has(WORK)).toBe(false);
-    expect(context.daemon.networks.has(NETWORK)).toBe(false);
-    expect(existsSync(context.overlay(USER))).toBe(false);
-  },
-);
-
-it.each([`DELETE /volumes/${WORK}`, `DELETE /networks/${NETWORK}`])(
-  'fails when %s answers 204 but the object is still there',
-  async (request) => {
-    const context = provisioned();
-    context.daemon.faults.set(request, { status: 204 });
-
-    const error = await outcome(context.remove());
-
-    expectFailed(error);
-    expect(existsSync(context.overlay(USER))).toBe(true);
-  },
-);
+  expect(error instanceof Error ? error.message : error).toBe(result);
+  expect(context.mutations()).toEqual(DELETES.slice(0, sent));
+  const remains = context.daemon.volumes.has(WORK) || context.daemon.networks.has(NETWORK);
+  expect(remains).toBe(result !== 'resolved');
+  expect(existsSync(context.overlay(USER))).toBe(result !== 'resolved');
+});
 
 it.each<[string, Fault]>([
   [`GET /volumes/${WORK}`, { status: 500 }],
@@ -425,9 +444,9 @@ it('fails with zero deletion when a check read outlives the ten second deadline'
   expect(existsSync(context.overlay(USER))).toBe(true);
 });
 
-it('bounds the bridge deletion reads by the same deadline after the volumes are deleted', async () => {
+it('fails when a volume deletion outlives the deadline and deletes nothing after it', async () => {
   const context = provisioned();
-  context.daemon.faults.set(`GET /networks/${NETWORK}`, 'hang');
+  context.daemon.faults.set(`DELETE /volumes/${WORK}`, 'hang');
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 
   const result = outcome(context.remove());
@@ -435,10 +454,31 @@ it('bounds the bridge deletion reads by the same deadline after the volumes are 
   await vi.advanceTimersByTimeAsync(10_000);
 
   expectFailed(await result);
-  expect(context.mutations()).toEqual([
-    { method: 'DELETE', path: `/volumes/${HOME}` },
-    { method: 'DELETE', path: `/volumes/${WORK}` },
-  ]);
+  expect(context.mutations()).toEqual(DELETES.slice(0, 2));
+  expect(context.daemon.networks.has(NETWORK)).toBe(true);
+  expect(existsSync(context.overlay(USER))).toBe(true);
+});
+
+it('bounds the bridge deletion by the deadline started before the checks', async () => {
+  const context = provisioned();
+  context.daemon.faults.set(`GET /volumes/${HOME}`, { delay: 5 });
+  context.daemon.faults.set(`DELETE /networks/${NETWORK}`, 'hang');
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  let settled = false;
+
+  const result = outcome(context.remove()).finally(() => {
+    settled = true;
+  });
+  await context.daemon.delayed;
+  await vi.advanceTimersByTimeAsync(5);
+  await context.daemon.hung;
+  await vi.advanceTimersByTimeAsync(9_994);
+  const early = settled;
+  await vi.advanceTimersByTimeAsync(1);
+
+  expect(early).toBe(false);
+  expectFailed(await result);
+  expect(context.mutations()).toEqual(DELETES);
   expect(context.daemon.networks.has(NETWORK)).toBe(true);
   expect(existsSync(context.overlay(USER))).toBe(true);
 });

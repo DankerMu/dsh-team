@@ -321,3 +321,23 @@ it('settles a daemon-accepted create response before cancellation cleanup and qu
   expect(next.value).toMatchObject({ outcome: 'starting' });
   expect(daemon.containers.has(START_HELPER)).toBe(false);
 });
+
+it('a removal queued behind a restore reads the unsettled-helper marker in its own slot', async () => {
+  const { owner, input, daemon } = await fixture();
+  daemon.overrides.set(`DELETE /containers/${START_HELPER}?force=true`, { status: 500 });
+
+  const mark = daemon.requests.length;
+  const restored = owner.restoreUserProfiles(input);
+  const removed = owner
+    .removeUserResources({ userId: START_USER, managedConfigDir: input.config.managedConfigDir })
+    .catch((error: unknown) => error);
+
+  await expect(restored).rejects.toThrow('cleanup unconfirmed');
+  expect(await removed).toHaveProperty('reason', 'lifecycle-unsettled');
+  expect(
+    daemon.requests
+      .slice(mark)
+      .filter(({ method, path }) => method === 'DELETE' && /^\/(volumes|networks)\//.test(path)),
+  ).toEqual([]);
+  expect(daemon.containers.has(START_HELPER)).toBe(true);
+});
