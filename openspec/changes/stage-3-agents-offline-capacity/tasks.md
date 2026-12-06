@@ -495,7 +495,7 @@ Build shape (21.1):
     - 每个有 `plugins/<id>/package.json` 的条目的 `version`；
     - Dockerfile 文本。
   - 纯函数 `pinProblems({ manifest, entries, pluginVersions, dockerfile })` 返回字符串数组，顺序固定：① 键序；② 目录有而清单没有的包，按目录顺序；③ 清单有而目录没有的键，按清单顺序；④ 两边都有的条目，按目录顺序比版本。仓库插件条目只看 `package.json`，不查 Dockerfile。
-  - Dockerfile 解析：去掉首个非空白字符为 `#` 的行，其余按空白切分；某个第三方包的钉定是恰以 `<package>@` 开头的词元，`@` 之后为版本。今天恰好匹配 2 个词元：`dsh-better-sidebar@0.28.0`、`dsh-sidebar-onlyoffice@0.2.0`。
+  - Dockerfile 解析：去掉首个非空白字符为 `#` 的行，其余按空白切分；某个第三方包的钉定是恰以 `<package>@` 开头的词元，`@` 之后为版本。今天恰好匹配 2 个词元：`dsh-better-sidebar@0.28.0`、`dsh-sidebar-onlyoffice@0.2.0`。某个第三方包的词元数不是 1 时，该包只报数量那条消息，不再比版本。
   - 失败消息逐字如下，`<m>`、`<v>` 经 `JSON.stringify`：
     - `preinstalled-version-pin: manifest keys are not in ascending order`
     - `preinstalled-version-pin: <package> is missing from the manifest`
@@ -523,7 +523,8 @@ Build shape (21.1):
   7. 清单键反序：`preinstalled-version-pin: manifest keys are not in ascending order`。
   8. Dockerfile 追加一行 `RUN npm install dsh-better-sidebar@0.28.0`：`preinstalled-version-pin: dsh-better-sidebar has 2 Dockerfile pins, expected 1`。删去 `:71` 的说明符：`preinstalled-version-pin: dsh-better-sidebar has 0 Dockerfile pins, expected 1`。
   9. Dockerfile 追加注释行 `# dsh-better-sidebar@9.9.9`：`[]`，注释不算钉定。
-- ③ 工作区突变：改真实文件，每项都跑 ① 的命令并贴红输出；还原后 `git diff --exit-code` 退出 0，再跑一次贴绿输出。
+  10. 组合：清单键反序，目录追加 `extra-plugin`，`office-agents` 的 `package.json` 改为 0.4.0，Dockerfile 再加一个 `dsh-better-sidebar@0.28.0`。断言恰为 4 条，按 ①②④ 的固定顺序（④ 按目录顺序，`dsh-better-sidebar` 在 `office-agents` 之前）：`preinstalled-version-pin: manifest keys are not in ascending order`、`preinstalled-version-pin: @dsh-team/extra-plugin is missing from the manifest`、`preinstalled-version-pin: dsh-better-sidebar has 2 Dockerfile pins, expected 1`、`preinstalled-version-pin: @dsh-team/office-agents manifest="0.3.0" plugins/office-agents/package.json="0.4.0"`。
+- ③ 工作区突变：在实现提交之后、工作区干净时进行。改真实文件，每项都跑 ① 的命令并贴红输出；还原后 `git status --porcelain -- images plugins` 输出为空，证明已还原（本工作树的 `node_modules` 链接是未跟踪项，所以限定路径），再跑一次贴绿输出。
   - M1：`plugins/office-agents/package.json` 改为 0.4.0（issue 的验证）。
   - M2：`Dockerfile:71`。
   - M3：`catalog.json` 加一项。
