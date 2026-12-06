@@ -43,6 +43,25 @@ New accounts receive an active administrator identity after two matching hidden 
 
 The command restores terminal mode and releases its database/listeners on completion or cancellation. Success is reported only after account/session/audit commit. Administrator web-page availability remains owned by the later administrator UI issue.
 
+## RAGFlow probe
+
+`probe ragflow` checks the RAGFlow saved on the administrator page, read-only. Run it from source with `pnpm --silent cli probe ragflow`, or after deployment inside the platform container: `docker compose --project-directory . --env-file .env -f deploy/compose.yml exec -T platform node platform/dist/cli.js probe ragflow`. It needs no terminal, so output can be redirected. Run it where the platform's data lives: a wrong data directory creates an empty database and reports not configured.
+
+It sends exactly these requests, one at a time, with the saved key: one `GET` of the dataset list; per dataset, in list order, one `GET` of its first document page (`page_size=1`); a retrieval from the first dataset (the client's own list `GET`, then `POST /api/v1/retrieval`); and, with at least two datasets sharing one embedding model, a retrieval from every dataset the same way. The question is the fixed `制度`; it never writes to RAGFlow. A failed or empty list stops it, as does a document read that times out or cannot connect.
+
+Each check is one stdout line; names and models are JSON-quoted, counts are decimal and results are the client's closed set:
+
+- `datasets: <result>[ <count>]`
+- `documents <dataset>: <result>[ <total>]`
+- `retrieval <dataset>: <result>[ <chunks>][ excluded <n>]`
+- `embedding: consistent <model>` or `embedding: inconsistent <dataset>=<model or null> …`
+- `multi-retrieval: <result>[ <chunks> <source datasets…>][ excluded <n>]`, or `multi-retrieval: skipped, fewer than two datasets` / `skipped, embedding models differ`
+- `probe: pass` or `probe: fail`
+
+It exits 0 only when the list and every document read are `ok`, both retrievals are `ok` or `no-results` with nothing excluded, and every dataset has the same embedding model; otherwise 1. An unsaved address or key writes `RAGFlow is not configured` to stderr and exits 1 without a request; any other failure writes `RAGFlow probe failed`. The output never contains the key, the RAGFlow address, file names or chunk text.
+
+Each request has its own 10-second deadline, so with N datasets it ends on its own within about (N+5) × 10 seconds (one list, N document reads, two retrievals each with its own list). Through `exec -T` there is no terminal and Ctrl-C may not reach it; wait for that bound instead.
+
 ## Platform image artifact
 
 `platform/Dockerfile` uses the repository root as build context; its adjacent allowlist excludes local dependencies, credentials and verification evidence. Builder and runtime share Node24.13.1/bookworm. The pinned build-only node-gyp11.5.0 explicitly compiles better-sqlite3 in the deployed production closure; shipped prebuilds are removed so runtime cannot select them instead.
@@ -57,7 +76,7 @@ Platform-image Docker calls use the canonical verification client environment: f
 
 Verify with: Actual Node and pinned silent-pnpm processes with hidden-input PTYs. Command: `pnpm test:cli`.
 
-direct/silent-wrapper argument rejection without disclosure/data, hidden input/restored echo, atomic account/audit/session outcomes and HTTP admin login
+direct/silent-wrapper argument rejection without disclosure/data, hidden input/restored echo, atomic account/audit/session outcomes and HTTP admin login; RAGFlow probe against a request-recording fake RAGFlow
 
 ## Evidence required: Platform image
 

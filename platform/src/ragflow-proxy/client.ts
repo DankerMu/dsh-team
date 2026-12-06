@@ -59,6 +59,13 @@ interface RagflowEntry {
 type RagflowDatasetsOutcome =
   | { readonly result: 'ok'; readonly datasets: readonly RagflowEntry[] }
   | { readonly result: RagflowFailure };
+/** One listed dataset with rc2's `embedding_model`, null when that is not a usable name. */
+export interface RagflowDatasetModel extends RagflowEntry {
+  readonly embeddingModel: string | null;
+}
+type RagflowDatasetModelsOutcome =
+  | { readonly result: 'ok'; readonly datasets: readonly RagflowDatasetModel[] }
+  | { readonly result: RagflowFailure };
 /** One page of a dataset's documents; the route has already validated every field. */
 export interface RagflowDocumentsQuery {
   readonly page: number;
@@ -119,7 +126,7 @@ type RagflowRetrievalOutcome =
     }
   | { readonly result: 'no-results'; readonly excluded: readonly string[] }
   | { readonly result: RagflowFailure };
-type Send = (request: Request, init: { signal: AbortSignal }) => Promise<Response>;
+export type Send = (request: Request, init: { signal: AbortSignal }) => Promise<Response>;
 /** The unvalidated members of a RAGFlow envelope whose `code` is 0. */
 interface Answer {
   readonly data: unknown;
@@ -281,26 +288,41 @@ function entries(
   return valid;
 }
 
+/** A row's embedding model, or null when it is absent, not a string, empty or over the bound. */
+function embeddingModel(row: unknown): string | null {
+  const model =
+    typeof row === 'object' && row !== null && 'embedding_model' in row
+      ? row.embedding_model
+      : undefined;
+  if (typeof model !== 'string' || model === '' || Buffer.byteLength(model) > MAX_NAME_BYTES)
+    return null;
+  return model;
+}
+
 /** The rows of one complete listing, or null when anything about it is not a valid answer. */
-function datasetRows(answer: Answer): RagflowEntry[] | null {
+function datasetRows(answer: Answer): RagflowDatasetModel[] | null {
   if (!Array.isArray(answer.data)) return null;
   const rows: readonly unknown[] = answer.data;
   // A count that differs from the rows means the upstream cut the list short.
   if (rows.length > MAX_DATASETS || answer.total_datasets !== rows.length) return null;
-  return entries(rows);
+  const valid = entries(rows);
+  if (valid === null) return null;
+  // entries keeps every row in order, so entry i is row i.
+  return valid.map((entry, index) => ({ ...entry, embeddingModel: embeddingModel(rows[index]) }));
 }
 
 /**
  * Lists every dataset the saved key can see in one request; an empty address or key is not
- * configured and sends nothing. Only each dataset's ID and name leave this function, in upstream
- * order, and only when the whole listing is valid: a partial list is never returned.
+ * configured and sends nothing. Only each dataset's ID, name and embedding model leave this
+ * function, in upstream order, and only when the whole listing is valid: a partial list is never
+ * returned. A row without a usable embedding model is still valid; its model is null.
  */
-export async function listRagflowDatasets(
+export async function listRagflowDatasetModels(
   settings: RagflowConnection,
   signal: AbortSignal,
   deadlineMs: number,
   send: Send = fetch,
-): Promise<RagflowDatasetsOutcome> {
+): Promise<RagflowDatasetModelsOutcome> {
   if (settings.baseURL === '' || settings.apiKey === '') return { result: 'not-configured' };
   const headers = keyHeaders(settings.apiKey);
   if (headers === null) return { result: 'not-configured' };
@@ -314,6 +336,18 @@ export async function listRagflowDatasets(
   if (typeof answer === 'string') return { result: answer };
   const datasets = datasetRows(answer);
   return datasets === null ? { result: 'upstream-error' } : { result: 'ok', datasets };
+}
+
+/** `listRagflowDatasetModels` with only each dataset's ID and name. */
+export async function listRagflowDatasets(
+  settings: RagflowConnection,
+  signal: AbortSignal,
+  deadlineMs: number,
+  send: Send = fetch,
+): Promise<RagflowDatasetsOutcome> {
+  const listed = await listRagflowDatasetModels(settings, signal, deadlineMs, send);
+  if (listed.result !== 'ok') return listed;
+  return { result: 'ok', datasets: listed.datasets.map(({ id, name }) => ({ id, name })) };
 }
 
 /**
