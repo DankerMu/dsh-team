@@ -5,7 +5,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
-import { CHROME_VERSION } from '../../scripts/verify-browser-runtime.mjs';
+import { CHROME_VERSION } from '../../scripts/probe-browser-runtime.mjs';
 import { verifyDockerEvidence } from './docker-evidence.ts';
 import { BODY, LANE_MS, NODE_PIN, STDOUT, createLane, passed } from './vps-lane-fixture.ts';
 import type { Lane, LaneOptions, Scenario } from './vps-lane-fixture.ts';
@@ -122,7 +122,7 @@ function sections(body: string) {
 }
 
 it('exports the Chrome pin without running the browser runtime main path', () => {
-  const url = new URL('../../scripts/verify-browser-runtime.mjs', import.meta.url).href;
+  const url = new URL('../../scripts/probe-browser-runtime.mjs', import.meta.url).href;
 
   const result = spawnSync(
     process.execPath,
@@ -134,8 +134,8 @@ it('exports the Chrome pin without running the browser runtime main path', () =>
     { encoding: 'utf8', env: { PATH: '/usr/bin:/bin' } },
   );
 
-  expect(result).toMatchObject({ status: 0, stdout: '156.0.8078.80', stderr: '' });
-  expect(CHROME_VERSION).toBe('156.0.8078.80');
+  expect(result).toMatchObject({ status: 0, stdout: CHROME_VERSION, stderr: '' });
+  expect(CHROME_VERSION).toMatch(/^[1-9][0-9]*\.0\.[0-9]+\.[0-9]+$/);
 });
 
 it.each([
@@ -194,7 +194,7 @@ it(
 
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain(
-      'pin missing: CHROME_VERSION in scripts/verify-browser-runtime.mjs',
+      'pin missing: CHROME_VERSION in scripts/probe-browser-runtime.mjs',
     );
     expect(lane.calls()).toEqual([]);
   },

@@ -212,9 +212,9 @@ async function images(directory: string, migrationMode: number) {
 
 /** The lane checkout's browser runtime script with the pin line set to `pin` (null: removed). */
 function browserRuntime(pin: string | null) {
-  const text = readFileSync(join(REPOSITORY, 'scripts/verify-browser-runtime.mjs'), 'utf8');
+  const text = readFileSync(join(REPOSITORY, 'scripts/probe-browser-runtime.mjs'), 'utf8');
   if (!CHROME_LINE.test(text))
-    throw new Error('verify-browser-runtime.mjs has no CHROME_VERSION line');
+    throw new Error('probe-browser-runtime.mjs has no CHROME_VERSION line');
   return text.replace(CHROME_LINE, pin === null ? '' : `$1${pin}$2`);
 }
 
@@ -224,11 +224,10 @@ async function repository(directory: string, options: LaneOptions) {
     '.tool-versions': options.toolVersions ?? `nodejs ${NODE_PIN}\npnpm ${PNPM_PIN}\n`,
     '.github/workflows/ci.yml': `env:\n  HURL_VERSION: "${HURL_PIN}"\n`,
     'images/browser-verification/Dockerfile': `FROM base\n${copy('probe-browser-runtime.mjs')}${copy('byte-listener.mjs')}${options.browserCopy ?? ''}`,
-    'scripts/probe-browser-runtime.mjs': 'export {};\n',
-    'scripts/byte-listener.mjs': 'export {};\n',
-    'scripts/verify-browser-runtime.mjs': browserRuntime(
+    'scripts/probe-browser-runtime.mjs': browserRuntime(
       options.chromePin === undefined ? CHROME_PIN : options.chromePin,
     ),
+    'scripts/byte-listener.mjs': 'export {};\n',
     'platform/Dockerfile': 'FROM base\n',
     'images/dsh-user/Dockerfile': 'FROM base\n',
     'plugins/alpha/index.js': 'export {};\n',

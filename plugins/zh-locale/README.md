@@ -62,9 +62,10 @@ Use the trusted Linux amd64 nonroot giap-vps lane with the local default Docker
 daemon, ordinary UID mapping and isolated IPv4 bridge gateway-mode support.
 Leave `DOCKER_HOST` and `DOCKER_CONTEXT` unset; root provisioning rejects daemon
 overrides rather than silently selecting a different context.
-`CHROME_BIN` must point to the executable in the complete pinned
-CfT156.0.8078.80 `chrome-headless-shell-linux64` distribution; no PATH search,
-arbitrary-browser substitute, rootless/userns or silent native fallback.
+`CHROME_BIN` must point to the executable in the complete pinned CfT
+`chrome-headless-shell-linux64` distribution (version: `scripts/README.md`);
+no PATH search, arbitrary-browser substitute, rootless/userns or silent native
+fallback.
 The root commands below provision/qualify the verification-only Node24 image
 with open-licensed Debian CJK fonts and a readonly browser distribution mount.
 They do not modify production images, mount host fonts/libraries or alter host

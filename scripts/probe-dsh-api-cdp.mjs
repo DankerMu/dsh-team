@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { platform } from 'node:os';
 import { registerNativeChild, stopChild } from './probe-browser-native.mjs';
 import {
+  CHROME_VERSION,
   chromeFlags,
   processBirth,
   rescueChrome,
@@ -370,7 +371,7 @@ const parseDebugger = (text) => {
 const requireDebugger = (info, runtime) => {
   if (
     runtime.kind === 'docker-isolated-network' &&
-    !/^(?:HeadlessChrome|Chrome)\/156\.0\.8078\.80$/.test(info.Browser ?? '')
+    ![`HeadlessChrome/${CHROME_VERSION}`, `Chrome/${CHROME_VERSION}`].includes(info.Browser)
   ) {
     throw new Error('isolated browser version differs from pinned CfT');
   }

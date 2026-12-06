@@ -19,8 +19,9 @@ Private runtime/qualification-failure receipt locations are printed; timeout and
 signal rescue use per-launch ownership receipts, not PID-only files.
 --help prints usage only; it does not qualify the runtime.
 Leave DOCKER_HOST and DOCKER_CONTEXT unset; daemon overrides are rejected.
-Env: DMXAPI_KEY (required); CHROME_BIN (complete pinned CfT156.0.8078.80
-chrome-headless-shell-linux64 distribution executable, no PATH search);
+Env: DMXAPI_KEY (required); CHROME_BIN (complete pinned CfT
+chrome-headless-shell-linux64 distribution executable, version per
+scripts/README.md, no PATH search);
 PROBE_PORT (1024-65535); PROBE_STARTUP_SECONDS (1-180, default 60);
 PROBE_BROWSER_SECONDS (1-300, default 120); PROBE_TASK_SECONDS (1-300, default 180);
 PROBE_ROUTE_TABLE (host IPv4 route table, default /proc/net/route; missing or

@@ -111,7 +111,7 @@ function readPins(root, sha) {
   };
   const versions = show('.tool-versions');
   const ci = show('.github/workflows/ci.yml');
-  const browser = 'scripts/verify-browser-runtime.mjs';
+  const browser = 'scripts/probe-browser-runtime.mjs';
   return {
     node: pin(versions, /^nodejs[ \t]+(\S+)[ \t]*$/m, 'nodejs', '.tool-versions'),
     pnpm: pin(versions, /^pnpm[ \t]+(\S+)[ \t]*$/m, 'pnpm', '.tool-versions'),

@@ -140,6 +140,11 @@ anti_drift:
     severity: "block"
     enforced_by: "knip (knip.json)"
 
+chrome_pin:
+  description: "CHROME_VERSION in scripts/probe-browser-runtime.mjs is the only source of the Chrome pin; other tracked or new files (dated OpenSpec archives excepted) never spell it, except the listed documents, which must spell the current value"
+  severity: "block"
+  enforced_by: "scripts/check-chrome-pin.mjs via pnpm lint:chrome-pin, lint/check and CI; rejection cases in scripts/test-guardrails.sh"
+
 configuration_inventory:
   description: "Actual PLATFORM_* runtime reads plus Compose PLATFORM_* interpolations, DEPLOY_* Compose interpolations and DOCUMENT_SERVER_* runtime reads plus Compose interpolations exactly match active root .env.example assignments; missing and unused names reject; a Compose-interpolated PLATFORM_* the platform does not read rejects unless it is the named exception PLATFORM_IMAGE"
   severity: "block"
