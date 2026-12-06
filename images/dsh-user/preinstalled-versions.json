@@ -1,0 +1,10 @@
+{
+  "@dsh-team/knowledge-base": "0.1.0",
+  "@dsh-team/office-agents": "0.3.0",
+  "@dsh-team/office-hints": "0.1.0",
+  "@dsh-team/permission-tiers": "0.1.0",
+  "@dsh-team/platform-nav": "0.1.0",
+  "@dsh-team/zh-locale": "0.1.0",
+  "dsh-better-sidebar": "0.28.0",
+  "dsh-sidebar-onlyoffice": "0.2.0"
+}
