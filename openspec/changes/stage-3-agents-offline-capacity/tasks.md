@@ -878,13 +878,13 @@ Build shape (40.1):
   - 模块只经 `index.ts` 导出（`index.ts:1-10`）；`client.ts` 不导入 `db`。
 - 客户端：`client.ts` 新增 `listRagflowDatasetModels(settings, signal, deadlineMs, send)`，承接现有 `listRagflowDatasets` 的请求和校验，`ok` 时每项为 `{ id, name, embeddingModel }`。`embeddingModel` 是非空、不超过 `MAX_NAME_BYTES`（`:19`）的字符串，否则为 `null`。缺这个字段的行仍然有效：现有替身的行都没有它（`ragflow-proxy-datasets.integration.test.ts:16-29`）。`listRagflowDatasets` 改为它的投影，只留 `{ id, name }`，所以它的返回值、`retrieveRagflow` 和实例代理的响应都不变。
 - 设置：把 `routes.ts:352-361` 的映射原地提取为 `readRagflowSettings(database): RagflowSettings`，`relay` 改用它，并经 `index.ts` 导出给 CLI。
-- 探针：新文件 `platform/src/ragflow-proxy/probe.ts`，经 `index.ts` 导出 `probeRagflow(settings, write, deadlineMs = RAGFLOW_TIMEOUT_MS, send = fetch): Promise<boolean>`。它不读数据库，请求逐个 `await`，顺序固定。检索问题是常量 `制度`，不接受参数。步骤：
+- 探针：新文件 `platform/src/ragflow-proxy/probe.ts`，经 `index.ts` 导出 `probeRagflow(settings, write, deadlineMs = RAGFLOW_TIMEOUT_MS, send = fetch): Promise<boolean>`。它不读数据库，请求逐个 `await`，顺序固定。检索问题是常量 `制度`，不接受参数（用户决定 2026-12-06）；`no-results` 算通过，用人工提问核对片段来源归 41.1 的内网检查清单（#847）。步骤：
   1. 调一次 `listRagflowDatasetModels`。失败或 0 个库时，写该行和 `probe: fail` 后返回，不再发请求。
   2. 按列表顺序，对每个库调 `listRagflowDocuments(…, { page: 1, pageSize: 1 })`，只取 `total`。一个库失败时继续下一个。
   3. 单库检索：`retrieveRagflow` 只检索列表里的第一个库。
   4. 嵌入模型：全部库的 `embeddingModel` 相同且不为 `null`，才算一致。
   5. 多库检索：至少两个库且模型一致时，`retrieveRagflow` 一次检索全部库（与新 Session 默认选中全部知识库一致，`ragflow-proxy/README.md:9`）。否则不发请求，写 skipped 行：模型不一致时 rc2 必回 `code: 102`，发了也只是白花一次嵌入额度。
-- 输出（stdout，每项一行）：名称和模型名一律经 `JSON.stringify`，引号和控制字符都转义；计数为十进制；结果码取客户端的封闭集合。固定文字用英文，与 `cli.ts:17-23` 一致；spec 场景里的「各库嵌入模型一致」对应 `embedding: consistent`。
+- 输出（stdout，每项一行）：名称和模型名一律经 `JSON.stringify`，引号和控制字符都转义；计数为十进制；结果码取客户端的封闭集合。固定文字用英文，与 `cli.ts:17-23` 一致；spec 场景里的「各库嵌入模型一致」是内容要求而不是逐字文字，对应 `embedding: consistent`（父会话决定 2026-12-06）。
   - `datasets: <result>[ <库数>]`
   - `documents <库名>: <result>[ <total>]`
   - `retrieval <库名>: <result>[ <片段数>][ excluded <n>]`
@@ -901,7 +901,7 @@ Build shape (40.1):
   - 依次 `loadConfig(env)`、`open`、`applyMigrations`（与 `:91,96-97` 相同；数据目录错了会建一个空库，然后报未配置，README 写明要在平台容器里运行），再 `readRagflowSettings`。
   - 地址或密钥为空时，stderr 写 `RAGFlow is not configured`，以 1 退出，零请求。上游 401/403 和组不成请求头的密钥不走这条，写 `datasets: not-configured`。
   - `probeRagflow` 返回 `true` 时以 0 退出，否则 1。`runCli` 不加 `send` 注入点，所以已配置路径的 0/1 只由 ② 的进程级用例证明，单元测试不写会走到真实 `fetch` 的用例。其他异常 stderr 写固定的 `RAGFlow probe failed`，以 1 退出，不带异常文字。`finally` 关库。
-  - `USAGE` 改为一行一个子命令：`Usage:\n  admin create <email>\n  probe ragflow`，`--help` 和参数错误都打印它。31.1、36.1 照此各加一行；33.1 从帮助里找 `busy`。`cli.ts:124-131` 入口的兜底文字不改。
+  - 帮助只做最小改动：`USAGE` 改为 `Usage: admin create <email> | probe ragflow`，`--help` 和参数错误照旧打印它；不重排帮助格式，后面的子命令（31.1、36.1）怎么加由它们各自决定。`cli.ts:124-131` 入口的兜底文字不改。
 - 文档：`platform/README.md` 在 `## Administrator deployment command` 之后加 `## RAGFlow probe`，写明：两种运行方式（源码 `pnpm --silent cli probe ragflow`；部署后 `docker compose --project-directory . --env-file .env -f deploy/compose.yml exec -T platform node platform/dist/cli.js probe ragflow`，写法同 `deploy/README.md:21`）、请求序列、输出格式、退出码、每个请求 10 秒，以及输出不含密钥、地址和分块正文。`## Evidence required: Administrator CLI`（`platform/README.md:56-60`）和 `constraints.yaml:202-205` 的证据句加上「RAGFlow 探针对记录请求的替身」。`ragflow-proxy/README.md` 加一段，写 `listRagflowDatasetModels`、`readRagflowSettings`、`probeRagflow`。
   Sibling surfaces (40.1): `routes.ts` 的 `relay`（只换设置读取的来源）；`retrieveRagflow`（仍调用 `listRagflowDatasets`）；`admin/ragflow-connection.ts` 的 `testRagflowConnection`（不改，探针也不调用）；`cli.test.ts:31-62` 和 `cli.integration.test.ts:34-55` 的帮助与参数用例（`toContain('admin create')`、`/usage/i` 仍成立）；`platform-image.docker.test.ts:113` 的帮助断言（仍成立）；31.1（tasks.md:739）、33.1（:760）、36.1（:788）共用帮助格式和 `runCli` 分派。
   Must preserve (40.1): `listRagflowDatasets` 的返回值（`client.test.ts:441,508,529` 不改，仍通过）；实例代理全部路由的请求和响应，`schemas/openapi.json` 不变；`admin create` 的行为、文字和退出码；`pnpm test:cli` 的文件列表（`package.json:37`）。
@@ -929,7 +929,7 @@ Build shape (40.1):
 - ③ 单元用例：
   - `probe.test.ts` 用注入的 `send`（仿 `client.test.ts:34-36`）表驱动，每行断言写出的行、返回值和 `send` 调用次数，并断言输出不含片段 `content`。各行：列表 `unavailable`（`send` 拒绝）；`timeout`（不作答，`deadlineMs` 取小值）；0 个库；1 个库（skipped）；一个库的文件列表为 `invalid-request` 后继续；单库检索 `upstream-error`；两次检索都 `no-results` 时仍通过；`excluded` 非空；模型缺失记为 `null`；库名含控制字符时被转义。
   - `client.test.ts` 加 `listRagflowDatasetModels` 的模型取值（有效、缺失、非字符串、空串、超长），以及 `listRagflowDatasets` 的投影不带模型。
-  - `cli.test.ts` 加：`['probe']`、`['probe', 'ragflow', 'x']`、`['probe', 'other']` 是用法错误且不建数据；内存库未配置时 stderr 报未配置；缺配置时报 `RAGFlow probe failed`；`--help` 含两行子命令。
+  - `cli.test.ts` 加：`['probe']`、`['probe', 'ragflow', 'x']`、`['probe', 'other']` 是用法错误且不建数据；内存库未配置时 stderr 报未配置；缺配置时报 `RAGFlow probe failed`；`--help` 的输出恰为 `Usage: admin create <email> | probe ragflow`。
 - ④ 证明不泄露用例真会失败：做两个一次性的、不提交的变异，各跑一次 `pnpm test:cli`，把红输出贴进 PR。一个在 `probe: pass` 行末接上 `settings.apiKey`；另一个在 `multi-retrieval` 行加上第一个片段的 `content`。
 - ⑤ 绿：
   - ① 的命令都通过。
@@ -939,12 +939,12 @@ Build shape (40.1):
 - ⑥ giap-vps：改了 `platform/src`，不是 docs-only（`scripts/docs-only-diff.sh`）。受信父会话在冻结的 head 上跑 `pnpm lane:vps <label> <sha> <branch>` 和 `pnpm lane:vps:post`（`scripts/README.md:88-89,220-224`）。
 - ⑦ 本机：PR 涉及 RAGFlow。受信父会话在同一 head 上跑现有的 `pnpm test:stack`，按 `docs/LOCAL_STACK.md:176` 贴证据评论；该车道不加探针用例。
 - ⑧ PR：
-  - 实现 PR 不带本 fixture；`scripts/pr-diff-lines.sh origin/main HEAD` 不超过 400，超出就停下报告，不加豁免标签。
-  - 按文件估算约 470 行，按 25% 超支算约 590 行，已经超过 400；把客户端和设置映射的提取先拆成准备 PR（约 96 行）后，主 PR 仍约 495 行。issue 写的是「一个 PR」，所以拆不拆、怎么拆由用户决定；用户决定之前不开始实现。
+  - 按用户决定（2026-12-06），40.1 作为一个 PR 合入，带 `diff-limit-exempt` 标签，PR 描述写明理由：契约 atomic，子命令和它的只读、不泄露用例必须同一 PR。本 fixture 也在这个 PR 里，除非父会话把它单独拆出。
+  - 按文件估算实现约 470 行，按 25% 超支约 590 行，加上 fixture 约 670 行；PR 描述贴 `scripts/pr-diff-lines.sh origin/main HEAD` 的实测值。豁免不放宽范围：只做本 block 写明的改动。
   - `## Runtime evidence` 写出 ①–⑦ 的命令、退出码和相关输出。
   - 写明没有测试的部分：真实的内网 RAGFlow（第 44 组由项目方运行）；真实 rc2 上 `code: 102` 与本探针的联动（只有源码和 README 依据）；经 `pnpm --silent cli` 包装器运行的探针（只测了 `node platform/src/cli.ts`）。
 
-Non-goals (40.1): 任何写 RAGFlow 的接口；版本接口、`users/me/models` 和分块列表接口（spec 只列三类，`spec.md:21-24`）；探针的命令行参数（问题、库的选择、期限）；整体期限和信号处理；在 `pnpm test:stack` 里运行探针（每次运行的检索次数由用户定为五次，AGENTS.md:218）；内网检查清单（41.1）和安装文档（30.1）；`cli.ts:124-131` 入口的兜底文字。
+Non-goals (40.1): 任何写 RAGFlow 的接口；版本接口、`users/me/models` 和分块列表接口（spec 只列三类，`spec.md:21-24`）；探针的命令行参数（问题、库的选择、期限）；整体期限和信号处理；在 `pnpm test:stack` 里运行探针（每次运行的检索次数由用户定为五次，AGENTS.md:218）；用人工提问核对检索来源（交给 41.1 的内网检查清单，#847，本任务不改 41.1）；安装文档（30.1）；帮助格式的重排；`cli.ts:124-131` 入口的兜底文字。
 Review focus (40.1): 替身收到的序列是否逐项相等，而不只是「没有写方法」；检查失败、skipped、0 个或 1 个库，是否都不可能得到 0；输出里除库名、模型名、计数和结果码以外，是否还有上游来的文字（文件名、片段、`message`、地址）；名称是否都经过 `JSON.stringify`；`listRagflowDatasets` 是否真的只是投影，缺 `embedding_model` 的行是否仍然有效；设置映射是否只剩一份；子进程是否异步启动并自行退出；不泄露用例的正向对照和变异红是否都在。
 
 ## 41. 内网检查清单（`docs/`）
