@@ -503,27 +503,34 @@ Build shape (21.1):
     - `preinstalled-version-pin: <package> manifest=<m> plugins/<id>/package.json=<v>`
     - `preinstalled-version-pin: <package> has <n> Dockerfile pins, expected 1`
     - `preinstalled-version-pin: <package> manifest=<m> Dockerfile=<v>`
-  - 用例：真实仓库的 `pinProblems(readRepository())` 恰为 `[]`；`it.each` 突变表在真实输入的拷贝上改一处，断言问题数组逐项相等（见证据 ②）。
+  - 用例：真实仓库用例 `pinProblems(readRepository())` 恰为 `[]`，它是唯一读真实文件的用例。`it.each` 突变表只在一组固定的小型合成输入上运行，每行在它的拷贝上改动后断言问题数组逐项相等（见证据 ②）。这样正常升级版本时只改清单，测试文件不用改（design 决定 12）。
 - 集合的取舍：只有目录条目算预装包。`plugins/` 下不在目录里的目录不会被交付；镜像里多出的目录外预装项（含 `--prefix` 安装）由 `catalog-check.mjs verify` 拒绝（`Dockerfile:194-200`），本测试不重复。
 - 第三方只比安装说明符，不比 `expected=` 和补丁钉定：这两处与安装版本不一致时构建已经失败（`Dockerfile:80-85,97-102`；`patch-package.mjs:220`）；只改 `expected=` 也不改变装进镜像的版本。所以只改 `expected=` 时本测试通过（见证据 ③ 的对照）。
-- PR：本分支先提交本块，实现提交在同一分支、同一 PR（40.1 的做法），除非父会话把本块单独拆成 docs-only PR。实现约 120 行（清单 10，测试约 110：读取 15、`pinProblems` 35、真实仓库用例 5、突变表 55），按 25% 超支约 150 行，加本块 76 行约 230 行，不超过 400，不需要 `diff-limit-exempt`。
+- PR：本块和实现在同一分支、同一 PR（父会话决定）。实测：清单 10 行，测试 167 行（读取与 `pinProblems` 71 行、合成输入与辅助 29 行、真实仓库用例 6 行、突变表 61 行），连同本块共计 `scripts/pr-diff-lines.sh origin/main HEAD` 实测 262 行，不超过 400，不需要 `diff-limit-exempt`。
 - 勾选：21.1 不在实现 PR 勾选，放进阶段末的批量勾选 PR（同 28.1）。
   Sibling surfaces (21.1): Dockerfile 的 `expected=` 检查和 `patch-package.mjs` 的版本钉定（构建门禁，不改）；`catalog-check.mjs`、`platform/src/plugin-catalog/catalog.ts`（目录解析，不改）；`catalog-check-fixture.mjs:76` 的夹具版本（测试数据，不是钉定处）；`plugins/office-agents/README.md:165-171`（2.3 已写，不改）；`docs/DEPLOY.md` 的版本约束（25.1）。
   Must preserve (21.1): `Dockerfile`、`catalog.json`、`patch-package.mjs`、`catalog-check.mjs` 和 `plugins/` 下全部文件逐字不变；现有测试不改；用户镜像和平台镜像内容不变：两个新文件都不被 `COPY`；用户镜像的构建上下文 `images/dsh-user` 没有 `.dockerignore`，新文件进上下文但不进层；平台构建上下文是白名单。
   Required evidence (21.1):
 
 - ① 红（本机，不提交）：先写测试，清单先写成 `{}`，运行 `pnpm exec vitest run --project unit images/dsh-user/preinstalled-versions.test.mjs`：命令失败，真实仓库用例恰报 8 条 `is missing from the manifest`。填上 8 项后同一命令通过。
-- ② 突变表（常驻的 `it.each`，每行断言完整的问题数组）：
-  1. `office-agents` 的 `package.json` 版本改为 0.4.0：`preinstalled-version-pin: @dsh-team/office-agents manifest="0.3.0" plugins/office-agents/package.json="0.4.0"`。这是 spec「改了一个预装包的版本」。
-  2. Dockerfile 的 `dsh-better-sidebar@0.28.0` 改为 `@0.28.1`：`preinstalled-version-pin: dsh-better-sidebar manifest="0.28.0" Dockerfile="0.28.1"`。
-  3. 目录追加一项 `{ id: 'extra-plugin', package: '@dsh-team/extra-plugin' }`，清单不加：`preinstalled-version-pin: @dsh-team/extra-plugin is missing from the manifest`。
-  4. 清单删去 `@dsh-team/zh-locale`：`preinstalled-version-pin: @dsh-team/zh-locale is missing from the manifest`。
-  5. 清单的 `dsh-sidebar-onlyoffice` 改为 0.2.1：`preinstalled-version-pin: dsh-sidebar-onlyoffice manifest="0.2.1" Dockerfile="0.2.0"`。
-  6. 清单末尾多一个键 `extra-package`：`preinstalled-version-pin: extra-package is in the manifest but not in the catalog`。
-  7. 清单键反序：`preinstalled-version-pin: manifest keys are not in ascending order`。
-  8. Dockerfile 追加一行 `RUN npm install dsh-better-sidebar@0.28.0`：`preinstalled-version-pin: dsh-better-sidebar has 2 Dockerfile pins, expected 1`。删去 `:71` 的说明符：`preinstalled-version-pin: dsh-better-sidebar has 0 Dockerfile pins, expected 1`。
-  9. Dockerfile 追加注释行 `# dsh-better-sidebar@9.9.9`：`[]`，注释不算钉定。
-  10. 组合：清单键反序，目录追加 `extra-plugin`，`office-agents` 的 `package.json` 改为 0.4.0，Dockerfile 再加一个 `dsh-better-sidebar@0.28.0`。断言恰为 4 条，按 ①②④ 的固定顺序（④ 按目录顺序，`dsh-better-sidebar` 在 `office-agents` 之前）：`preinstalled-version-pin: manifest keys are not in ascending order`、`preinstalled-version-pin: @dsh-team/extra-plugin is missing from the manifest`、`preinstalled-version-pin: dsh-better-sidebar has 2 Dockerfile pins, expected 1`、`preinstalled-version-pin: @dsh-team/office-agents manifest="0.3.0" plugins/office-agents/package.json="0.4.0"`。
+- ② 突变表（常驻的 `it.each`，每行断言完整的问题数组）。合成输入固定为：
+  - 目录 `npm-plugin`（包 `npm-plugin`）、`repo-plugin`（包 `@team/repo-plugin`），依次排列；
+  - 清单 `{ "@team/repo-plugin": "1.0.0", "npm-plugin": "2.0.0" }`；`repo-plugin` 的 `package.json` 版本为 1.0.0；
+  - Dockerfile 三行：基线 `RUN npm install -g pnpm@10.0.0 @other/npm-plugin@9.9.9`（同名的 scoped 词元不算 `npm-plugin` 的钉定）、`RUN npm install -g --prefix "$prefix" npm-plugin@2.0.0 \` 和续行。
+
+  各行（消息省略前缀 `preinstalled-version-pin: `）：
+
+  1. `repo-plugin` 的 `package.json` 版本改为 1.1.0：`@team/repo-plugin manifest="1.0.0" plugins/repo-plugin/package.json="1.1.0"`。对应 spec「改了一个预装包的版本」。
+  2. Dockerfile 的 `npm-plugin@2.0.0` 改为 `@2.0.1`：`npm-plugin manifest="2.0.0" Dockerfile="2.0.1"`。
+  3. 目录追加一项 `{ id: 'extra-plugin', package: '@team/extra-plugin' }`，清单不加：`@team/extra-plugin is missing from the manifest`。
+  4. 清单删去 `@team/repo-plugin`：`@team/repo-plugin is missing from the manifest`。
+  5. 清单的 `npm-plugin` 改为 2.0.1：`npm-plugin manifest="2.0.1" Dockerfile="2.0.0"`。
+  6. 清单末尾多一个键 `other-package`：`other-package is in the manifest but not in the catalog`。
+  7. 清单键反序：`manifest keys are not in ascending order`。
+  8. Dockerfile 追加一行 `RUN npm install npm-plugin@2.0.0`：`npm-plugin has 2 Dockerfile pins, expected 1`。删去原有说明符：`npm-plugin has 0 Dockerfile pins, expected 1`。
+  9. Dockerfile 追加注释行 `# npm-plugin@9.9.9`：`[]`，注释不算钉定。
+  10. 组合：清单键反序，目录追加 `extra-plugin`，`repo-plugin` 的 `package.json` 改为 1.1.0，Dockerfile 再加一个 `npm-plugin@2.0.0`。断言恰为 4 条，按 ①②④ 的固定顺序（④ 按目录顺序，`npm-plugin` 在 `repo-plugin` 之前）：`manifest keys are not in ascending order`、`@team/extra-plugin is missing from the manifest`、`npm-plugin has 2 Dockerfile pins, expected 1`、`@team/repo-plugin manifest="1.0.0" plugins/repo-plugin/package.json="1.1.0"`。
+
 - ③ 工作区突变：在实现提交之后、工作区干净时进行。改真实文件，每项都跑 ① 的命令并贴红输出；还原后 `git status --porcelain -- images plugins` 输出为空，证明已还原（本工作树的 `node_modules` 链接是未跟踪项，所以限定路径），再跑一次贴绿输出。
   - M1：`plugins/office-agents/package.json` 改为 0.4.0（issue 的验证）。
   - M2：`Dockerfile:71`。
@@ -531,6 +538,7 @@ Build shape (21.1):
   - M4：清单删一项。
   - M5：清单改一个值。
   - 对照 N：只把 `Dockerfile:81` 的 `expected=` 改为 0.28.1，本测试仍通过（这一处由构建门禁负责），然后还原。
+  - 升级对照：`office-agents` 在 `package.json` 和清单里同时改为 0.4.0，整个测试文件通过（突变表不含真实版本），然后还原。
 - ④ `pnpm check` 退出 0；`pnpm lint:tests` 报告的源文件数与 main 相同；`openspec validate stage-3-agents-offline-capacity --strict` 退出 0。
 - ⑤ 车道：`images/` 不是 docs-only（`scripts/docs-only-diff.sh:51`）。受信父会话从 HEAD 恰为冻结 head、工作区干净的检出运行 `pnpm lane:vps <label> <sha> <branch>`，再 `pnpm lane:vps:post <pr> <label>`（`scripts/README.md:88-89`），要求通过。车道只证明镜像照旧构建并通过现有用例，不新增 Docker 用例。
 - ⑥ PR 描述：
