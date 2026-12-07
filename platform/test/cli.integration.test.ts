@@ -1,6 +1,6 @@
 import { execFile, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,6 +28,17 @@ import {
 } from './cli-process-fixture.ts';
 import type { CliWorkspace, PromptAction } from './cli-process-fixture.ts';
 import { sessionCookieToken } from './auth-fixture.ts';
+import {
+  BUSY_CASE_MS,
+  busyAgainstDoubles,
+  BUSY_EXEC,
+  busyLine,
+  busySeed,
+  startHealth,
+  tcpRow,
+  tcpTable,
+} from './busy-cli-fixture.ts';
+import type { BusySeed } from './busy-cli-fixture.ts';
 import { startModelUpstream } from './model-upstream-fixture.ts';
 import type { ModelUpstream } from './model-upstream-fixture.ts';
 
@@ -736,4 +747,134 @@ describe('administrator deployment command over actual PTYs', () => {
     },
     PTY_TEST_TIMEOUT,
   );
+});
+
+describe('busy command', { timeout: BUSY_CASE_MS }, () => {
+  let workspace: CliWorkspace;
+  let health: Awaited<ReturnType<typeof startHealth>> | undefined;
+  beforeEach(async () => {
+    workspace = createCliWorkspace();
+    health = await startHealth();
+  });
+  afterEach(async () => {
+    await health?.close();
+    removeCliWorkspace(workspace);
+  });
+  const busy = (rows: BusySeed[], table: string, stderr = false) =>
+    busyAgainstDoubles(workspace, health?.port, rows, table, stderr);
+
+  it('exits 0 with no output when the only instance has no turn and no matching connection', async () => {
+    const a = busySeed('a');
+    // 127.0.0.5 TIME_WAIT on :80; established on :8000; the Document Server's own connection to
+    // DSH's 3080; and 127.0.0.32, inside the /24 but outside a's /28.
+    const table = tcpTable([
+      tcpRow('0400007F:0050', '0500007F:D431', '06'),
+      tcpRow('0400007F:1F40', '0500007F:D432', '01'),
+      tcpRow('0400007F:D433', '0200007F:0C08', '01'),
+      tcpRow('0400007F:0050', '2000007F:D434', '01'),
+    ]);
+
+    const result = await busy([a], table);
+
+    expect([result.run.status, result.run.stdout, result.run.stderr]).toEqual([0, '', '']);
+    expect(result.dsh).toEqual([a.cookie]);
+    expect(result.docker).toEqual(BUSY_EXEC);
+  });
+
+  it('lists an instance whose Agent turn is running', async () => {
+    const a = busySeed('a', { turn: true });
+
+    const result = await busy([a], tcpTable([]));
+
+    expect([result.run.status, result.run.stdout, result.run.stderr]).toEqual([
+      1,
+      busyLine(a, '回合运行中'),
+      '',
+    ]);
+    expect(result.dsh).toEqual([a.cookie]);
+  });
+
+  it("attributes one holder's open editor to the instance in whose /28 the peer is", async () => {
+    const a = busySeed('a');
+    // b's turn is unknown without a cookie and no DSH request is made; its editor is still read.
+    const b = busySeed('b', { host: '127.0.0.17', cookie: null });
+
+    const result = await busy([b, a], tcpTable([tcpRow('0400007F:0050', '0500007F:D435', '01')]));
+
+    expect([result.run.status, result.run.stdout, result.run.stderr]).toEqual([
+      1,
+      `${busyLine(a, '编辑器打开')}${busyLine(b, '状态未知')}`,
+      '',
+    ]);
+    expect(result.dsh).toEqual([a.cookie]);
+    expect(result.docker).toEqual(BUSY_EXEC);
+  });
+
+  it.each([
+    ['the Session list answers 500', { turn: 500 } as const, false],
+    ['the holder exec writes to stderr', {}, true],
+  ])('lists the instance as unknown when %s', async (_case, patch, stderr) => {
+    const a = busySeed('a', patch);
+
+    const result = await busy([a], tcpTable([]), stderr);
+
+    expect([result.run.status, result.run.stdout, result.run.stderr]).toEqual([
+      1,
+      busyLine(a, '状态未知'),
+      '',
+    ]);
+    expect(result.dsh).toEqual([a.cookie]);
+    expect(result.docker).toEqual(BUSY_EXEC);
+  });
+
+  it('lists an instance started with the external Document Server as unknown', async () => {
+    const a = busySeed('a', { mode: 'external' });
+
+    const result = await busy([a], tcpTable([]));
+
+    expect([result.run.status, result.run.stdout, result.run.stderr]).toEqual([
+      1,
+      busyLine(a, '状态未知'),
+      '',
+    ]);
+    expect(result.dsh).toEqual([a.cookie]);
+    expect(result.docker).toEqual([]);
+  });
+
+  it('counts an instance started without a Document Server as having no editor', async () => {
+    const a = busySeed('a', { mode: 'unconfigured' });
+
+    const result = await busy([a], tcpTable([]));
+
+    expect([result.run.status, result.run.stdout, result.run.stderr]).toEqual([0, '', '']);
+    expect(result.dsh).toEqual([a.cookie]);
+    expect(result.docker).toEqual([]);
+  });
+
+  it('cannot confirm when the platform does not answer its health check', async () => {
+    await health?.close();
+    health = undefined;
+    const a = busySeed('a', { turn: true });
+
+    const result = await busy([a], tcpTable([]));
+
+    expect([result.run.status, result.run.stdout, result.run.stderr]).toEqual([
+      1,
+      '',
+      '无法确认：平台没有运行\n',
+    ]);
+    expect([result.dsh, result.docker]).toEqual([[], []]);
+  });
+
+  it('cannot confirm without the platform database and creates none', async () => {
+    const result = await busy([], tcpTable([]));
+
+    expect([result.run.status, result.run.stdout, result.run.stderr]).toEqual([
+      1,
+      '',
+      '无法确认\n',
+    ]);
+    expect(health?.paths).toEqual(['/healthz']);
+    expect(existsSync(workspace.databasePath)).toBe(false);
+  });
 });

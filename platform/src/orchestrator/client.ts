@@ -27,7 +27,7 @@ export interface DockerClient {
     signal?: AbortSignal,
     maxBytes?: number,
   ): Promise<unknown>;
-  logs(path: string, signal?: AbortSignal): AsyncGenerator<DockerLogChunk>;
+  logs(path: string, signal?: AbortSignal, body?: unknown): AsyncGenerator<DockerLogChunk>;
 }
 
 export class DockerHttpError extends Error {
@@ -172,14 +172,22 @@ export function createDockerClient(
         throw new Error('Invalid Docker JSON response');
       }
     },
-    /** Non-TTY byte fragments, not whole frames or decoded text. AbortSignal cancels pending reads. */
-    async *logs(path: string, signal?: AbortSignal): AsyncGenerator<DockerLogChunk> {
+    /**
+     * Container logs (GET) or exec output (POST with a request body), as non-TTY byte fragments,
+     * not whole frames or decoded text. AbortSignal cancels pending reads.
+     */
+    async *logs(
+      path: string,
+      signal?: AbortSignal,
+      body?: unknown,
+    ): AsyncGenerator<DockerLogChunk> {
       // Keep only the fixed header; even a uint32-max frame is emitted in byte slices.
       const header = Buffer.alloc(8);
       let used = 0;
       let remaining = 0;
       let stream: DockerLogChunk['stream'] = 'stdout';
-      for await (const chunk of exchange('GET', path, undefined, signal)) {
+      const method = body === undefined ? 'GET' : 'POST';
+      for await (const chunk of exchange(method, path, body, signal)) {
         let offset = 0;
         while (offset < chunk.length) {
           if (signal?.aborted) {

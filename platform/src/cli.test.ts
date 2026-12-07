@@ -41,7 +41,7 @@ describe('administrator command validation', () => {
     const result = await invoke(['--help']);
 
     expect(result.status).toBe(0);
-    expect(result.stdout).toBe('Usage: admin create <email> | probe ragflow\n');
+    expect(result.stdout).toBe('Usage: admin create <email> | probe ragflow | busy\n');
     expect(result.stderr).toBe('');
     expect(result.signals.eventNames()).toEqual([]);
   });
@@ -134,7 +134,7 @@ describe('RAGFlow probe command', () => {
 
       expect(result.status).toBe(1);
       expect(result.stdout).toBe('');
-      expect(result.stderr).toBe('Usage: admin create <email> | probe ragflow\n');
+      expect(result.stderr).toBe('Usage: admin create <email> | probe ragflow | busy\n');
       expect(open).not.toHaveBeenCalled();
     },
   );
@@ -177,5 +177,49 @@ describe('RAGFlow probe command', () => {
     expect(result.stdout).toBe('datasets: not-configured\nprobe: fail\n');
     expect(result.stderr).toBe('');
     expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('busy command dispatch', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each([[['busy', 'x']], [['busy', '--help']], [['admin', 'busy']]])(
+    'rejects %j as a usage error without opening data',
+    async (args) => {
+      const { open } = memory();
+
+      const result = await invoke(args, false, false, ENV, open);
+
+      expect(result.status).toBe(1);
+      expect(result.stdout).toBe('');
+      expect(result.stderr).toBe('Usage: admin create <email> | probe ragflow | busy\n');
+      expect(open).not.toHaveBeenCalled();
+    },
+  );
+
+  it('cannot confirm without platform configuration', async () => {
+    const result = await invoke(['busy']);
+
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toBe('无法确认\n');
+    expect(result.signals.eventNames()).toEqual([]);
+  });
+
+  it("opens only an existing database file, never the command's creating open", async () => {
+    const fetch = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response('{"status":"ok"}', { status: 200 }));
+    const { open } = memory();
+
+    const result = await invoke(['busy'], false, false, ENV, open);
+
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toBe('无法确认\n');
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual(['http://127.0.0.1:8080/healthz']);
+    expect(open).not.toHaveBeenCalled();
   });
 });

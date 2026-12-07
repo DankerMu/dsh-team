@@ -6,6 +6,7 @@ import {
   normalizeEmail,
   PasswordPolicyError,
 } from './auth/index.ts';
+import { runBusy } from './busy.ts';
 import { loadConfig } from './config.ts';
 import { applyMigrations, openDatabase } from './db/index.ts';
 import type { DatabaseHandle } from './db/index.ts';
@@ -13,7 +14,7 @@ import { probeRagflow, readRagflowSettings } from './ragflow-proxy/index.ts';
 import { createTerminal, TerminalInputError } from './terminal.ts';
 import type { TerminalInput, TerminalOutput, TerminalSession } from './terminal.ts';
 
-const USAGE = 'Usage: admin create <email> | probe ragflow';
+const USAGE = 'Usage: admin create <email> | probe ragflow | busy';
 
 const SUCCESS_MESSAGES = {
   created: 'Administrator created',
@@ -102,6 +103,28 @@ async function runProbe(
   }
 }
 
+/** Help and the commands that need no terminal; undefined for everything else. */
+function standaloneCommand(
+  args: readonly string[],
+  env: NodeJS.ProcessEnv,
+  output: Writable,
+  errorOutput: Writable,
+  open: (filename: string) => DatabaseHandle,
+): Promise<number> | undefined {
+  if (args.length === 1 && args[0] === '--help') {
+    output.write(`${USAGE}\n`);
+    return Promise.resolve(0);
+  }
+  if (args.length === 2 && args[0] === 'probe' && args[1] === 'ragflow') {
+    return runProbe(env, output, errorOutput, open);
+  }
+  if (args.length === 1 && args[0] === 'busy') {
+    // Not `open`: busy only reads an existing database and never creates or migrates one.
+    return runBusy(env, output, errorOutput);
+  }
+  return undefined;
+}
+
 /** Runs the deployment command without starting HTTP or issuing a session cookie. */
 export async function runCli(
   args: readonly string[],
@@ -112,13 +135,8 @@ export async function runCli(
   signals: SignalSource = process,
   open: (filename: string) => DatabaseHandle = openDatabase,
 ): Promise<number> {
-  if (args.length === 1 && args[0] === '--help') {
-    output.write(`${USAGE}\n`);
-    return 0;
-  }
-  if (args.length === 2 && args[0] === 'probe' && args[1] === 'ragflow') {
-    return runProbe(env, output, errorOutput, open);
-  }
+  const standalone = standaloneCommand(args, env, output, errorOutput, open);
+  if (standalone !== undefined) return standalone;
   let database: DatabaseHandle | undefined;
   let terminal: TerminalSession | undefined;
   const cancellation = new AbortController();
