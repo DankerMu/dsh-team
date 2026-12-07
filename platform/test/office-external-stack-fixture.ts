@@ -13,8 +13,8 @@ import {
   untilSeen,
 } from './office-hints-stack-fixture.ts';
 import type { OfficeFacts } from './office-hints-stack-fixture.ts';
-import { request } from './office-idle-stack-fixture.ts';
-import type { Admin } from './office-idle-stack-fixture.ts';
+import { request } from './stack-admin-fixture.ts';
+import type { Admin } from './stack-admin-fixture.ts';
 import { NODE, script } from './office-isolation-stack-fixture.ts';
 import { LISTENER_JS, REWRITTEN_URL } from './office-profile-stack-fixture.ts';
 import { providerCounts, withWorkFiles } from './sidebar-archive-stack-fixture.ts';

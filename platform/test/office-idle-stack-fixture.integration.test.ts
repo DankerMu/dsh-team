@@ -13,7 +13,7 @@ import {
   OPERATOR_FONTS,
   operatorFonts,
 } from './office-idle-stack-fixture.ts';
-import type { Admin } from './office-idle-stack-fixture.ts';
+import type { Admin } from './stack-admin-fixture.ts';
 import { everythingPrinted } from './stack-browser-fixture.ts';
 
 const A = 'office@deployment.example.test';

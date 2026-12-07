@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { FrameLocator, Page, Response } from '@playwright/test';
 import { expect } from 'vitest';
 import type { DockerOutput } from './deployment-compose-fixture.ts';
@@ -16,6 +17,8 @@ import { DOCUMENT_SERVER } from './document-server-net-fixture.ts';
 import type { NamespaceRead } from './document-server-net-fixture.ts';
 import { withWorkFiles, WORK } from './sidebar-archive-stack-fixture.ts';
 import type { ArchiveEntry, ArchiveLane } from './sidebar-archive-stack-fixture.ts';
+import { instanceRow } from './stack-admin-fixture.ts';
+import type { Admin } from './stack-admin-fixture.ts';
 import {
   converseInWorkbench,
   redactSecrets,
@@ -142,6 +145,8 @@ export interface OfficeEditorEvidence {
     /** Command Service `info` from the holder for A's, B's, k0 and B's secret over A's input (51.8). */
     readonly guessedKey: Readonly<Record<string, unknown>>;
   };
+  /** `busy` (31.1): both reasons while both editors were open, the settle time, rows running. */
+  readonly busy: { readonly open: readonly string[]; readonly settledMs: number; running: number };
 }
 
 const WORKER_403 = /^403 \/sidebar\/onlyoffice\/ds\/[^/]+\/document_editor_service_worker\.js$/;
@@ -186,6 +191,7 @@ export function officeEditorLine(evidence: OfficeEditorEvidence | undefined) {
  * and B's: `secondEmployee` starts B once and yields its instance, `retire` disables it. */
 export type OfficeEditorLane = ArchiveLane & {
   readonly run: DockerOutput;
+  readonly administrator: Admin;
   readonly namespaceRead: NamespaceRead;
   readonly reply: string;
   readonly readBack: Readonly<Record<'marker' | 'command' | 'nonce', string>>;
@@ -421,6 +427,62 @@ export function sameNameFailure(
   );
 }
 
+const BUSY = [
+  'exec',
+  'dsh-team-platform',
+  'sh',
+  '-c',
+  'node platform/dist/cli.js busy; echo "exit=$?"',
+];
+/** `busy` in the platform container (31.1): its stdout lines split at tabs, and its exit code. */
+export async function busyNow(run: DockerOutput) {
+  const printed = await run(BUSY);
+  const exit = /(?:^|\n)exit=(\d+)\n$/.exec(printed);
+  if (exit === null) throw new Error(`Busy exit unreadable: ${JSON.stringify(printed.slice(-40))}`);
+  const lines = printed.slice(0, exit.index).split('\n');
+  const rows = lines.filter((line) => line !== '').map((line) => line.split('\t'));
+  return { exit: Number(exit[1]), rows };
+}
+type Busy = Awaited<ReturnType<typeof busyNow>>;
+
+/** `busy` with A's and B's editors both open: exit 1, one `编辑器打开` row each, by email. */
+function bothListed(busy: Busy | undefined, emails: readonly string[]) {
+  const rows = busy?.rows ?? [];
+  const listed = rows.map(([, email, reason]) => [email, reason]);
+  const expected = [...emails].sort().map((email) => [email, '编辑器打开']);
+  expect({ exit: busy?.exit, listed }, 'busy with both editors open').toEqual({
+    exit: 1,
+    listed: expected,
+  });
+  const ids = new Set(rows.map(([id]) => id).filter((id) => id !== undefined && id !== ''));
+  expect(ids.size, 'busy lists two distinct user identities').toBe(2);
+  return rows.map(([, , reason = '']) => reason);
+}
+
+// The probe's settle time S, from the saved screenshot to the first sample without A's
+// connection, was 4s (#831, 2026-12-07); polls every 5s up to this bound.
+const BUSY_SETTLE_MS = 120_000;
+/** Polls `busy` every 5s until it lists nobody and exits 0, then checks A and B still run: the
+ * editors' closing, not a stop, emptied the list. */
+async function busySettled(lane: OfficeEditorLane, open: readonly string[]) {
+  const start = performance.now();
+  let busy = await busyNow(lane.run);
+  while (busy.exit !== 0 || busy.rows.length > 0) {
+    if (performance.now() - start > BUSY_SETTLE_MS)
+      throw new Error(
+        `busy still exits ${String(busy.exit)} with ${String(busy.rows.length)} rows`,
+      );
+    await delay(5_000);
+    busy = await busyNow(lane.run);
+  }
+  const settledMs = Math.round(performance.now() - start);
+  const emails = [lane.session.email, lane.secondEmail];
+  const rows = await Promise.all(emails.map((email) => instanceRow(lane.administrator, email)));
+  const running = rows.filter(({ status }) => status === 'running').length;
+  expect(running, 'A and B still running once busy lists nobody').toBe(2);
+  return { open, settledMs, running };
+}
+
 /** A's and B's same-name DOCX edited at once, each with its own nonce, then read once more. */
 async function sameNameDocx(lane: OfficeEditorLane, instance: string, directory: string) {
   const b: OfficeEditorLane = {
@@ -430,7 +492,11 @@ async function sameNameDocx(lane: OfficeEditorLane, instance: string, directory:
   };
   const [nonceA, nonceB] = [lane.readBack.nonce, editorNonce()];
   const met = { distinct: false, A: false, B: false, info: {} as Record<string, unknown> };
-  const loaded = gate(SIDES, lane.session.timeout, () => bothOpen(lane, b, met));
+  let busy: Busy | undefined;
+  const loaded = gate(SIDES, lane.session.timeout, async () => {
+    await bothOpen(lane, b, met);
+    busy = await busyNow(lane.run);
+  });
   const saved = gate(SIDES, 120_000);
   const edit = (side: OfficeEditorLane, name: 'A' | 'B', nonce: string, where: string) => {
     const saving = () => saved.arrive(name).then(() => void (met[name] = true));
@@ -462,7 +528,7 @@ async function sameNameDocx(lane: OfficeEditorLane, instance: string, directory:
     const file = { file: fileName('docx'), before: digest(written), after: digest(bAfter) };
     const crossed = states.includes('crossed');
     const sameName = { b: file, editor, distinctKeys: met.distinct, crossed, guessedKey: met.info };
-    return { a: a.value, sameName };
+    return { a: a.value, sameName, open: bothListed(busy, [lane.session.email, lane.secondEmail]) };
   });
 }
 
@@ -496,7 +562,9 @@ async function officeEditor(lane: OfficeEditorLane): Promise<OfficeEditorEvidenc
     files.push({ file: fileName(ext), before: digest(written), after: digest(after) });
     editors[ext] = editor;
   };
-  const { a, sameName } = await sameNameDocx(lane, instance, directory);
+  const { a, sameName, open } = await sameNameDocx(lane, instance, directory);
+  // Both browsers are closed; B keeps running until the isolation lane.
+  const busy = await busySettled(lane, open);
   recorded('docx', a);
   for (const ext of EXTS.slice(1)) recorded(ext, await editAndSave(lane, ext, directory));
   const readBack = await agentReadBack(lane, start, directory);
@@ -507,7 +575,7 @@ async function officeEditor(lane: OfficeEditorLane): Promise<OfficeEditorEvidenc
   });
   const provider = providerDeltas(start, await lane.provider());
   expect(provider, 'Provider deltas over the Office editor lane').toEqual(EXPECTED_DELTAS);
-  return { files, saved: true, provider, editors, readBack, sameName };
+  return { files, saved: true, provider, editors, readBack, sameName, busy };
 }
 
 /**
