@@ -108,6 +108,7 @@ it(
       'pnpm test:model',
     ]);
     expect(result.calls[2]?.args).toContain(result.canaries.sha);
+    expect(result.calls.at(-1)?.args).toEqual(['test:model']);
     expect(result.log).toContain('[REDACTED]');
     expect(result.log).not.toContain(result.canaries.key);
     expectPrivateReceipts(result);
@@ -366,6 +367,31 @@ it(
     expect(result.log).toBeUndefined();
     expectPrivateReceipts(result);
     expectNoCanary(result);
+  },
+  WORKER_CASE_TIMEOUT,
+);
+
+it(
+  'runs only the capability-bound Agent selection despite inherited and env-file canaries',
+  async () => {
+    const result = await runWorkerScenario('driver-success', { agents: ['office-writer'] });
+
+    expect(driverCalls(result).map(({ args, agents }) => ({ args, agents }))).toEqual([
+      { args: ['test:model', 'office-writer'], agents: undefined },
+    ]);
+    expect(result.execution?.value).toEqual({ exitCode: 0, phase: 'driver' });
+  },
+  WORKER_CASE_TIMEOUT,
+);
+
+it.each([[undefined], [[]], ['office-writer'], [['--reporter=verbose']], [['Office-Writer']]])(
+  'rejects the unreadable capability selection %j like any invalid approval',
+  async (agents) => {
+    const result = await runWorkerScenario('driver-success', { agents });
+
+    expect(result.phase).toBeUndefined();
+    expect(result.execution?.value).toEqual({ exitCode: 1 });
+    expect(result.calls).toEqual([]);
   },
   WORKER_CASE_TIMEOUT,
 );

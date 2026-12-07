@@ -160,6 +160,7 @@ cp.spawnSync=(binary,args,options)=>{
           workflowRef: 'fixture',
           audience: 'fixture',
           expiresAt: Math.floor(Date.now() / 1000) + 60,
+          agents: null,
         }),
         { mode: 0o600 },
       );

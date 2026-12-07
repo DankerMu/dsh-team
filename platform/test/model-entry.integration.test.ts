@@ -1,7 +1,17 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import {
@@ -119,22 +129,147 @@ it('registers runners for exactly the registered cases of manifest Agents', () =
   for (const id of Object.keys(MODEL_AGENT_CASES)) expect(ids).toContain(id);
 });
 
+const SHA = 'a'.repeat(40);
+const REF = 'refs/heads/codex/model';
+
 it.each([
   ['main', 'refs/heads/codex/model'],
   ['a'.repeat(40), 'refs/pull/1/merge'],
   ['a'.repeat(40), 'refs/heads/main;touch-owned'],
   ['a'.repeat(40), 'refs/heads/codex/model', '--rerun=../foreign'],
   ['a'.repeat(40), 'refs/heads/main', '--rerun=1', 'unexpected'],
+  [SHA, REF, '--agents='],
+  [SHA, REF, '--agents=office-writer,'],
+  [SHA, REF, '--agents=,office-writer'],
+  [SHA, REF, '--agents=office-writer,,office-general'],
+  [SHA, REF, '--agents=Office-Writer'],
+  [SHA, REF, '--agents=office_writer'],
+  [SHA, REF, '--agents=../office-writer'],
+  [SHA, REF, '--agents', 'office-writer'],
+  [SHA, REF, '--agents=office-writer', '--agents=office-general'],
+  [SHA, REF, '--rerun=1', '--rerun=2'],
 ])('rejects unsafe operator revision/ref arguments before creating authority (%j)', (...args) => {
-  withoutProvisioning(operator, args);
+  expect(withoutProvisioning(operator, args)).toContain('Usage:');
 });
 
-it('accepts an explicit rerun identity without bypassing reviewed-source availability', () => {
-  const diagnostic = withoutProvisioning(operator, [
-    'a'.repeat(40),
-    'refs/heads/codex/model',
-    '--rerun=1',
-  ]);
+it.each([
+  ['--rerun=1'],
+  ['--agents=office-writer'],
+  ['--agents=office-writer,office-general', '--rerun=1'],
+  ['--rerun=1', '--agents=office-writer'],
+])('accepts operator options %j without bypassing reviewed-source availability', (...options) => {
+  const diagnostic = withoutProvisioning(operator, [SHA, REF, ...options]);
   expect(diagnostic).toContain('Reviewed operator source unavailable');
   expect(diagnostic).not.toContain('Usage:');
 });
+
+const checkout = fileURLToPath(new URL('../..', import.meta.url));
+const verbatim = (...paths: string[]) =>
+  Object.fromEntries(paths.map((path) => [path, readFileSync(join(checkout, path), 'utf8')]));
+const OWNER = 'scripts/ci-vps-owner.mjs';
+const SELECTION = 'scripts/model-agents.mjs';
+const MANIFEST = 'plugins/office-agents/agents.json';
+const GENERAL = { [MANIFEST]: '{"agents":[{"id":"office-general"}]}' };
+const BOTH = { [MANIFEST]: '{"agents":[{"id":"office-general"},{"id":"office-writer"}]}' };
+// Client, real git and the staged owner run as processes; the operator log settles in ~1s.
+const REVIEWED_CASE_TIMEOUT = 30_000;
+
+/** Runs the real client with --agents in a temporary reviewed checkout whose PATH is real git. */
+function reviewedClient(committed: Record<string, string>, workspace: Record<string, string>) {
+  const parent = realpathSync(mkdtempSync(join(tmpdir(), 'dsh-team-reviewed-')));
+  const root = join(parent, 'repo');
+  const put = (files: Record<string, string>) => {
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), text);
+    }
+  };
+  const git = (...args: string[]) => {
+    const identity = ['-c', 'user.name=fixture', '-c', 'user.email=fixture@invalid'];
+    const result = spawnSync('/usr/bin/git', [...identity, '-c', 'commit.gpgsign=false', ...args], {
+      cwd: root,
+      env: { HOME: parent, GIT_CONFIG_NOSYSTEM: '1' },
+      encoding: 'utf8',
+    });
+    expect(result.status).toBe(0);
+    return result.stdout.trim();
+  };
+  try {
+    mkdirSync(join(parent, 'bin'));
+    symlinkSync('/usr/bin/git', join(parent, 'bin/git'));
+    put(committed);
+    git('init', '-q');
+    git('add', '-A');
+    git('commit', '-qm', 'reviewed');
+    put(workspace);
+    const result = spawnSync(
+      process.execPath,
+      [operator, git('rev-parse', 'HEAD'), REF, '--agents=office-writer'],
+      {
+        cwd: root,
+        env: { HOME: parent, TMPDIR: parent, PATH: join(parent, 'bin') },
+        encoding: 'utf8',
+        timeout: 20_000,
+      },
+    );
+    expect(result.status).toBe(1);
+    const run = join(root, '.run/ci-model');
+    const invocations = existsSync(run) ? readdirSync(run).map((name) => join(run, name)) : [];
+    const files = invocations.map((directory) => ({
+      request: readFileSync(join(directory, 'request.json'), 'utf8'),
+      names: readdirSync(directory),
+    }));
+    return {
+      output: `${result.stdout}${result.stderr}`,
+      run: existsSync(join(root, '.run')),
+      files,
+    };
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+}
+
+it.each([
+  [
+    'an owner that differs from this checkout',
+    { [OWNER]: '// another reviewed owner\n' },
+    {},
+    'Reviewed operator source differs from this checkout; --agents needs a checkout of the reviewed SHA',
+  ],
+  [
+    'a reviewed SHA without a committed manifest',
+    verbatim(OWNER, SELECTION),
+    { [MANIFEST]: '{"agents":[{"id":"office-writer"}]}' },
+    'Reviewed Agent selection unavailable',
+  ],
+  [
+    'a reviewed SHA without the selection module',
+    { ...verbatim(OWNER), ...GENERAL },
+    {},
+    'Reviewed Agent selection unavailable',
+  ],
+])(
+  'rejects --agents for %s before creating any invocation directory',
+  (_, committed, workspace, message) => {
+    const result = reviewedClient(committed, workspace);
+    expect(result.output).toContain(message);
+    expect(result.run).toBe(false);
+  },
+  REVIEWED_CASE_TIMEOUT,
+);
+
+it(
+  'stages the reviewed SHA selection files that the staged owner rejects before preparation',
+  () => {
+    const result = reviewedClient(
+      { ...verbatim(OWNER, 'scripts/probe-browser-receipt.mjs', SELECTION), ...GENERAL },
+      BOTH,
+    );
+    expect(result.output).toContain(MODEL_SELECTION_MESSAGES.unknownAgent);
+    expect(result.files).toHaveLength(1);
+    expect(result.files[0]?.request).toContain('"agents":["office-writer"]');
+    expect(result.files[0]?.names).not.toContain('result.json');
+    expect(result.files[0]?.names).not.toContain('invocation.json');
+  },
+  REVIEWED_CASE_TIMEOUT,
+);

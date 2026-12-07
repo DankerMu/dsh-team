@@ -77,6 +77,8 @@ interface WorkerRun {
   execution?: ExecutionReplacement;
   hostProxy?: HostProxy;
   images?: StagedImages;
+  /** Capability selection (`undefined` omits the field; no key writes null); see `agentCanary`. */
+  agents?: unknown;
 }
 
 // Real git is only admitted behind the recorder; it is never routed through PATH lookup.
@@ -263,6 +265,17 @@ function imageCanary(kind: StagedImages | undefined, value: string) {
       };
 }
 
+/** A present `agents` key is written as given and plants an `office-general` selection canary. */
+function agentCanary(options: WorkerRun) {
+  return 'agents' in options
+    ? {
+        agents: options.agents,
+        line: 'DSH_TEAM_MODEL_AGENTS=office-general\n',
+        inherited: { DSH_TEAM_MODEL_AGENTS: 'office-general' },
+      }
+    : { agents: null, line: '', inherited: {} };
+}
+
 /** Only the host platform and the external executable boundary are adapted. */
 async function writePreload(root: string, mode: WorkerMode, selected: Routes) {
   const routes = {
@@ -309,6 +322,7 @@ function parseCalls(text: string) {
         args: value.args,
         proxy: Object.fromEntries(proxy),
         images: value.env.DSH_TEAM_VERIFICATION_IMAGES,
+        agents: value.env.DSH_TEAM_MODEL_AGENTS,
       };
     });
 }
@@ -388,9 +402,10 @@ export async function runWorkerScenario(mode: WorkerMode, options: WorkerRun = {
     await mkdir(bin, { recursive: true });
     await mkdir(join(root, '.config/dsh-team'), { recursive: true });
     const canary = imageCanary(options.images, canaries.images);
+    const selection = agentCanary(options);
     await writeFile(
       join(root, '.config/dsh-team/env'),
-      `DMXAPI_KEY=${canaries.key}\n${canary.line}`,
+      `DMXAPI_KEY=${canaries.key}\n${canary.line}${selection.line}`,
       {
         mode: 0o600,
       },
@@ -416,6 +431,7 @@ export async function runWorkerScenario(mode: WorkerMode, options: WorkerRun = {
           'DankerMu/dsh-team/.github/workflows/model.yml@refs/heads/codex/worker-fixture',
         audience: `dsh-team-vps:${invocation}`,
         expiresAt: Math.floor(Date.now() / 1000) + (expired ? -60 : 600),
+        agents: selection.agents,
       }),
       { mode: 0o600 },
     );
@@ -437,6 +453,7 @@ export async function runWorkerScenario(mode: WorkerMode, options: WorkerRun = {
       HTTP_PROXY: canaries.proxy,
       HTTPS_PROXY: canaries.proxy,
       ...canary.inherited,
+      ...selection.inherited,
     };
     const pidFile = join(root, 'build.pid');
     const executed = await runEntry(

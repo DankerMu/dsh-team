@@ -73,7 +73,11 @@ if (name === 'git') {
     if (command.includes('cat /etc/ssh/ssh_host_ed25519_key.pub')) output('ssh-ed25519 fixture-host-public\n');
     else if (command.includes('mkdir -p ' + remoteBase)) {mkdirSync(own,{recursive:true,mode:0o700});writeFileSync(join(own,'owner'),invocation,{mode:0o600});event('host-created');}
     else if (command.includes('tar -xf')) {readFileSync(0);event('worker-installed');}
-    else if (command.includes('cat >')) {readFileSync(0);event('private-input-delivered');}
+    else if (command.includes('cat >')) {
+      const input=readFileSync(0);
+      if (command.includes('/approval.json')) writeFileSync(join(root,'approval.json'),input);
+      event('private-input-delivered');
+    }
     else if (command.includes(' await ') || command.includes(' await-retirement ')) {
       const countFile=join(root,'await-count');
       const count=existsSync(countFile)?Number(readFileSync(countFile,'utf8'))+1:1;
@@ -182,14 +186,18 @@ type OwnerScenario =
   | 'observer-stream-error'
   | 'observer-timeout';
 
-async function optionalJson(path: string): Promise<unknown> {
+async function optionalText(path: string): Promise<string | undefined> {
   try {
-    const value: unknown = JSON.parse(await readFile(path, 'utf8'));
-    return value;
+    return await readFile(path, 'utf8');
   } catch (error) {
     if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return undefined;
     throw error;
   }
+}
+
+async function optionalJson(path: string): Promise<unknown> {
+  const text = await optionalText(path);
+  return text === undefined ? undefined : (JSON.parse(text) as unknown);
 }
 
 async function absent(path: string): Promise<boolean> {
@@ -202,7 +210,7 @@ async function absent(path: string): Promise<boolean> {
   }
 }
 
-export async function runOwnerScenario(mode: OwnerScenario, hostFinal?: string) {
+export async function runOwnerScenario(mode: OwnerScenario, hostFinal?: string, agents?: unknown) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'dsh-owner-receipt-')));
   const invocation = randomUUID();
   const canary = randomUUID();
@@ -212,6 +220,11 @@ export async function runOwnerScenario(mode: OwnerScenario, hostFinal?: string) 
     await mkdir(local, { recursive: true, mode: 0o700 });
     await mkdir(bin);
     await writeFile(join(root, 'package.json'), '{"type":"module"}\n');
+    // Synthetic manifest: office-absent has no registered case; office_bad breaks MODEL_AGENT_ID.
+    await writeFile(
+      join(local, 'agents.json'),
+      '{"agents":[{"id":"office-writer"},{"id":"office-absent"},{"id":"office_bad"}]}',
+    );
     await writeFile(join(bin, 'tool.mjs'), `#!${process.execPath}\n${tool}`, { mode: 0o700 });
     const preload = join(bin, 'observer-preload.mjs');
     await writeFile(preload, observerPreload);
@@ -225,6 +238,7 @@ export async function runOwnerScenario(mode: OwnerScenario, hostFinal?: string) 
         ref: 'refs/heads/codex/owner-fixture',
         invocation,
         repositoryRoot: root,
+        agents,
       }),
       { mode: 0o600 },
     );
@@ -275,9 +289,10 @@ export async function runOwnerScenario(mode: OwnerScenario, hostFinal?: string) 
     } finally {
       clearTimeout(timer);
     }
-    const events = (await readFile(join(root, 'events.jsonl'), 'utf8'))
-      .trim()
+    // A top-level request rejection precedes every fixture event.
+    const events = ((await optionalText(join(root, 'events.jsonl'))) ?? '')
       .split('\n')
+      .filter(Boolean)
       .map((line) => {
         const value: unknown = JSON.parse(line);
         if (
@@ -295,6 +310,7 @@ export async function runOwnerScenario(mode: OwnerScenario, hostFinal?: string) 
       canary,
       exit,
       result: await optionalJson(join(local, 'result.json')),
+      approval: await optionalJson(join(root, 'approval.json')),
       hostFinal: await optionalJson(join(root, 'host', invocation, 'final.json')),
       localFinal: await optionalJson(join(local, 'vps-final.json')),
       observation: await optionalJson(join(local, 'host-observation.json')),
