@@ -1,6 +1,7 @@
 import type { CdpPage } from '../../scripts/probe-dsh-api-cdp.mjs';
 import type { ModelObserver } from './model-observer-fixture.ts';
-import { runOfficeMinutesScenario } from './office-minutes-model-fixture.mjs';
+import { runDocxTurnScenario } from './office-docx-turn-model-fixture.mjs';
+import { MINUTES_TURN } from './office-minutes-case.ts';
 import { runOfficeProofreaderScenario } from './office-proofreader-model-fixture.mjs';
 import { runOfficeWriterScenario } from './office-writer-model-fixture.mjs';
 
@@ -26,6 +27,7 @@ const delegated: Runner = ({ page, rpc, exec, evidence, officeObserver }) =>
     mode: 'delegated',
     observer: officeObserver,
   });
+const minutes: Runner = (io) => runDocxTurnScenario(io, MINUTES_TURN);
 
 /**
  * One runner per `<id>/<case>` of `MODEL_AGENT_CASES` (`scripts/model-agents.mjs`); the
@@ -35,5 +37,5 @@ export const RUNNERS: Readonly<Record<string, Runner>> = {
   'office-writer/manual': manual,
   'office-writer/delegated': delegated,
   'office-proofreader/manual': runOfficeProofreaderScenario,
-  'office-minutes/manual': runOfficeMinutesScenario,
+  'office-minutes/manual': minutes,
 };

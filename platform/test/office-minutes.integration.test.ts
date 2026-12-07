@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import type { CdpPage } from '../../scripts/probe-dsh-api-cdp.mjs';
 import { clickAllowOnce, typeComposer } from '../../scripts/probe-dsh-api-ui.mjs';
-import { officeSnapshot } from './office-agent-model-fixture.mjs';
+import { boundSession, officeSnapshot, startOfficeTask } from './office-agent-model-fixture.mjs';
 import { READ_FILE_SET } from './office-artifacts.ts';
 import { officeDocxReadScript, officeReadScript } from './office-docx-fixture.ts';
 import {
@@ -12,10 +12,11 @@ import {
   ATTENDEES,
   MINUTES_PROMPT,
   MINUTES_RECORD,
+  MINUTES_TURN,
   minutesRecordWriteScript,
   minutesReview,
 } from './office-minutes-case.ts';
-import { runOfficeMinutesScenario } from './office-minutes-model-fixture.mjs';
+import { runDocxTurnScenario } from './office-docx-turn-model-fixture.mjs';
 import { compactText } from './office-writer-oracle.ts';
 
 // The browser and native-history seams of the model fixture; its file reads and verdict stay real.
@@ -285,16 +286,19 @@ async function drive(turn: Record<string, unknown>, replies: unknown[]) {
   vi.mocked(officeSnapshot).mockResolvedValueOnce(turn);
   let failure: unknown;
   try {
-    await runOfficeMinutesScenario({
-      // The browser seam is mocked, so no CDP method is ever called on this page.
-      page: {} as CdpPage,
-      rpc: () => Promise.resolve({ items: [] }),
-      exec: (script: string) => {
-        scripts.push(script);
-        return Promise.resolve(JSON.stringify(replies.shift()));
+    await runDocxTurnScenario(
+      {
+        // The browser seam is mocked, so no CDP method is ever called on this page.
+        page: {} as CdpPage,
+        rpc: () => Promise.resolve({ items: [] }),
+        exec: (script: string) => {
+          scripts.push(script);
+          return Promise.resolve(JSON.stringify(replies.shift()));
+        },
+        evidence,
       },
-      evidence,
-    }).catch((error: unknown) => {
+      MINUTES_TURN,
+    ).catch((error: unknown) => {
       failure = error;
     });
     return {
@@ -321,6 +325,12 @@ it('drives one minutes turn and keeps only the verdict in office-minutes.json', 
   ]);
   expect(secondArguments(typeComposer)).toEqual([MINUTES_PROMPT]);
   expect(secondArguments(clickAllowOnce)).toEqual(['会议']);
+  expect(vi.mocked(startOfficeTask).mock.calls.map(([, id, name]) => [id, name])).toEqual([
+    ['office-minutes', '会议纪要'],
+  ]);
+  expect(vi.mocked(boundSession).mock.calls.map(([, , preset]) => preset)).toEqual([
+    'office-minutes',
+  ]);
   expect(replies).toEqual([]);
   expect(report).toEqual(minutesReview(ROUND));
 });
