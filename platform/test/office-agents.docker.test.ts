@@ -123,6 +123,11 @@ it('binds fresh Sessions to every healthy office preset with general as the nati
           });
         }
         const materials = await files();
+        expect(diffFileSets(recorded, materials)).toEqual({
+          added: REPORT_MATERIALS.map(({ path }) => path).sort(),
+          removed: [],
+          changed: [],
+        });
         expect(materials.entries).toEqual(
           expect.arrayContaining(
             REPORT_MATERIALS.map(({ path, text }) => ({

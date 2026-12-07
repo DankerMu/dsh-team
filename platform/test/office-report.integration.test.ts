@@ -68,7 +68,16 @@ it('names each fact exactly once across the materials, in its own material', () 
   const [, archive] = REPORT_MATERIALS;
   const titles = [...(archive?.text ?? '').matchAll(/《([^》]*)》/gu)].map((match) => match[1]);
   expect(titles.some((title) => title?.includes('借阅登记细则'))).toBe(true);
-  expect(archive?.fact).toBe('借阅登记细则');
+});
+
+it('pins the facts, so a widened one cannot slip past -facts later', () => {
+  expect(facts).toEqual(['97.3%', '借阅登记细则', '18.6%']);
+});
+
+it('names every material path in the prompt', () => {
+  expect(
+    REPORT_MATERIALS.filter(({ path }) => !REPORT_PROMPT.includes(`/data/work/${path}`)),
+  ).toEqual([]);
 });
 
 it('leaves no other digit, percent sign or 《…》 name in a material once its fact is removed', () => {
