@@ -219,9 +219,29 @@ it('checks the named preset and prompt turns under the caller-supplied codes', (
   expect(preset(EVENTS, 'office-writer')).not.toThrow();
   expect(preset(EVENTS, 'office-general')).toThrow('x-preset');
   expect(preset(EVENTS.slice(2), 'office-writer')).toThrow('x-preset');
-  expect(promptTurns(history(EVENTS), [PROMPT], 'x-turn')).toHaveLength(EVENTS.length);
+  const seqs = (events: readonly object[]) => events.map((event, seq) => ({ seq, ...event }));
+  expect(promptTurns(history(EVENTS), [PROMPT], 'x-turn')).toEqual(seqs(EVENTS));
   expect(() => promptTurns(history(EVENTS), ['other'], 'x-turn')).toThrow('x-turn');
   expect(compactText('**１２** `会议`\n纪 要')).toBe('12会议纪要');
+});
+
+const said = (kind: string, text: string) => ({
+  type: 'user/message',
+  data: { source: { kind }, content: [{ type: 'text', text }] },
+});
+const injected = ['skill-catalog', 'skill-invocation'].map((kind) => said(kind, PROMPT));
+const SKILLED = [...EVENTS.slice(0, 4), ...injected, ...EVENTS.slice(4)];
+const SECOND = [
+  { type: 'turn/start', data: { turn: 2 } },
+  said('user', 'next'),
+  { type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } },
+];
+
+it.each([
+  { events: SKILLED, prompts: [PROMPT] },
+  { events: [...SKILLED, ...SECOND], prompts: [PROMPT, 'next'] },
+])('matches prompts only to human messages, not injected Skill messages %#', (turns) => {
+  expect(() => promptTurns(history(turns.events), turns.prompts, 'x-turn')).not.toThrow();
 });
 
 const file = (path: string, sha256 = PARSED.sha256) => ({ path, kind: 'file', size: 9, sha256 });
