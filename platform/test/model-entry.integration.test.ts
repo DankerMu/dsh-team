@@ -84,6 +84,8 @@ it('selects every case without ids and returns a valid selection unchanged', () 
   expect(selectModelAgents(ids)).toBe(ids);
   expect(modelAgentSelection({})).toBeNull();
   expect(modelAgentSelection({ DSH_TEAM_MODEL_AGENTS: 'office-writer' })).toEqual(ids);
+  const proofreader = ['office-proofreader'];
+  expect(selectModelAgents(proofreader)).toBe(proofreader);
 });
 
 it.each([[''], ['office-unknown'], ['plugins/office-agents']])(
