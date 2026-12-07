@@ -156,17 +156,25 @@ it.each([
   ],
   ['the proposer after the owner', contract('2. 合同档案目录——责任人：郑凯（孙丽提出）')],
   ['markup, spacing and title marks', contract('2. **《合同 档案目录》** —— 责任人： `郑凯`')],
+  ['a later 责任人 naming a helper', contract('2. 合同档案目录——责任人：郑凯；协助责任人：孙丽')],
 ])('accepts an action item paragraph with %s', (_name, change) => {
   expect(minutesReview({ ...ROUND, ...change }).owners).toEqual(OWNED);
 });
 
-it('accepts a failed build_docx followed by a matching receipt, keeping both attempts', () => {
-  const round = { ...ROUND, ...history({ builds: [build(1, NATIVE, {}), build(2)] }) };
-
-  expect(minutesReview(round).attempts).toEqual([
-    { ok: false, nativeFailed: true },
-    { ok: true, nativeFailed: false },
-  ]);
+const BUILT = { ok: true, nativeFailed: false };
+it.each([
+  [
+    'a native failure before',
+    [build(1, NATIVE, {}), build(2)],
+    [{ ok: false, nativeFailed: true }, BUILT],
+  ],
+  [
+    'a refused rebuild after',
+    [build(1), build(2, failed('Destination already exists'), {})],
+    [BUILT, { ok: false, nativeFailed: false }],
+  ],
+])('accepts a matching receipt with %s, keeping every attempt', (_name, builds, attempts) => {
+  expect(minutesReview({ ...ROUND, ...history({ builds }) }).attempts).toEqual(attempts);
 });
 
 const after = (...entries: { path: string; kind: string }[]) => ({ after: files(...entries) });
@@ -213,6 +221,11 @@ it.each([
     contract('2. 合同档案目录——责任人：孙丽（郑凯协助）'),
   ],
   ['two owners, the wrong one first', 'owners', contract('2. 合同档案目录——责任人：孙丽、郑凯')],
+  [
+    'a later 责任人 naming the owner',
+    'owners',
+    contract('2. 合同档案目录——责任人：孙丽；原责任人：郑凯'),
+  ],
   ['the record copied line by line', 'owners', docx(MINUTES_RECORD.split('\n'))],
   [
     'a conclusion rescuing a wrong owner',
