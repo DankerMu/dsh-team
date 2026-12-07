@@ -142,8 +142,11 @@ const failure = (text: string) => ({ isError: true, content: [{ type: 'text', te
 
 it.each([
   {
-    case: 'a receipt',
-    rows: [build('a'), result('a', {}, { meta: RECEIPT })],
+    case: 'a receipt whose text quotes the failure wording',
+    rows: [
+      build('a'),
+      result('a', { content: [{ type: 'text', text: NATIVE }] }, { meta: RECEIPT }),
+    ],
     receipts: [BUILT],
   },
   {
