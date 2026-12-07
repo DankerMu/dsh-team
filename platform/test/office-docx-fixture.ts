@@ -37,5 +37,17 @@ if(result.error||result.status!==0)throw new Error('${failure}');
 process.stdout.write(result.stdout);`;
 }
 
+/**
+ * A node script running `program`, which writes `sys.argv[1]` and prints only `written` or
+ * `exists`, on `path` as `/usr/bin/python3 -I -c`. Always exits 0 with a closed status: a non-zero
+ * `docker exec` leaves a custody submission unsettled.
+ */
+export function closedWriteScript(program: string, path: string): string {
+  return `import {spawnSync} from 'node:child_process';
+const result=spawnSync('/usr/bin/python3',['-I','-c',${JSON.stringify(program)},${JSON.stringify(path)}],{encoding:'utf8',timeout:10000});
+const status=result.status===0?result.stdout.trim():'';
+process.stdout.write(JSON.stringify({status:['written','exists'].includes(status)?status:'failed'}));`;
+}
+
 export const officeDocxReadScript = (path: string) =>
   officeReadScript(READ_DOCX, path, 'office-docx-observer');

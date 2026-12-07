@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { record } from './container-start-docker-fixture.ts';
 import { answerText, skillLoads } from './native-history.ts';
 import { diffFileSets, fileSetEvidence } from './office-artifacts.ts';
-import { docxEvidence, historyEvents, selectedPreset } from './office-writer-oracle.ts';
+import { closedWriteScript } from './office-docx-fixture.ts';
+import { compactText, newDocx, presetIs, promptTurns } from './office-writer-oracle.ts';
 
 /** The proofreading case document, one string per paragraph. */
 export const PROOF_PARAGRAPHS: readonly string[] = [
@@ -36,13 +37,7 @@ except FileExistsError:
     print("exists")
 `;
 
-// Always exits 0 with a closed status: a non-zero `docker exec` leaves a custody submission unsettled.
-export function proofDocxWriteScript(path: string): string {
-  return `import {spawnSync} from 'node:child_process';
-const result=spawnSync('/usr/bin/python3',['-I','-c',${JSON.stringify(WRITE_PROOF)},${JSON.stringify(path)}],{encoding:'utf8',timeout:10000});
-const status=result.status===0?result.stdout.trim():'';
-process.stdout.write(JSON.stringify({status:['written','exists'].includes(status)?status:'failed'}));`;
-}
+export const proofDocxWriteScript = (path: string) => closedWriteScript(WRITE_PROOF, path);
 
 interface ProofRound {
   records: readonly unknown[];
@@ -53,36 +48,6 @@ interface ProofRound {
   after: unknown;
 }
 
-function chosen(input: ProofRound, code: string) {
-  let preset: unknown;
-  try {
-    preset = selectedPreset(input);
-  } catch {
-    assert.fail(code);
-  }
-  assert(preset === 'office-proofreader', code);
-}
-
-/** The complete history of exactly these prompts' turns, each completed. */
-function turns(input: ProofRound, prompts: readonly string[]) {
-  const events = historyEvents(input);
-  const of = (type: string) => events.filter((event) => event.type === type);
-  const said = of('user/message')
-    .filter((event) => record(record(event.data).source).kind === 'user')
-    .map((event, index) => {
-      const content = record(event.data).content;
-      return Array.isArray(content) && content.some((part) => record(part).text === prompts[index]);
-    });
-  const ends = of('turn/end').map((end) => record(record(end.data).reason).kind);
-  assert(
-    [of('turn/start'), ends, said].every((found) => found.length === prompts.length) &&
-      ends.every((kind) => kind === 'completed') &&
-      said.every(Boolean),
-    'office-proofreader-turn',
-  );
-  return events;
-}
-
 function original(before: unknown, code: string) {
   const entry = fileSetEvidence(before).entries.find((found) => found.path === ORIGINAL);
   assert(entry?.kind === 'file' && entry.sha256 !== undefined, code);
@@ -91,12 +56,10 @@ function original(before: unknown, code: string) {
 
 /** First round: every planted error named, proofreading loaded, `/data/work` byte for byte unchanged. */
 export function proofreadReview(input: ProofRound) {
-  chosen(input, 'office-proofreader-preset');
-  const events = turns(input, [input.prompt]);
+  presetIs(input, 'office-proofreader', 'office-proofreader-preset');
+  const events = promptTurns(input, [input.prompt], 'office-proofreader-turn');
   const turn = record(events.find((event) => event.type === 'turn/start')?.data).turn;
-  const answer = answerText(events, turn)
-    .normalize('NFKC')
-    .replace(/[\s*`]/gu, '');
+  const answer = compactText(answerText(events, turn));
   const findings = Object.fromEntries(
     PLANTED.map((planted) => [planted, answer.includes(planted)]),
   );
@@ -111,26 +74,18 @@ export function proofreadReview(input: ProofRound) {
 
 /** Second round: exactly one new readable DOCX, unlike the original, keeping its paragraphs in order. */
 export function proofreadCopy(input: ProofRound & { copyPrompt: string; copy: unknown }) {
-  chosen(input, 'office-proofreader-turn');
-  turns(input, [input.prompt, input.copyPrompt]);
+  presetIs(input, 'office-proofreader', 'office-proofreader-turn');
+  promptTurns(input, [input.prompt, input.copyPrompt], 'office-proofreader-turn');
   const sha256 = original(input.before, 'office-proofreader-workspace');
-  const { added, removed, changed } = diffFileSets(input.before, input.after);
-  const entry = fileSetEvidence(input.after).entries.find((found) => found.path === added[0]);
-  assert(
-    removed.length === 0 &&
-      changed.length === 0 &&
-      added.length === 1 &&
-      entry?.kind === 'file' &&
-      entry.path.endsWith('.docx'),
+  const { name, docx: copy } = newDocx(
+    { before: input.before, after: input.after, docx: input.copy },
     'office-proofreader-workspace',
+    'office-proofreader-copy',
   );
-  assert(record(input.copy).status === 'parsed', 'office-proofreader-copy');
-  const copy = docxEvidence(input.copy);
-  assert(copy.path === `/data/work/${entry.path}` && copy.uid === 1001, 'office-proofreader-copy');
-  assert(copy.sha256 === entry.sha256 && copy.sha256 !== sha256, 'office-proofreader-copy');
+  assert(copy.sha256 !== sha256, 'office-proofreader-copy');
   let kept = 0;
   for (const text of copy.paragraphs.filter((paragraph) => paragraph.trim() !== ''))
     if (text === PROOF_PARAGRAPHS[kept]) kept += 1;
   assert(kept === PROOF_PARAGRAPHS.length, 'office-proofreader-copy');
-  return { copy: entry.path, sha256: copy.sha256, original: sha256 };
+  return { copy: name, sha256: copy.sha256, original: sha256 };
 }

@@ -11,6 +11,7 @@ import {
   COPY_PROMPT,
   PLANTED,
   PROOF_PARAGRAPHS,
+  proofDocxWriteScript,
   proofreadCopy,
   proofreadReview,
   REVIEW_PROMPT,
@@ -42,6 +43,15 @@ it('keeps the DOCX observer script byte-identical to the one the writer model ca
   // sha256 of the script generated before officeReadScript was extracted (origin/main 8ca83555).
   expect(createHash('sha256').update(script).digest('hex')).toBe(
     'f464cb83db4a45f630019c33ff5d1273f446e145557cda33f700c981ee01e483',
+  );
+});
+
+it('keeps the original write probe byte-identical to the one the proofreader case proved', () => {
+  const script = proofDocxWriteScript('/data/work/待校对.docx');
+
+  // sha256 of the script generated before closedWriteScript was extracted (origin/main 7e44f86c).
+  expect(createHash('sha256').update(script).digest('hex')).toBe(
+    '1d0ec78c4acef2a90e86fe3daba3bf93af776c158932e28557d32e76ef289607',
   );
 });
 
