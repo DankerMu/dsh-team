@@ -48,6 +48,28 @@ const DOCKERFILES = {
 };
 const imageFile = (tag) => join(state, 'images', encodeURIComponent(tag));
 
+// `scenario.buildHold` blocks its role's build, after writing <state>/build-held, for up to 20 s.
+// SIGTERM writes <state>/build-terminated; like a late `--load`, the tag then appears once the lane
+// removed its build directory, <state>/build-release appears or `linger` seconds pass.
+function holdBuild(tag, role, linger) {
+  const load = () => writeFileSync(imageFile(tag), role);
+  writeFileSync(join(state, 'build-held'), '');
+  const held = setTimeout(load, 20_000);
+  process.once('SIGTERM', () => {
+    clearTimeout(held);
+    writeFileSync(join(state, 'build-terminated'), '');
+    const end = Date.now() + linger * 1000;
+    const release = () => !existsSync('../source.tar') || existsSync(join(state, 'build-release'));
+    const timer = setInterval(() => {
+      if (!release() && Date.now() < end) return;
+      clearInterval(timer);
+      load();
+      writeFileSync(join(state, 'build-closed'), '');
+      process.exit(143);
+    }, 20);
+  });
+}
+
 function localDocker() {
   const tag = args.at(-1) ?? '';
   if (args[0] === 'buildx') {
@@ -57,7 +79,10 @@ function localDocker() {
       return fail(`ERROR: no ${dockerfile} and ../source.tar in ${process.cwd()}`);
     if (scenario.buildFail === role) return fail('ERROR: failed to solve: exit code 1');
     mkdirSync(join(state, 'images'), { recursive: true });
-    return writeFileSync(imageFile(args[args.indexOf('-t') + 1]), role);
+    const built = args[args.indexOf('-t') + 1];
+    const { buildHold } = scenario;
+    if (buildHold?.role === role) return holdBuild(built, role, buildHold.linger);
+    return writeFileSync(imageFile(built), role);
   }
   if (!existsSync(imageFile(tag))) return fail(`Error: No such image: ${tag}`);
   if (args[0] === 'save') {

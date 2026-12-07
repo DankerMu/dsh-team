@@ -72,14 +72,15 @@ function buildArguments(source) {
   };
 }
 
+/** Exit code once the child closed (an abort's `error` comes before that), -1 for a signal. */
 function exited(child) {
   return new Promise((resolve) => {
-    child.once('error', () => resolve(-1));
+    child.on('error', () => undefined);
     child.once('close', (code) => resolve(code ?? -1));
   });
 }
 
-async function buildAll({ source, build, roles, tags, labels }) {
+async function buildAll({ source, build, roles, tags, labels, signal }) {
   const args = buildArguments(source);
   const codes = await Promise.all(
     roles.map((role) => {
@@ -98,7 +99,7 @@ async function buildAll({ source, build, roles, tags, labels }) {
           tags[role],
           ...args[role],
         ],
-        { cwd: source, stdio: ['ignore', log, log] },
+        { cwd: source, stdio: ['ignore', log, log], signal },
       );
       return exited(child);
     }),
@@ -152,9 +153,9 @@ function removeImages(roles, tags) {
  * with `labels` (in insertion order), saves it to `<build>/<role>-image.tar` and checks it, then
  * removes those tags on every path. `build` must not exist; it becomes a 0700 directory. The caller
  * sets umask 022 first: extracted source modes follow it. Returns each image's ID and archive
- * sha256.
+ * sha256. `signal` aborts the builds; the tags are removed only once every build child has ended.
  */
-export async function buildImages({ root, sha, build, tags, labels }) {
+export async function buildImages({ root, sha, build, tags, labels, signal }) {
   mkdirSync(build, { mode: 0o700 });
   const archive = openSync(join(build, 'source.tar'), 'w', 0o600);
   capture('git', ['archive', '--format=tar', sha], {
@@ -176,7 +177,7 @@ export async function buildImages({ root, sha, build, tags, labels }) {
       throw new LaneRefusal(`build input not world-readable: ${relative(build, join(base, path))}`);
   }
   try {
-    await buildAll({ source, build, roles, tags, labels });
+    await buildAll({ source, build, roles, tags, labels, signal });
     const images = {};
     for (const role of roles) {
       const tag = tags[role];

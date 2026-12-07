@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
@@ -83,6 +84,8 @@ export interface Scenario {
   disk?: { sizeKiB: number; availableKiB: number };
   /** Seconds a pnpm step blocks after writing <state>/hanging. */
   hang?: Record<string, number>;
+  /** A role whose build blocks, and `linger` seconds it outlasts SIGTERM (vps-lane-fake.mjs). */
+  buildHold?: { role: string; linger: number };
 }
 
 export interface LaneOptions {
@@ -108,6 +111,13 @@ export interface LaneOptions {
   links?: Record<string, string>;
   /** Gzip every saved layer; `truncated` keeps only the first half of each. */
   gzipLayers?: ArchiveShape['gzip'];
+}
+
+/** A signal sent to the lane once `when` holds; `group` sends it to the lane's process group. */
+export interface Interrupt {
+  signal: NodeJS.Signals;
+  when: (stdout: string) => boolean;
+  group?: boolean;
 }
 
 /** An offline package archive: `manifest.json` tags `tag`; `name` annotates the image manifest. */
@@ -409,11 +419,12 @@ export interface Lane {
   gh: (change: (state: GhState) => void) => Promise<void>;
   ghState: () => GhState;
   calls: () => { tool: string; args: string[] }[];
-  /** Runs a root node script, under `umask` when given. */
+  /** Runs a root node script, under `umask` when given, sending `interrupts` in order. */
   lane: (
     script: 'lane:vps' | 'lane:vps:post' | 'offline:pack',
     args: string[],
     umask?: string,
+    interrupts?: Interrupt[],
   ) => Promise<LaneResult>;
   secret: string;
   local: string;
@@ -422,6 +433,7 @@ export interface Lane {
 
 interface LaneResult {
   status: number | null;
+  signal?: NodeJS.Signals;
   stdout: string;
   stderr: string;
 }
@@ -433,6 +445,22 @@ function laneArgv(script: string) {
   const [command, entry, ...rest] = (pkg.scripts[script] ?? '').split(' ');
   if (command !== 'node' || entry === undefined) throw new Error(`${script} is not a node script`);
   return [join(REPOSITORY, entry), ...rest];
+}
+
+/** Sends each interrupt, in order, once its condition on the lane's stdout so far holds. */
+function sendInterrupts(child: ChildProcess, stdout: () => string, interrupts: Interrupt[]) {
+  const pending = [...interrupts];
+  const timer = setInterval(() => {
+    const next = pending[0];
+    if (!next?.when(stdout())) return;
+    pending.shift();
+    if (!next.group) child.kill(next.signal);
+    else if (child.exitCode === null && child.signalCode === null)
+      process.kill(-(child.pid ?? 0), next.signal);
+  }, 20);
+  child.once('close', () => {
+    clearInterval(timer);
+  });
 }
 
 async function settleUnits(state: string) {
@@ -535,7 +563,7 @@ async function setUpLane(root: string, options: LaneOptions): Promise<Lane> {
           const [tool = '', ...args] = line.split('\x1f');
           return { tool, args };
         }),
-    lane: (script, args, umask) =>
+    lane: (script, args, umask, interrupts = []) =>
       new Promise((resolve, reject) => {
         const argv = [process.execPath, ...laneArgv(script), ...args];
         // spawn has no umask option: the shell sets it, then execs node (deploy-package-fixture).
@@ -555,14 +583,17 @@ async function setUpLane(root: string, options: LaneOptions): Promise<Lane> {
           },
           stdio: ['ignore', 'pipe', 'pipe'],
           timeout: LANE_MS,
+          // Its own process group, so a group interrupt reaches the lane's children as Ctrl-C does.
+          detached: interrupts.length > 0,
         });
         let stdout = '';
         let stderr = '';
         child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString()));
         child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString()));
         child.once('error', reject);
-        child.once('close', (status) => {
-          resolve({ status, stdout, stderr });
+        if (interrupts.length) sendInterrupts(child, () => stdout, interrupts);
+        child.once('close', (status, signal) => {
+          resolve({ status, stdout, stderr, ...(signal ? { signal } : {}) });
         });
       }),
     cleanup: async () => {
@@ -602,6 +633,9 @@ export function useLanes() {
 
 export const run = (lane: Lane, label: string, sha = lane.sha, branch = 'main') =>
   lane.lane('lane:vps', [label, sha, branch]);
+/** Runs the lane on `main` at the fixture head, sending `interrupts` in order. */
+export const interrupt = (lane: Lane, label: string, ...interrupts: Interrupt[]) =>
+  lane.lane('lane:vps', [label, lane.sha, 'main'], undefined, interrupts);
 export const post = (lane: Lane, label: string, ...extra: string[]) =>
   lane.lane('lane:vps:post', ['42', label, ...extra]);
 export const summary = (lane: Lane, label: string) =>
