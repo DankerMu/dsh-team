@@ -147,9 +147,11 @@ export default defineConfig({
           // turn end), its seven actions at Playwright's 30s default (the login page, the login
           // click, the focus, the send and three screenshots) and openHinted's 240s (#716 table;
           // the link button's wait stands for its row).
+          // The busy check (#831) raised it by 180s: one 30s exec in the editor gate, then the 120s
+          // settle poll (BUSY_SETTLE_MS) and its last 30s exec.
           // Sum: 2400 + 600 + 480 + 600 + 300 + 180 + 60 + 660 + 30 + 420 + 1500 + 960 + 870 +
-          // 870 + 150 + 1970 + 6355 + 480 + 15 + 2090 + 1050 = 22040s, the 1200s of cold builds
-          // plus 20840s for the rest. Outside the opening and typing helpers, which it counts at
+          // 870 + 150 + 1970 + 6355 + 480 + 15 + 2090 + 1050 + 180 = 22220s, the 1200s of cold
+          // builds plus 21020s for the rest. Outside the opening and typing helpers, which it counts at
           // every bound, that remainder is a margin, not the sum of every per-step bound: a vitest
           // timeout skips the restore `finally` and leaves ragflow-cpu stopped (LOCAL_STACK.md §5),
           // and a stalled helper wait fails with its own label first. A poll bounded by a deadline
@@ -157,7 +159,7 @@ export default defineConfig({
           // by that last exec; the margin covers that too. The four rewrite lines (#442, #652,
           // #657 A4, #716 item 4) still count the Document Server healthcheck wait at its 60s
           // deadline only, in the older deadline-only notation.
-          testTimeout: 22_040_000,
+          testTimeout: 22_220_000,
         },
       },
     ],

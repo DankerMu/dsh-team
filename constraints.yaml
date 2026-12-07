@@ -206,7 +206,7 @@ verification:
       required_at: "L3+"
     administrator_cli:
       command: "pnpm test:cli"
-      evidence: "actual Node and pinned silent-pnpm CLI rejection/no disclosure/no data and POSIX Python3 PTY hidden-input/restored-echo plus atomic account/audit/session outcomes and HTTP admin login; RAGFlow probe against a request-recording fake RAGFlow"
+      evidence: "actual Node and pinned silent-pnpm CLI rejection/no disclosure/no data and POSIX Python3 PTY hidden-input/restored-echo plus atomic account/audit/session outcomes and HTTP admin login; RAGFlow probe against a request-recording fake RAGFlow; busy against health, DSH and Docker doubles"
       required_at: "L3+"
     user_image_docker:
       command: "pnpm test:docker"

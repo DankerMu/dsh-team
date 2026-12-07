@@ -62,6 +62,26 @@ It exits 0 only when the list and every document read are `ok`, both retrievals 
 
 Each request has its own 10-second deadline, so with N datasets it ends on its own within about (N+5) × 10 seconds (one list, N document reads, two retrievals each with its own list). Through `exec -T` there is no terminal and Ctrl-C may not reach it; wait for that bound instead.
 
+## Busy check
+
+`busy` tells a backup or upgrade whether any employee is mid-work. Run it from source with `pnpm --silent cli busy`, or after deployment inside the platform container: `docker compose --project-directory . --env-file .env -f deploy/compose.yml exec -T platform node platform/dist/cli.js busy`. It needs no terminal and takes no other argument.
+
+It first asks the running platform `GET /healthz` (2-second deadline; `0.0.0.0` is asked on `127.0.0.1`, `::` on `[::1]`) and only continues on 200 with exactly `{"status":"ok"}`. It then reads the existing `platform.db` in its own process, without creating or migrating it, and judges every `running` or `starting` instance, whatever its account status:
+
+- `starting`: unknown, nothing is asked.
+- Agent turn: the idle stop's own Session-list check (`running` in DSH's `session/list`), with the row's endpoint and cookie; a row without endpoint, cookie, container or image is unknown.
+- Office editor, from the row's own start record only: unrecorded (started before migration 8) or the external Document Server is unknown; no Document Server configured, or bundled without a recorded holder, is no editor. Otherwise the recorded holder `dsh-team-documentserver-net` (the Document Server's network namespace) runs `cat /proc/net/tcp` as uid 65534 once per command; an editor is open when an `ESTABLISHED` connection to local port 80 comes from the instance's own aligned /28 (addresses decoded little-endian). Any stderr, an unreadable line or more than 1 MiB makes the read unknown. After the browser closes the connection is gone within seconds (4 s measured on the local stack, #831).
+
+Every DSH request and the holder read share one 10-second deadline, so the command ends on its own within about 12 seconds.
+
+Output: one stdout line `<user id>\t<email>\t<reason>` per finding, sorted by email; reasons are `回合运行中`, `编辑器打开` and at most one `状态未知` per instance, in that order. Exit codes:
+
+- 0, with empty stdout and stderr: every instance is affirmatively idle (also when none runs).
+- 1 with stdout lines: busy or unknown.
+- 1 with empty stdout: nothing confirmed; stderr is `无法确认：平台没有运行`, `无法确认` (configuration, database or query failure) or the usage line.
+
+A consumer (32.1 `backup.sh`, 33.1) continues only on exit 0 with empty stdout; exit 1 with lines of exactly three tab-separated fields and a known reason is busy or unknown; anything else, including other exit codes or a stopped platform container, counts as not confirmed. The output never contains cookies, tokens, Session content, the connection table, container IDs or addresses.
+
 ## Platform image artifact
 
 `platform/Dockerfile` uses the repository root as build context; its adjacent allowlist excludes local dependencies, credentials and verification evidence. Builder and runtime share Node24.13.1/bookworm. The pinned build-only node-gyp11.5.0 explicitly compiles better-sqlite3 in the deployed production closure; shipped prebuilds are removed so runtime cannot select them instead.
@@ -76,7 +96,7 @@ Platform-image Docker calls use the canonical verification client environment: f
 
 Verify with: Actual Node and pinned silent-pnpm processes with hidden-input PTYs. Command: `pnpm test:cli`.
 
-direct/silent-wrapper argument rejection without disclosure/data, hidden input/restored echo, atomic account/audit/session outcomes and HTTP admin login; RAGFlow probe against a request-recording fake RAGFlow
+direct/silent-wrapper argument rejection without disclosure/data, hidden input/restored echo, atomic account/audit/session outcomes and HTTP admin login; RAGFlow probe against a request-recording fake RAGFlow; busy against health, DSH and Docker doubles
 
 ## Evidence required: Platform image
 
