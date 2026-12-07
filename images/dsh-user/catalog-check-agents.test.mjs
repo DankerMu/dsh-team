@@ -7,7 +7,12 @@ afterEach(removeImageTrees);
 
 const OFFICE = `${OPT}/office-agents`;
 const UNREADABLE = `agents manifest unreadable: ${OFFICE}/agents.json\n`;
-const differ = (manifest, presets = 'office-general,office-writer') =>
+// The repository manifest's ids, in order: imageTree copies the same agents.json and presets.
+const IDS = JSON.parse(
+  readFileSync(new URL('../../plugins/office-agents/agents.json', import.meta.url), 'utf8'),
+).agents.map(({ id }) => id);
+const REVERSED = [...IDS].reverse().join(',');
+const differ = (manifest, presets = IDS.join(',')) =>
   `agents manifest ids differ from presets: manifest=${manifest} presets=${presets}\n`;
 
 /** Relative path -> mode and file bytes of every entry below path; the check must write nothing. */
@@ -29,19 +34,19 @@ const hideDsStore = (root) => write(root, `${OFFICE}/skills/shared/.DS_Store`, '
 
 it.each([
   ['the repository files', () => undefined, 0, ''],
-  ['a reversed manifest', reverse, 1, differ('office-writer,office-general')],
+  ['a reversed manifest', reverse, 1, differ(REVERSED)],
   [
     'a manifest without office-writer',
     (root) => editAgents(root, (agents) => agents.filter(({ id }) => id !== 'office-writer')),
     1,
-    differ('office-general'),
+    differ(IDS.filter((id) => id !== 'office-writer').join(',')),
   ],
   [
     'an extra preset',
     (root) =>
       appendFileSync(join(root, OFFICE, 'cordis.patch.yml'), '    - id: preset-office-extra\n'),
     1,
-    differ('office-general,office-writer', 'office-general,office-writer,office-extra'),
+    differ(IDS.join(','), [...IDS, 'office-extra'].join(',')),
   ],
   ['a missing manifest', (root) => rmSync(join(root, OFFICE, 'agents.json')), 1, UNREADABLE],
   ...['{', '[]', '{"agents":{}}', '{"agents":[{"id":1}]}'].map((content) => [
@@ -82,8 +87,7 @@ it.each([
       hideDsStore(root);
     },
     1,
-    differ('office-writer,office-general') +
-      `skills entry hidden: ${OFFICE}/skills/shared/.DS_Store\n`,
+    differ(REVERSED) + `skills entry hidden: ${OFFICE}/skills/shared/.DS_Store\n`,
   ],
 ])('checks the office manifest ids and skills entries for %s', (_name, change, status, stderr) => {
   const { root } = imageTree(false);

@@ -29,6 +29,12 @@ const PLUGIN_PAGE_ID = 'ui-plugin-manager';
 const KNOWLEDGE_BASE_ID = 'knowledge-base';
 // The office bundle's Agent manifest in the employee profile's registered copy of the image.
 const OFFICE_AGENTS = '/data/home/profiles/web/node_modules/@dsh-team/office-agents/agents.json';
+// Office preset id -> the Skills read for it; the same table as OFFICE_SKILLS in
+// managed-policy-oracle.ts, which judges what the presets must report (this file cannot import it).
+const OFFICE_SKILLS = {
+  'office-general': ['office-docx', 'official-writing'],
+  'office-writer': ['office-docx', 'official-writing'],
+};
 // Catalog rows whose loader state is reported (#409): the office presets, the forced-on knowledge
 // base and the overlay's required inserts.
 const STATE_ENTRY_IDS = [
@@ -303,7 +309,7 @@ async function officeMetadata(ctx, lease, row, composition) {
   if (agent === undefined) fail();
   const prefix = await personaPrefix(ctx, lease, composition);
   const skills = [];
-  for (const name of ['office-docx', 'official-writing']) {
+  for (const name of OFFICE_SKILLS[row.id]) {
     const skill = await ctx.skills.get(name, { cwd: '/data/work', scope: lease.key });
     if (!skill || skill.name !== name || !skill.invocation.modelInvocable) fail();
     skills.push({ name, bodySha256: textHash(skill.content) });
@@ -335,7 +341,7 @@ async function observePresets(ctx, agentPresets, tools) {
         ...(row.id === CUSTOM_PRESET_ID
           ? { readLimit: effectiveReadLimit(composition, schemas) }
           : {}),
-        ...(['office-general', 'office-writer'].includes(row.id)
+        ...(Object.hasOwn(OFFICE_SKILLS, row.id)
           ? { office: await officeMetadata(ctx, lease, row, composition) }
           : {}),
       });

@@ -11,14 +11,20 @@ const MISSING_ID = 'no-such-bundle';
 type Run = (name: string, script: string) => string;
 type JsonRecord = Record<string, unknown>;
 
-/** Each repository office Agent's version by id: the value the observer must read in the image. */
-export const AGENT_VERSIONS: Readonly<Record<string, string>> = Object.fromEntries(
-  (
-    JSON.parse(
-      readFileSync(new URL('../../plugins/office-agents/agents.json', import.meta.url), 'utf8'),
-    ) as { agents: { id: string; version: string }[] }
-  ).agents.map((agent) => [agent.id, agent.version]),
-);
+const MANIFEST_AGENTS = (
+  JSON.parse(
+    readFileSync(new URL('../../plugins/office-agents/agents.json', import.meta.url), 'utf8'),
+  ) as { agents: { id: string; name: string; version: string }[] }
+).agents;
+
+/** Each repository office Agent's name and version by id: the values the observer must read. */
+export const OFFICE_AGENTS: {
+  readonly officeNames: Readonly<Record<string, string>>;
+  readonly officeVersions: Readonly<Record<string, string>>;
+} = {
+  officeNames: Object.fromEntries(MANIFEST_AGENTS.map((agent) => [agent.id, agent.name])),
+  officeVersions: Object.fromEntries(MANIFEST_AGENTS.map((agent) => [agent.id, agent.version])),
+};
 
 export function loaderExpression(value: unknown): string | undefined {
   if (typeof value !== 'object' || value === null || !('__jsExpr' in value)) return undefined;
@@ -51,7 +57,7 @@ function shippedInsertIds(): string[] {
     const match = /^ {4}- id: (\S+)$/.exec(line);
     if (match?.[1] !== undefined) ids.push(match[1]);
   }
-  if (ids.length !== 2) throw new Error(INVALID);
+  if (ids.length !== MANIFEST_AGENTS.length) throw new Error(INVALID);
   return ids;
 }
 

@@ -34,15 +34,15 @@ it('binds fresh Sessions to both healthy office presets with general as the nati
         if (!Array.isArray(response.presets)) throw new Error('Missing native preset selector');
         const presets = response.presets.map((value: unknown) => record(value));
 
-        for (const [id, name] of [
-          ['office-general', '综合办公'],
-          ['office-writer', '公文与材料写作'],
+        for (const [id, name, skills] of [
+          ['office-general', '综合办公', ['office-docx', 'official-writing']],
+          ['office-writer', '公文与材料写作', ['office-docx', 'official-writing']],
         ] as const) {
           const office = presets.find((preset) => preset.id === id);
           expect(office).toMatchObject({ id, name, isDefault: id === 'office-general' });
           expect(office?.broken).toBeUndefined();
           const created = await gateway.rpc(employee.cookie, 'session/create', {
-            request: { cwd: '/data/work', ...(id === 'office-writer' ? { agentPreset: id } : {}) },
+            request: { cwd: '/data/work', ...(id === 'office-general' ? {} : { agentPreset: id }) },
           });
           expect(created.agentPreset).toBe(id);
           const catalog = await gateway.rpc(employee.cookie, 'skills/list', {
@@ -50,7 +50,7 @@ it('binds fresh Sessions to both healthy office presets with general as the nati
           });
           if (!Array.isArray(catalog.skills)) throw new Error('Missing native skill catalog');
           expect(catalog.skills.map((skill: unknown) => record(skill).name)).toEqual(
-            expect.arrayContaining(['office-docx', 'official-writing']),
+            expect.arrayContaining([...skills]),
           );
         }
         expect(presets.filter((preset) => preset.isDefault).map((preset) => preset.id)).toEqual([

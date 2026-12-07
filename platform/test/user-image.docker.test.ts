@@ -42,6 +42,10 @@ const repositoryCatalog = readFileSync(
 );
 // '/agents.json' and '/skills/<path>' -> SHA-256: the image's office copy must equal these files.
 const officeRoot = fileURLToPath(new URL('../../plugins/office-agents', import.meta.url));
+// The repository manifest's preset ids, in order; the image copies this agents.json.
+const officeIds = (
+  JSON.parse(readFileSync(join(officeRoot, 'agents.json'), 'utf8')) as { agents: { id: string }[] }
+).agents.map(({ id }) => id);
 const repositoryOfficeFiles = Object.fromEntries(
   [
     'agents.json',
@@ -804,7 +808,8 @@ it.each([
         'RUN node /opt/dsh-team/catalog-check.mjs agents',
       );
     },
-    'agents manifest ids differ from presets: manifest=office-writer,office-general presets=office-general,office-writer',
+    `agents manifest ids differ from presets: manifest=${[...officeIds].reverse().join(',')} ` +
+      `presets=${officeIds.join(',')}`,
   ],
   [
     'the installed sidebar release is not the expected version',

@@ -91,6 +91,19 @@ export const RETAINED_TOOLS = {
   'office-general': ['bash', 'read', 'write', 'edit', 'skill', 'present'],
   'office-writer': ['bash', 'read', 'write', 'edit', 'skill', 'present'],
 } as const;
+/**
+ * Office preset id -> the Skills it must report: the observer's own copy of this table decides
+ * which Skills it reads. A preset `officeNames` names without a row here never matches.
+ */
+export const OFFICE_SKILLS: Readonly<Record<string, readonly string[]>> = {
+  'office-general': ['office-docx', 'official-writing'],
+  'office-writer': ['office-docx', 'official-writing'],
+};
+/** Preset id -> tools that must not appear, judged on every observed preset. */
+export const EXCLUDED_TOOLS: Readonly<Record<string, readonly string[]>> = {
+  'office-general': ['build_docx'],
+  'office-writer': [],
+};
 
 function invalid(): never {
   throw new Error(INVALID_RUNTIME);
@@ -234,15 +247,14 @@ function matchesOffice(
   version: string | undefined,
 ): boolean {
   if (name === undefined) return true;
+  const skills = Object.hasOwn(OFFICE_SKILLS, preset.id) ? OFFICE_SKILLS[preset.id] : undefined;
+  if (skills === undefined) return false;
   return (
     preset.description.trim() !== '' &&
     preset.office?.name === name &&
     (version === undefined || preset.office.version === version) &&
     preset.office.enabled &&
-    sameStrings(preset.office.skills.map((skill) => skill.name).sort(), [
-      'office-docx',
-      'official-writing',
-    ])
+    sameStrings(preset.office.skills.map((skill) => skill.name).sort(), [...skills].sort())
   );
 }
 
@@ -254,6 +266,11 @@ function hasExpectedNetworkTools(
     return [...NETWORK_TOOLS].every((name) => preset.toolNames.includes(name));
   }
   return !preset.toolNames.some((name) => NETWORK_TOOLS.has(name));
+}
+
+function hasExcludedTool(preset: ManagedPolicyPresetObservation): boolean {
+  const excluded = Object.hasOwn(EXCLUDED_TOOLS, preset.id) ? EXCLUDED_TOOLS[preset.id] : [];
+  return excluded?.some((name) => preset.toolNames.includes(name)) ?? false;
 }
 
 function matchesExpectedPreset(
@@ -291,7 +308,7 @@ export function assertManagedPolicyRuntime(
     invalid();
   }
   for (const preset of observed.presets) {
-    if (!hasExpectedNetworkTools(preset, expected)) {
+    if (!hasExpectedNetworkTools(preset, expected) || hasExcludedTool(preset)) {
       invalid();
     }
     if (!matchesExpectedPreset(preset, expected)) {
