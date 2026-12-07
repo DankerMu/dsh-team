@@ -92,6 +92,8 @@ export interface LaneOptions {
   queryMs?: string;
   /** Extra committed files; `deploy/*.sh` are committed 100755. */
   files?: Record<string, string | Buffer>;
+  /** Extra committed symbolic links: path to link target. */
+  links?: Record<string, string>;
 }
 
 /** An offline package archive: `manifest.json` tags `tag`; `name` annotates the image manifest. */
@@ -284,6 +286,8 @@ async function repository(directory: string, options: LaneOptions) {
   for (const [path, content] of Object.entries(files)) await put(join(directory, path), content);
   for (const [path, content] of Object.entries(options.files ?? {}))
     await put(join(directory, path), content, /^deploy\/[^/]+\.sh$/.test(path) ? 0o755 : 0o644);
+  for (const [path, target] of Object.entries(options.links ?? {}))
+    await symlink(target, join(directory, path));
   const git = (...args: string[]) => run('git', args, directory, { HOME: directory });
   git('init', '-q', '-b', 'main');
   git('-c', 'user.name=lane', '-c', 'user.email=lane@example.invalid', 'add', '.');

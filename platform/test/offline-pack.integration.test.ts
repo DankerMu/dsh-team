@@ -204,6 +204,20 @@ const local = (role: 'platform' | 'user') => (world: World) =>
   writeFile(record(world, world.tags[role]), role);
 const isLocal = (role: 'platform' | 'user') => (world: World) =>
   `${world.tags[role]} is already a local image; remove it first`;
+const readmeOnly = async (world: World) => {
+  await noFonts(world);
+  await keep(join(world.lane.repo, 'assets/fonts'));
+  await writeFile(join(world.lane.repo, 'assets/fonts/README.txt'), 'fonts go here');
+};
+const link = (world: World) => symlink('b.otf', join(world.lane.repo, 'assets/fonts/sub/l.ttf'));
+const noDs = (world: World) => rm(record(world, DS));
+const unpinned = (world: World) =>
+  world.lane.scenario((scenario) => {
+    scenario.repoDigests = { [DS]: [`onlyoffice/documentserver@sha256:${'a'.repeat(64)}`] };
+  });
+const LINK = 'not a regular file: assets/fonts/sub/l.ttf';
+const NO_DS = `${DS} is not local; docker pull ${DS} first`;
+const UNPINNED = `local ${DS} is not ${PIN}; it is left unchanged`;
 type Of<T> = T | ((world: World) => T);
 const of = <T>(value: Of<T>, world: World) =>
   typeof value === 'function' ? (value as (world: World) => T)(world) : value;
@@ -216,45 +230,14 @@ it.each<[string, (world: World) => Promise<unknown>, Of<string[]>, number, Of<st
   ['an uppercase sha', none, (world) => [world.lane.sha.toUpperCase()], 2, FULL],
   ['no commit', none, [OTHER], 1, `${OTHER} is not a commit in this repository`],
   ['no font directory', noFonts, sha, 1, FONTS],
-  [
-    'only README.txt in the font directory',
-    async (world) => {
-      await noFonts(world);
-      await keep(join(world.lane.repo, 'assets/fonts'));
-      await writeFile(join(world.lane.repo, 'assets/fonts/README.txt'), 'fonts go here');
-    },
-    sha,
-    1,
-    FONTS,
-  ],
-  [
-    'a symbolic link among the fonts',
-    (world) => symlink('b.otf', join(world.lane.repo, 'assets/fonts/sub/l.ttf')),
-    sha,
-    1,
-    'not a regular file: assets/fonts/sub/l.ttf',
-  ],
+  ['only README.txt in the font directory', readmeOnly, sha, 1, FONTS],
+  ['a symbolic link among the fonts', link, sha, 1, LINK],
   ['an existing package directory', (world) => keep(world.pkg), sha, 1, exists('pkg')],
   ['an existing work directory', (world) => keep(world.work), sha, 1, exists('work')],
   ['a local dsh-team-platform tag', local('platform'), sha, 1, isLocal('platform')],
   ['a local dsh-team-user tag', local('user'), sha, 1, isLocal('user')],
-  [
-    'no local Document Server tag',
-    (world) => rm(record(world, DS)),
-    sha,
-    1,
-    `${DS} is not local; docker pull ${DS} first`,
-  ],
-  [
-    'a local Document Server tag without the pin',
-    (world) =>
-      world.lane.scenario((scenario) => {
-        scenario.repoDigests = { [DS]: [`onlyoffice/documentserver@sha256:${'a'.repeat(64)}`] };
-      }),
-    sha,
-    1,
-    `local ${DS} is not ${PIN}; it is left unchanged`,
-  ],
+  ['no local Document Server tag', noDs, sha, 1, NO_DS],
+  ['a local Document Server tag without the pin', unpinned, sha, 1, UNPINNED],
 ])(
   'refuses %s before any write, pull or build',
   async (_name, arrange, args, status, message) => {
@@ -281,6 +264,13 @@ const patched = (patch: Partial<Scenario>): Setup => ({
 });
 const refusing = { ...SOURCES, 'deploy/import.sh': "printf 'import: refused\\n' >&2; exit 1\n" };
 const BUILD = ['buildx build'];
+// From <stage>/deploy, six levels up is the lane's local directory: outside the package and repo.
+const withoutCompose = { ...SOURCES };
+delete withoutCompose['deploy/compose.yml'];
+const linked = {
+  files: withoutCompose,
+  links: { 'deploy/compose.yml': '../../../../../../outside' },
+};
 
 it.each<[string, Setup, RegExp, string[]]>([
   [
@@ -337,10 +327,18 @@ it.each<[string, Setup, RegExp, string[]]>([
     /^import: refused\noffline-pack: deploy\/import\.sh --verify-only refused the package\n$/,
     [],
   ],
+  [
+    'a committed symbolic link, without touching its target',
+    { options: linked },
+    /^import: not a regular file: deploy\/compose\.yml\noffline-pack: deploy\/import\.sh --verify-only refused the package\n$/,
+    [],
+  ],
 ])(
   'refuses %s after the claim and leaves no package or work directory',
   async (_name, setup, stderr, absent) => {
     const world = await fixture(setup);
+    const outside = join(world.lane.local, 'outside');
+    await writeFile(outside, 'not the package', { mode: 0o600 });
 
     const result = await pack(world);
 
@@ -350,6 +348,7 @@ it.each<[string, Setup, RegExp, string[]]>([
     const after = records(world.lane);
     expect(Object.keys(after).filter((ref) => ref.startsWith('dsh-team-'))).toEqual([]);
     expect(after[DS]).toBe('documentserver');
+    expect(statSync(outside).mode & 0o777).toBe(0o600);
     const called = verbs(world.lane);
     for (const verb of absent) expect(called).not.toContain(verb);
   },
