@@ -26,9 +26,16 @@ except Exception:
 print(json.dumps(result, ensure_ascii=False))
 `;
 
-export function officeDocxReadScript(path: string): string {
+/**
+ * A node script running `reader` on `path` as `/usr/bin/python3 -I -c`; the reading is printed as
+ * is. Output beyond 64 KiB (the bounded exec's own cap) or a failed run throws `failure`.
+ */
+export function officeReadScript(reader: string, path: string, failure: string): string {
   return `import {spawnSync} from 'node:child_process';
-const result=spawnSync('/usr/bin/python3',['-I','-c',${JSON.stringify(READ_DOCX)},${JSON.stringify(path)}],{encoding:'utf8',timeout:10000,maxBuffer:65536});
-if(result.error||result.status!==0)throw new Error('office-docx-observer');
+const result=spawnSync('/usr/bin/python3',['-I','-c',${JSON.stringify(reader)},${JSON.stringify(path)}],{encoding:'utf8',timeout:10000,maxBuffer:65536});
+if(result.error||result.status!==0)throw new Error('${failure}');
 process.stdout.write(result.stdout);`;
 }
+
+export const officeDocxReadScript = (path: string) =>
+  officeReadScript(READ_DOCX, path, 'office-docx-observer');

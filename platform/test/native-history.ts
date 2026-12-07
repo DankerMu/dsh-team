@@ -1,4 +1,4 @@
-// Reads DSH's native Session history: tool calls, their results and the Skills they loaded.
+// Reads DSH's native Session history: tool calls, their results, the Skills they loaded and answers.
 type HistoryEvent = Record<string, unknown>;
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -25,6 +25,21 @@ export function resultOf(events: readonly HistoryEvent[], callId: unknown) {
     .join('');
   return { text, meta: data.meta, isError: message.isError === true };
 }
+
+/** One turn's answer: the text blocks of its `assistant/message` events, in event order. */
+export const answerText = (events: readonly HistoryEvent[], turn: unknown) =>
+  events
+    .filter((event) => event.type === 'assistant/message' && dataOf(event).turn === turn)
+    .flatMap((event) => {
+      const message = dataOf(event).message;
+      const content = isRecord(message) && Array.isArray(message.content) ? message.content : [];
+      return content.flatMap((block: unknown) =>
+        isRecord(block) && block.type === 'text' && typeof block.text === 'string'
+          ? [block.text]
+          : [],
+      );
+    })
+    .join('\n');
 
 // The released skill tool takes exactly `{name}` (DSH 0.2.1-rc.2 @deepseek-ai/dsh-tool-skill
 // lib/index.js:787-796); DSH records `arguments` as a string.

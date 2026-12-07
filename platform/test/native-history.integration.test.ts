@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { callsNamed, resultEvent, resultOf, skillLoads } from './native-history.ts';
+import { answerText, callsNamed, resultEvent, resultOf, skillLoads } from './native-history.ts';
 import { historyEvents } from './office-writer-oracle.ts';
 
 const call = (callId: string, name: string, args: unknown, turn = 1) => ({
@@ -101,4 +101,27 @@ it.each([
   ];
 
   expect(skillLoads(events(rows))).toEqual(pair.loaded);
+});
+
+it("joins only one turn's assistant text blocks, in event order", () => {
+  const said = (type: string, turn: number, content: unknown) => ({
+    type,
+    data: { turn, step: 0, message: { role: 'assistant', content } },
+  });
+  const history = events([
+    { type: 'turn/start', data: { turn: 1 } },
+    said('user/message', 1, [{ type: 'text', text: 'asked' }]),
+    said('assistant/message', 1, [
+      { type: 'text', text: 'first' },
+      { type: 'thinking', text: 'reasoned' },
+    ]),
+    said('tool/result', 1, [{ type: 'text', text: 'tool output' }]),
+    said('assistant/message', 1, [{ type: 'image' }, { type: 'text', text: 'second' }]),
+    said('assistant/message', 1, null),
+    said('assistant/message', 2, [{ type: 'text', text: 'later' }]),
+  ]);
+
+  const answers = [answerText(history, 1), answerText(history, 2), answerText(history, 3)];
+
+  expect(answers).toEqual(['first\nsecond', 'later', '']);
 });
