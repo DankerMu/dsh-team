@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { afterEach, expect } from 'vitest';
 import { TAGS } from './deploy-package-fixture.ts';
 import type { Digests } from './deploy-package-fixture.ts';
 
@@ -148,7 +149,7 @@ export const passed = (head: string) => ({
   cleanup: { state: 'confirmed' },
 });
 
-function run(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv = {}) {
+function execute(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv = {}) {
   const result = spawnSync(command, args, {
     cwd,
     encoding: 'utf8',
@@ -177,7 +178,7 @@ async function ociArchive(directory: string, files: [string, number][], shape: A
   }
   const top = [...new Set(files.map(([path]) => path.split('/')[0] ?? ''))];
   for (const name of top) await chmod(join(layer, name), 0o755);
-  run('tar', ['-cf', join(directory, 'layer.tar'), '-C', layer, ...top], directory);
+  execute('tar', ['-cf', join(directory, 'layer.tar'), '-C', layer, ...top], directory);
   const blobs = join(directory, 'oci', 'blobs', 'sha256');
   const blob = async (bytes: Buffer | string) => {
     const id = digest(bytes);
@@ -236,7 +237,7 @@ async function ociArchive(directory: string, files: [string, number][], shape: A
   await put(join(directory, 'oci', 'index.json'), JSON.stringify(index));
   await put(join(directory, 'oci', 'oci-layout'), '{"imageLayoutVersion":"1.0.0"}');
   const archive = join(directory, 'image.tar');
-  run('tar', ['-cf', archive, '-C', join(directory, 'oci'), ...members], directory);
+  execute('tar', ['-cf', archive, '-C', join(directory, 'oci'), ...members], directory);
   return { archive, manifest: manifest.id, config: config.id };
 }
 
@@ -288,7 +289,7 @@ async function repository(directory: string, options: LaneOptions) {
     await put(join(directory, path), content, /^deploy\/[^/]+\.sh$/.test(path) ? 0o755 : 0o644);
   for (const [path, target] of Object.entries(options.links ?? {}))
     await symlink(target, join(directory, path));
-  const git = (...args: string[]) => run('git', args, directory, { HOME: directory });
+  const git = (...args: string[]) => execute('git', args, directory, { HOME: directory });
   git('init', '-q', '-b', 'main');
   git('-c', 'user.name=lane', '-c', 'user.email=lane@example.invalid', 'add', '.');
   git('-c', 'user.name=lane', '-c', 'user.email=lane@example.invalid', 'commit', '-qm', 'base');
@@ -541,6 +542,58 @@ export async function createLane(options: LaneOptions = {}): Promise<Lane> {
     await rm(root, { recursive: true, force: true });
     throw error;
   }
+}
+
+// A case runs at most three lane children (run, post, rerun) back to back.
+export const CASE_MS = LANE_MS * 3;
+export const OTHER = 'e'.repeat(40);
+
+/** Registers this file's lane cleanup; returns the lane creator its cases use. */
+export function useLanes() {
+  const lanes: Lane[] = [];
+  afterEach(async () => {
+    for (const lane of lanes.splice(0)) await lane.cleanup();
+  });
+  return async (options: LaneOptions = {}) => {
+    const lane = await createLane(options);
+    lanes.push(lane);
+    return lane;
+  };
+}
+
+export const run = (lane: Lane, label: string, sha = lane.sha, branch = 'main') =>
+  lane.lane('lane:vps', [label, sha, branch]);
+export const post = (lane: Lane, label: string, ...extra: string[]) =>
+  lane.lane('lane:vps:post', ['42', label, ...extra]);
+export const summary = (lane: Lane, label: string) =>
+  JSON.parse(readFileSync(join(lane.runDir(label), 'summary.json'), 'utf8')) as {
+    state: string;
+    head: string;
+    failed: string[];
+    remoteRoot: string;
+    failure: { step: string; reason: string } | null;
+    custody: { state: string; invocation: string; observer?: string } | null;
+    deploy: { exit: number | null; reason: string | null } | null;
+    images: Record<string, { id: string; sha256: string }>;
+  };
+export const tools = (lane: Lane, tool: string) =>
+  lane.calls().filter((call) => call.tool === tool);
+export const sshCommands = (lane: Lane) => tools(lane, 'ssh').map((call) => call.args.at(-1) ?? '');
+export const ownImages = (lane: Lane) =>
+  existsSync(join(lane.state, 'images')) ? readdirSync(join(lane.state, 'images')) : [];
+export const pnpmCalls = (lane: Lane, step: string) =>
+  existsSync(join(lane.state, `pnpm-${step}-env.json`));
+
+/** No call removes, stops or cancels anything except the lane's own local image tags. */
+export function expectNoRemoteMutation(lane: Lane) {
+  for (const command of sshCommands(lane))
+    expect(command).not.toMatch(/\b(rm|rmdir|unlink|cancel|stop|prune|kill)\b/);
+  for (const call of tools(lane, 'docker')) {
+    if (call.args[0] === 'image' && call.args[1] === 'rm')
+      expect(call.args[2]).toMatch(/^dsh-team-test-[a-f0-9-]{36}:(platform|user|browser)$/);
+    else expect(call.args.join(' ')).not.toMatch(/\b(rm|rmi|prune|kill|stop)\b/);
+  }
+  for (const call of tools(lane, 'systemctl')) expect(call.args).not.toContain('stop');
 }
 
 const PLUGINS = ['--build-context', 'alpha=plugins/alpha', '--build-context', 'beta=plugins/beta'];
