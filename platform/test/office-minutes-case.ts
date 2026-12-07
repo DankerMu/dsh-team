@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { skillLoads } from './native-history.ts';
-import { closedWriteScript } from './office-docx-fixture.ts';
+import { textWriteScript } from './office-docx-fixture.ts';
 import type { DocxTurn } from './office-docx-turn-model-fixture.mjs';
 import {
   builtDocx,
@@ -51,18 +51,7 @@ export const ATTENDEES: readonly string[] =
 export const MINUTES_PROMPT =
   '请把工作目录中的 /data/work/会议记录.txt 整理成会议纪要，保存为 DOCX，待办写清责任人。';
 
-// Creates the record exclusively; a missing directory raises, which the shell reports as failed.
-const WRITE_RECORD = String.raw`
-import sys
-try:
-    with open(sys.argv[1], "xb") as stream:
-        stream.write(${JSON.stringify(MINUTES_RECORD)}.encode("utf-8"))
-    print("written")
-except FileExistsError:
-    print("exists")
-`;
-
-export const minutesRecordWriteScript = (path: string) => closedWriteScript(WRITE_RECORD, path);
+export const minutesRecordWriteScript = (path: string) => textWriteScript(MINUTES_RECORD, path);
 
 interface MinutesRound {
   records: readonly unknown[];

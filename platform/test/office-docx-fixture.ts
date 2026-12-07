@@ -49,5 +49,21 @@ const status=result.status===0?result.stdout.trim():'';
 process.stdout.write(JSON.stringify({status:['written','exists'].includes(status)?status:'failed'}));`;
 }
 
+/** A `closedWriteScript` creating `path` with exactly the UTF-8 bytes of `text`. */
+export const textWriteScript = (text: string, path: string) =>
+  closedWriteScript(
+    // Creates the file exclusively; a missing directory raises, which the shell reports as failed.
+    String.raw`
+import sys
+try:
+    with open(sys.argv[1], "xb") as stream:
+        stream.write(${JSON.stringify(text)}.encode("utf-8"))
+    print("written")
+except FileExistsError:
+    print("exists")
+`,
+    path,
+  );
+
 export const officeDocxReadScript = (path: string) =>
   officeReadScript(READ_DOCX, path, 'office-docx-observer');
