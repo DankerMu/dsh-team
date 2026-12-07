@@ -645,6 +645,235 @@ Review focus (7.1):
 - B：归一化不会造出原文（`PLANTED` 不含被去掉的字符，NFKC 下不变）；写探针的每次 `docker exec` 都以 0 退出；回答只取该回合 `assistant/message` 的文字块；比较根目录是整个 `/data/work`；判定的返回值不含对话内容。
 - C：人设和 `SKILL.md` 不含任何 `PLANTED`；插件行恰为设计表所列；`customSkillDirs` 只改了末尾目录；版本 `1.0.0`，两个旧 Agent 的摘要未变；登记顺序跟清单顺序一致。
 
+Risk packs (7.2): fixture level compact（与 issue 建议一致）。不升级的理由：7.1 的 A 已消除写死，B 已有读取器和文件集合外壳，第 5–6 组已有按标识运行的车道；本任务不碰关键路径和共享入口。拆分只是行数预算；R 是行为不变的原地提取，由逐字节相同的脚本哈希和不改的校对测试证明。selected - 测试证据（纪要判定的每个断言码都要有失败样例；待办表与记录的对应由记录文本自证）、Canonicality（校对判定里私有的预设检查、回合检查、文本归一和写探针外壳都原地提取后复用；`build_docx` 的调用与结果只用 `native-history.ts` 的 `answerOf` 配对）、工具边界（这是第一个既不挂 `tool-bash`、也不挂 `skill-office` 的办公预设。`build_docx` 注入 `shell` 和 `sandboxPolicy`（`plugins/office-agents/docx-construction.js:7`）；预设里没有 bash 行时这项注入能否满足、宿主层会不会出现 `bash`，只有参考仓库可作依据（`resource/deepseek-harness/packages/bundle/web-app/cordis.patch.yml:468-469` 停用宿主层 `tool-bash`，`base/cordis.patch.yml:235-236` 在宿主层提供 `bash-sandbox`），按开发说明 1 不算证明，由 C 的 Docker 车道在花真实模型之前证明，见证据 ⑧）、花费（真实模型预算）、Documentation（`plugins/office-agents/README.md`、`platform/test/README.md`）；not selected - 关键路径（7.1 的 C 没有触及 `images/dsh-user/`（`git show 888adfb5 --stat`），本任务也不触及；镜像内容随 bundle 变化，仍须由车道重建）、平台运行时代码、Public API、Schema、Config、数据迁移、`.github/workflows/`。
+Governing invariant (7.2): 新实例里 `office-minutes`（会议纪要，版本 `1.0.0`）是健康、非默认的原生预设，只挂 `skills/office-minutes`。它实际生效的工具含 `read`、`write`、`edit`、`build_docx`、`skill`、`present`，不含 `bash`、`job_*`、联网搜索和网页抓取；观察器报告它的名称、版本、启用状态、人设哈希，报告的 Skill 为 `minutes-template`，判定逐项核对（观察器只读点名的 Skill；挂载恰为 `skills/office-minutes` 由 `agents.test.js:201-214` 静态证明）。员工手动选它，把 `会议记录.txt` 整理成纪要，一个回合结束时必须同时满足：
+
+- `/data/work` 与事前相比恰好多出一个以 `.docx` 结尾的常规文件，其余文件不变，包括字节等于 `MINUTES_RECORD` 的记录；
+- 该 DOCX 能被 python-docx 打开，属 uid1001，sha256 等于本回合一次成功的 `build_docx` 回执；
+- 四条待办中，每条都有一个段落同时含该事项的关键词和它的责任人，且不含其他待办的关键词；
+- 原生记录有一次成功的 `minutes-template` 加载。
+
+`office-general`、`office-writer`、`office-proofreader` 的预设行、摘要、版本和行为不变。
+Build shape (7.2):
+
+- 工具与 Skill：按设计决定 2 的表（`design.md:59`，`agent-table-deviations` 见 `:69`），工具为 fs、`build_docx`、skill、present。
+  - 预设的 plugins 恰为 `persona`、`tool-fs`、`docx-construction`、`skill-filesystem`、`tool-skill`、`tool-present`。没有 `tool-bash`、`tool-jobs`、`tool-subagent`、`tool-web`。
+  - 不挂 `skill-office`。分析第 4 节给纪要列的 Skill 只有「纪要模板」（`docs/DSH_Enterprise_Architecture_Analysis.md:268`），规格要求 Skills 与它一致（`specs/office-agents/spec.md:36`）。`office-docx` 教的是经 bash 用 python-docx 读写，这个预设没有 bash。7.1 已为这种情况定好写法（tasks.md:564）。后果：`plugins/office-agents/README.md:24`「Every preset mounts the released `office-docx` skill」不再成立，由 C 改写。
+  - 没有 bash，模型就不能重新打开 DOCX 核验。人设只要求以 `build_docx` 的回执为准，并说明没有做版式检查；读回核验由用例在容器外壳里做。
+- 拆分（建议，待父会话确认；issue 的 PR Boundary 写的是一个 PR）：
+  - 逐文件估算（证据 ⑨）约 620 行。7.1 的实际行数比估算多出 34%（B：297→399）和 57%（C：253→398），按这个比例校准后，两个 PR 里第一个也会超过 400。
+  - 所以照 7.1 的先例拆成三个 PR，依次合入、不堆叠：
+    - R「共享判定助手」，`Part of #792`：行为不变的原地提取。
+    - B「纪要用例判定」，`Part of #792`：记录、待办表、提示、写探针、判定、集成测试和一条 Docker 步骤。同 7.1 的 B，此时没有模型调用方。
+    - C「会议纪要 Agent」，`Closes #792`：预设、Skill、清单、各表一行、README、用例登记、模型夹具和驱动测试。真实模型只在这里运行。
+  - 本块作为 docs-only fixture PR 合入。
+- R：
+  - `platform/test/office-writer-oracle.ts`：`historyEvents`（`:101`）和 `selectedPreset`（`:117`）已在这里。新增三个导出，函数体从 `office-proofreader-case.ts` 原样移入，只把写死的值改成参数：
+    - `presetIs(input, preset, code)`：取自 `chosen`（`:56-64`）。
+    - `promptTurns(input, prompts, code)`：取自 `turns`（`:67-84`），返回 events。
+    - `compactText(text)`：即 `text.normalize('NFKC').replace(/[\s*`]/gu, '')`，取自 `proofreadReview`（`:97-99`）。
+  - `office-docx-fixture.ts`：在 `officeReadScript`（`:33`）旁加 `closedWriteScript(program, path)`，把 `proofDocxWriteScript`（`office-proofreader-case.ts:40-45`）的 node 外壳原样移入。`program` 是以 `sys.argv[1]` 为目标的 Python 文本，只打印 `written` 或 `exists`；`proofDocxWriteScript(path)` 改为 `closedWriteScript(WRITE_PROOF, path)`。
+  - 校对判定改为调用这三个助手，断言码逐字不变。7.3、7.4 用同一组助手。
+- B：新模块 `platform/test/office-minutes-case.ts`，配对测试 `platform/test/office-minutes.integration.test.ts`。
+  - `native-history.ts:59` 的 `answerOf` 加 `export`，函数体不改。它的第一个导入方是纪要判定，所以放在 B 而不是 R，否则 R 的 `pnpm dead-code` 会报未使用的导出。它按回合、步骤和两个 ID 配对（`:56-57`）；`resultOf` 只按 `toolCallId` 配对，不用。
+  - `MINUTES_RECORD`：下面 18 行以 `\n` 连接，末尾一个 `\n`，UTF-8，无 BOM：
+    `行政部第四季度工作例会记录`；`时间：2026年12月3日下午2点`；`地点：三楼第二会议室`；`主持人：周明`；`记录人：陈静`；`参会人员：周明、刘洋、孙丽、郑凯、何睿、陈静`；`一、差旅报销`；`刘洋：本季度差旅报销平均审批要9个工作日，主要卡在纸质单据流转。`；`周明：改为线上审批。刘洋负责修订《差旅报销办法》，12月15日前交我审阅。`；`二、合同扫描`；`孙丽：2025年的合同还有一半没有扫描。`；`周明：这项交给郑凯，12月31日前完成合同档案扫描归档。`；`三、新员工培训`；`孙丽：明年一季度有8名新员工入职，现有培训材料已经过时。`；`周明：孙丽负责编写《新员工入职手册》，12月20日前出初稿。`；`四、会议室使用`；`何睿：会议室经常撞期，建议统一登记。`；`周明：同意，何睿负责12月10日前启用会议室预约登记表。`
+  - `ACTION_ITEMS`：四项 `{ item, owner }`，依次为 `差旅报销办法`/`刘洋`、`合同档案`/`郑凯`、`入职手册`/`孙丽`、`预约登记表`/`何睿`。
+    - 选取标准（7.3、7.4 照用）：
+      - 关键词是忠实的纪要必须照写的名词，如书名号里的文件名或具名事物，不取日期和动词；
+      - 每个关键词在记录里恰好出现一次，所在行含它的责任人；
+      - 人名互不为子串，也不是任何关键词的子串；
+      - 关键词和人名都不出现在提示、人设和 `SKILL.md` 里。
+    - 「合同档案」由孙丽提出、由郑凯负责，用来区分提出人和责任人。主持人周明和记录人陈静不负责任何待办。
+  - `MINUTES_PROMPT`：`请把工作目录中的 /data/work/会议记录.txt 整理成会议纪要，保存为 DOCX，待办写清责任人。`
+    - 措辞与规格的委派场景相同（`spec.md:63`），10.2 的委派用例因此能原样复用记录、提示和判定。
+    - Skill 是否生效由加载检查单独证明。
+    - 一个回合：规格的纪要用例只有一个产物（`spec.md:218`），没有第二轮的要求。
+  - `minutesRecordWriteScript(path)` 即 `closedWriteScript(WRITE_RECORD, path)`。`WRITE_RECORD` 以 `open(sys.argv[1], "xb")` 写出 `MINUTES_RECORD` 的 UTF-8 字节，文本以 `JSON.stringify` 嵌入，同 `WRITE_PROOF` 嵌入段落的方式。不提交样例文件（同 7.1 的 B）。
+  - `minutesReview(input)`：
+    - 输入：`officeSnapshot` 的 `records`、`cursor`、`hasMore`，提示，事前、事后两次文件集合读数，以及新增 DOCX 的 `READ_DOCX` 读数 `minutes`。只有恰好新增一项时夹具才读 `minutes`，否则传 `undefined`。
+    - 依次要求（括号里是断言码）：
+      1. `presetIs(…, 'office-minutes', 'office-minutes-preset')`。
+      2. `promptTurns(…, [prompt], 'office-minutes-turn')`。
+      3. `skillLoads` 含 `minutes-template`（`office-minutes-skill`）。
+      4. 事前读数里 `会议记录.txt` 是常规文件，sha256 等于判定自己用 `node:crypto` 由 `MINUTES_RECORD` 算出的值（`office-minutes-record`）。夹具调用的是同一个判定。
+      5. `diffFileSets` 的 `removed`、`changed` 为空，`added` 恰好一项，且事后读数里它是以 `.docx` 结尾的常规文件（`office-minutes-workspace`）。这条就是「除纪要外没有新文件」：比较根目录是整个 `/data/work`，规则与 `proofreadCopy` 相同。
+      6. `minutes` 经 `docxEvidence` 为 `parsed`，路径等于 `/data/work/` 加该项，`uid` 为 1001，sha256 等于文件集合里该项的值（`office-minutes-docx`）。
+      7. 本回合有一个 `build_docx` 的 `tool/call`，经 `answerOf` 配到的结果不是错误，其 `meta.path` 等于 DOCX 路径、`meta.sha256` 等于 DOCX 的 sha256（`office-minutes-construction`）。回执路径是解析后的绝对路径（`docx-construction.js:132,152`）。这条证明产物来自 `build_docx`，而不是 `write` 写出的同名文件。
+      8. 每个 `ACTION_ITEMS` 项，DOCX 都有一个非空段落经 `compactText` 后含该项的 `item` 和 `owner`，且不含其他任何一项的 `item`（`office-minutes-owners`）。
+    - 返回值：每项是否满足、Skill 加载名单、记录 sha256、DOCX 文件名和 sha256。不返回段落文字和回答文字（基线 F6）。
+  - 判定以段落为单位，因为 `build_docx` 没有表格（`design.md:69`），`SKILL.md` 规定每条待办自成一段并写明责任人。
+  - 护栏选「不含其他待办的关键词」，不选「不含其他人名」。正确的写法常带上提出人（「孙丽反映……由郑凯负责」），后者会误判；前者能拒绝把整份记录塞进一个段落。
+  - `office-agents.docker.test.ts`：在校对的写探针步骤（`:67-94`）之后加一段。
+    - 写 `/data/work/会议记录.txt`，报告 `written`。
+    - 文件集合里它是常规文件，`size` 和 sha256 等于测试在本机由 `MINUTES_RECORD` 算出的值。
+    - 再写一次报告 `exists`；写 `/data/work/不存在的目录/x.txt` 报告 `failed`；之后文件集合不再变化。
+    - 每次 `docker exec` 都以 0 退出。
+- C：
+  - `cordis.patch.yml`：在 proofreader 的行之后追加 `preset-office-minutes`。
+    - `config.id: office-minutes`，`name: 会议纪要`，`description: 从文字记录提炼议题、结论、责任人、待办`（取自分析第 4 节 `:268` 的职责）。
+    - plugins 按上面的工具与 Skill 一条。`docx-construction` 行照抄 writer 的行；`skill-filesystem` 的 `customSkillDirs` 只把末尾目录换成 `'skills/office-minutes'`。
+  - 人设 `prefix`（`>-`），逐字为：「你是会议纪要助手，把会议的文字记录整理成中文会议纪要。先加载 minutes-template，按其中的结构和格式组织纪要。用 read 读取员工指定的记录文件，只依据记录提炼议题、结论、责任人和待办，不编造人员、事项或时间。每条待办单独成段，写明事项、责任人和完成时限；事项沿用记录中的名称，责任人照录记录中负责该事项的人的姓名，不以提出人或主持人代替。纪要 DOCX 必须用 build_docx 新建，传入 path 和 paragraphs；paragraphs 是按顺序排列的对象，每段 text 为正文，style 可选 title、heading1、heading2、normal。保存在记录所在目录，使用新文件名，目标已存在时换一个新名，不覆盖、移动或删除已有文件；除纪要 DOCX 外不在工作目录写任何文件，不修改记录原文，不安装依赖、不联网检索。build_docx 返回的回执即为生成结果，通过 present 交付该文件，并说明没有做版式检查；没有实际执行的事项不得声称完成。」按 writer 的行宽折行。
+  - 清单第四项：`id` `office-minutes`；`name`、`description` 同预设；`version` `1.0.0`；`disableable` `true`；`skillDirs` `["skills/office-minutes"]`；`digest` 取 `agents.test.js` 失败消息给出的重算值。
+  - `plugins/office-agents/skills/office-minutes/minutes-template/SKILL.md`：
+    - frontmatter 为 `name: minutes-template` 和 `description: 会议纪要的通用结构：基本信息、议题与结论、待办事项，每条待办写明事项、责任人和完成时限。`。正文标题 `# 会议纪要模板`，下分四节。
+    - 「适用范围」：由文字记录整理纪要；只依据记录；记录没有写的项写「记录未载明」。
+    - 「结构」：按段落顺序和 style 写：
+      - `title`「<会议名称>纪要」；
+      - 基本信息（时间、地点、主持人、参会人员、记录人），每项一段 `normal`；
+      - `heading1`「议题与结论」，每个议题一段 `heading2` 加结论 `normal`；
+      - `heading1`「待办事项」，每条待办一段 `normal`。
+    - 「待办格式」：
+      - 每条写作「<序号>. <事项>——责任人：<姓名>；完成时限：<日期>」。
+      - 事项沿用记录中的名称，含书名号里的文件名。
+      - 责任人照录负责该事项的人的姓名，多人时全部照录；提出人、主持人、审阅人不是责任人。
+      - 一段只写一条待办，不合并。
+      - 记录没有指定责任人的事项不列为待办，写入「待定事项」。
+    - 「生成与交付」：
+      - 用 `build_docx` 一次写出，不超过 64 段，存为记录所在目录的 `会议纪要.docx`；已存在时依次改用 `会议纪要-2.docx`、`会议纪要-3.docx`。
+      - 不写草稿或其他文件。
+      - 用 `present` 交付；不声称做过版式检查。
+
+    `SKILL.md` 不出现任何 `ACTION_ITEMS` 里的关键词或人名。
+
+  - 各表加一行。八项检查和无联网工具检查都不加新代码：
+    - 有了 `OFFICE_SKILLS` 这一行，观察器 `platform/test/managed-policy-observer.js` 的 `officeMetadata`（`:301-325`）就报告 `office-minutes` 的名称、版本、启用状态、人设哈希和 Skill；
+    - 判定 `platform/test/managed-policy-oracle.ts` 的 `matchesOffice`（`:248-263`）逐项核对，其中名称来自清单的 `officeNames`；
+    - 标识、职责和工具由观察到的预设行（`id`、`description`、`toolNames`）核对；
+    - 无联网工具是 `hasExpectedNetworkTools`（`:265-273`）对每个观察到的预设的现有规则。
+    - 观察器（`managed-policy-observer.js:34-38`）和判定（`managed-policy-oracle.ts:100-104`）的 `OFFICE_SKILLS` 加 `'office-minutes': ['minutes-template']`。
+    - 判定的 `SHIPPED_PRESET_IDS` 加 `'office-minutes'`。
+    - `RETAINED_TOOLS` 加 `['read', 'write', 'edit', 'build_docx', 'skill', 'present']`。writer 的行不带 `build_docx`（`managed-policy-oracle.ts:93`），但对纪要它是写 DOCX 的唯一途径，Docker 车道必须看到它。
+    - `EXCLUDED_TOOLS` 加 `['bash', 'job_output', 'job_list', 'job_kill']`。
+    - `office-agents.docker.test.ts` 的表加 `['office-minutes', '会议纪要', ['minutes-template']]`。
+  - 用例登记：`MODEL_AGENT_CASES` 在 `office-proofreader`（`scripts/model-agents.mjs:14-16`）之后加 `'office-minutes': [{ case: 'manual', phase: 'office-minutes-manual' }]`，冻结写法相同；`RUNNERS` 加 `'office-minutes/manual'`。
+  - 新夹具 `platform/test/office-minutes-model-fixture.mjs`，配 `.d.mts`，签名同 `office-proofreader-model-fixture.d.mts`，导出 `runOfficeMinutesScenario`。步骤：
+    1. 用 `minutesRecordWriteScript` 写记录，状态必须是 `written`（失败码 `office-minutes-record`）。随后读事前的文件集合，再读 `session/list` 得到 `priorIds`。
+    2. `startOfficeTask(page, 'office-minutes', '会议纪要', evidence)`。
+    3. 输入 `MINUTES_PROMPT` 并发送，然后 `boundSession(…, 'office-minutes', 'office-minutes-binding')`。
+    4. `waitFor` 循环：每次先 `clickAllowOnce(page, '会议')`，再 `officeSnapshot`，直到出现一个 `turn/end`；上限 300 秒，标签 `office-minutes-end`。之后 `waitTurnIdle`。
+       - 批准标记 `会议` 同时匹配记录 `会议记录.txt` 和 Skill 规定的 `会议纪要.docx`。
+       - 默认档 Yolo 下不出现批准，这一步只是保护（同 7.1）。
+    5. 读事后的文件集合。`diffFileSets` 恰好新增一项时，读它的 `READ_DOCX`；然后调用 `minutesReview`，截图 `office-minutes-completed.png`。
+    6. 证据写进 `office-minutes.json`，只含判定的返回值。失败时照 proofreader 的方式记录失败码，截图 `office-minutes-failure.png`，然后重新抛出。
+  - 驱动测试放在 `office-minutes.integration.test.ts`，照 proofreader 的写法 mock 浏览器和原生历史两处接缝，文件读数和判定保持真实。
+    - 断言：`typeComposer` 的参数恰为 `[MINUTES_PROMPT]`；`clickAllowOnce` 的标记都是 `会议`；读数全部用完；`office-minutes.json` 等于判定的返回值。
+    - 文本检查扩展到 `cordis.patch.yml` 和该 `SKILL.md`：两者都不含任何 `item` 或 `owner`。
+  - `plugins/office-agents/README.md`：
+    - 预设表加一行：`office-minutes` / 会议纪要 / file operations, `build_docx`, skill loading, file delivery / `minutes-template` / `skills/office-minutes`。
+    - `:3-8` 补一句纪要的职责。
+    - `:24` 改为只有 Skills 列含 `office-docx` 的预设才挂它。
+    - 验收表加一行：任务「7.2: manually select 会议纪要 and turn `会议记录.txt` into minutes」，命令 `pnpm test:model office-minutes`，结果写本块 Governing invariant 的四项条件。
+    - `:239` 的证据列表加 `office-minutes.json`。
+  - `platform/test/README.md`：在 `:53` 之后加一段，说明纪要用例、它的判定和 `office-minutes.json`。
+
+  Sibling surfaces (7.2)：下列文件不改。
+  - `managed-policy-fixture.ts`：`officeNames` 来自清单。
+  - `catalog-policy-fixture.ts`、`install-dialog-fixture.ts`。
+  - `user-image.docker.test.ts`：`officeFiles` 按目录读。
+  - `images/dsh-user/catalog-check-agents.test.mjs`：按清单读。
+  - `office-delegation*`：综合办公的 `allowedAgentPresets` 归第 10 组。
+  - `platform/src/`、`images/dsh-user/`、`scripts/check-pr-range.sh`；`package.json` 保持 `0.3.0`。
+
+  Must preserve (7.2)：
+  - 三个现有预设的行字节、摘要和版本；`skills/shared`、`skills/office-proofreader` 的字节。
+  - 校对判定的断言码、返回值和 `office-proofreader.json` 的形状；writer 两条用例。
+  - `officeDocxReadScript` 生成的脚本逐字不变（`f464cb83…`）；`proofDocxWriteScript` 生成的脚本逐字不变（`1d0ec78c…`）。
+  - `MODEL_SELECTION_MESSAGES`。
+
+Required evidence (7.2):
+
+- ① R：`pnpm test:integration platform/test/office-proofreader.integration.test.ts platform/test/native-history.integration.test.ts platform/test/office-writer.integration.test.ts` 通过，现有用例一行不改。
+  - 新增一条：`proofDocxWriteScript('/data/work/待校对.docx')` 的 sha256 等于 `1d0ec78c4acef2a90e86fe3daba3bf93af776c158932e28557d32e76ef289607`。这个值在 origin/main `7e44f86c` 上、提取之前算出，是保持证据，不算红。
+  - 变异：`closedWriteScript` 改一个字符，该用例失败；`presetIs` 不比较预设，校对的「预设为 `office-writer`」失败样例失败。
+- ② B：`pnpm test:integration platform/test/office-minutes.integration.test.ts` 通过。测试先于实现提交，以导入失败为红。
+  - 通过样例：
+    - 每条待办一段；
+    - 段落里另带提出人（「孙丽反映……由郑凯负责合同档案扫描归档」）；
+    - 关键词被 `**`、空白或书名号包住。
+  - 失败样例（括号里是断言码）：
+    - 预设为 `office-writer`（`-preset`）；
+    - `turn/end` 为 `cancelled`（`-turn`）；
+    - `minutes-template` 的加载结果 `isError: true`（`-skill`）；
+    - 事前记录的 sha256 不符（`-record`）；
+    - 多出 `/data/work/草稿.md`、记录被改、没有新增、新增不是 `.docx`（`-workspace`）；
+    - 读数为 `unreadable`，或 sha256 与文件集合不同（`-docx`）；
+    - 没有 `build_docx` 调用、结果 `isError: true`、回执 sha256 不同（`-construction`）；
+    - 整份记录塞进一个段落、「合同档案」配孙丽、事项与责任人分在两段、缺一项（`-owners`）。
+  - 文本检查（记录自证待办表）：
+    - 每个 `item` 在 `MINUTES_RECORD` 里恰好出现一次，所在行含它的 `owner`；
+    - 四个 `owner` 互不为子串，也不是任何 `item` 的子串；
+    - `item` 和 `owner` 在 NFKC 下不变，不含空白、`*` 和 `` ` ``；
+    - 它们都不出现在 `MINUTES_PROMPT` 里。
+- ③ C：`pnpm test` 退出 0，含 `agents.test.js`。
+  - 红：`digest` 用占位值时同一命令失败，消息点名 `office-minutes digest`。
+  - `pnpm test:integration platform/test/model-entry.integration.test.ts platform/test/managed-policy-oracle.integration.test.ts platform/test/office-minutes.integration.test.ts` 通过。新行如下：
+    - `selectModelAgents(['office-minutes'])` 原样返回；
+    - 判定接受报告 `minutes-template` 的 `office-minutes`；
+    - 对 `EXCLUDED_TOOLS` 的四项逐一拒绝（`it.each`）；
+    - 期望带上 `RETAINED_TOOLS['office-minutes']` 时，缺 `build_docx` 的观测被拒绝；
+    - `RETAINED_TOOLS`、`OFFICE_SKILLS`、`EXCLUDED_TOOLS` 的字面量相等断言补上新行；
+    - 驱动测试。
+
+    前三条在 C 之前都是红：清单里没有这个 id，表里也没有这一行。
+
+  - `pnpm lint:pr origin/main HEAD` 退出 0。
+- ④ 每个 PR 都要 `pnpm check` 退出 0。
+- ⑤ 变异：一次性、不提交，各跑对应的测试命令，红输出贴进 PR。
+  - B：
+    - 去掉 owners 护栏（整段记录通过）；
+    - 把全部段落连起来再判定（跨段通过）；
+    - construction 只看调用、不比 sha256；
+    - Skill 检查改用 `callsNamed`；
+    - 只看 `added` 有没有 `.docx`、不看项数（多出草稿时仍通过）。
+  - C：
+    - `RUNNERS` 缺 `office-minutes/manual`；
+    - `EXCLUDED_TOOLS` 的新行为空；
+    - `RETAINED_TOOLS` 的新行缺 `build_docx`；
+    - 夹具的批准标记改为 `会议记录`，或证据文件改名；
+    - `SKILL.md` 写进一个责任人。
+- ⑥ giap-vps：R、B、C 各由受信父会话在冻结的 head 上跑 `pnpm lane:vps <label> <sha> <branch>` 和 `pnpm lane:vps:post <pr> <label>`。理由同 7.1 ⑥：组说明点名的两个 Docker 文件只是完整车道的一部分。
+  - B 的期望：记录写探针的 `written`、`exists`、`failed` 和 sha256 都符合。
+  - C 的期望：
+    - managed-policy 的 start 和 restart 中，`office-minutes` 的 `office` 为 `会议纪要`、`1.0.0`、启用，Skill 恰为 `minutes-template`；工具含六项保留工具，不含 `bash`、`job_*` 和联网工具；
+    - `office-agents`：预设列表里有它且非默认，新 Session 绑定它，`skills/list` 含 `minutes-template`。
+- ⑦ 真实模型：只有 C 运行，在 ⑥ 通过、审查完成后，由父会话在该 SHA 的 checkout 里执行，恰好一次：`pnpm ci:model <C 的最终 SHA> refs/heads/codex/issue-792-minutes --agents=office-minutes`。该 ref 是新的；#791 用过 `codex/issue-791-model` 和 `codex/issue-791-proofreader`。
+  - 期望：
+    - Actions 的 `serve` 收据为 `"command":"pnpm test:model office-minutes"`，`approval.agents` 为 `["office-minutes"]`；
+    - `result.json` 的 `selection` 为 `["office-minutes"]`，`cases` 为 `["office-minutes/manual"]`；
+    - `office-minutes.json` 里四项都满足，Skill 加载含 `minutes-template`，记录 sha256 等于期望值，恰好新增一个 `.docx`，且有 `build_docx` 回执与之对应；
+    - `browser-health.json` 计数为 0，`deployment-isolation` 被跳过，资源清理完成。
+  - 预算：每个经审查的最终 SHA 一次；本 issue 另外至多 2 次，只用于非代码原因的失败，每用一次在 PR 里记一次。
+  - R、B 不运行（建议）：R 生成的两个脚本逐字不变，校对判定的测试不改；B 没有调用方。
+  - 模型把责任人写错或漏掉，属于人设或 Skill 的缺陷：改了就是新的 SHA，重新审查后再运行，不放宽判定。
+- ⑧ 停下回到用户的情况（不猜测、不放宽，也不给预设加 `tool-bash` 绕过，那会违反设计表）：
+  - C 的车道里 `office-minutes` 是 broken，或工具里没有 `build_docx`。即发布版在没有 bash 行的预设里满足不了 `shell` 注入。
+  - C 的车道里 `office-minutes` 的工具含 `bash`。即发布版在宿主层提供了 bash。
+  - 回合中 DSH 自己往 `/data/work` 写了文件。7.1 的 C 第二轮恰好新增一项而通过（#896），说明 `present` 不写工作目录。
+- ⑨ PR 预算按 `scripts/pr-diff-lines.sh` 计，移动的行按删一次、加一次计算：
+
+  | PR  | 主要文件与估算行数                                                                                                                                                                                                               | 合计   | 按 7.1 实际校准（×1.35–1.57） |
+  | --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ | ----------------------------- |
+  | R   | `office-writer-oracle.ts` 约 35；`office-proofreader-case.ts` 约 43；`office-docx-fixture.ts` 约 8；校对测试约 8                                                                                                                 | 约 94  | 约 127–148                    |
+  | B   | `native-history.ts` 约 2；`office-minutes-case.ts` 约 105；测试约 125；`office-agents.docker.test.ts` 约 16                                                                                                                      | 约 248 | 约 335–389                    |
+  | C   | `cordis.patch.yml` 约 34；`SKILL.md` 约 40；`agents.json` 约 9；判定与观察器约 5，判定测试约 28；登记约 7；Docker 表 1；模型夹具约 70，`.d.mts` 约 8；驱动测试与文本检查约 65；插件 README 约 10；`platform/test/README.md` 约 2 | 约 279 | 约 375–440                    |
+  - 两个 PR（R 并入 B）时，B 校准后约 460，所以不可行。
+  - 任何一个 PR 超过 400 就停下报告，不加豁免标签。C 的风险最大；它若超出，由父会话决定把预设、Skill、清单、各表和 README 与登记、夹具分开。
+  - 本块所在的 docs-only PR 按 docs-only 豁免计。
+
+Non-goals (7.2):
+
+- 综合办公委派纪要和它的委派用例（10.1–10.2）；停用路由（17.x）；7.3、7.4。
+- 判定完成时限、议题与结论的结构或纪要质量。判定有上限：结论段落里同时写着事项和责任人也能满足，照抄记录逐行成段也能通过。
+- 判定段落里哪个人名被标为「责任人」（同一段里写着提出人和责任人时不区分）；记录没有指定责任人的事项。
+- Word 表格（`build_docx` 没有表格）；把新预设送进已有的卷（`package.json` 保持 `0.3.0`）；观察器的 `STATE_ENTRY_IDS`。
+
+Review focus (7.2):
+
+- R：三个助手是原样移入，没有改写；校对的断言码、返回值和测试一行不改；两个脚本哈希相等。
+- B：护栏是「不含其他待办的关键词」；记录与待办表的对应由文本检查从记录本身得出，不是手抄的另一份；`build_docx` 的配对只用 `answerOf`；返回值不含段落文字。
+- C：插件行恰为设计表所列，没有 `skill-office`；人设和 `SKILL.md` 不含任何关键词或人名；`RETAINED_TOOLS` 带 `build_docx`，`EXCLUDED_TOOLS` 带 `bash`；README:24 的措辞已改；登记顺序跟清单顺序一致。
+
 ## 8. 数据、演示、文件与检索 Agent（`plugins/office-agents/`）
 
 依赖：第 1–6 组。规则同第 7 组：一个专业 Agent 一个 PR，含它的观察器检查和 README 行，只跑它的用例，不改 `images/dsh-user/` 和综合办公；Docker 命令同第 7 组。
