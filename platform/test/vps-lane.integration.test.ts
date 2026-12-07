@@ -7,7 +7,18 @@ import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
 import { CHROME_VERSION } from '../../scripts/probe-browser-runtime.mjs';
 import { verifyDockerEvidence } from './docker-evidence.ts';
-import { BODY, LANE_MS, NODE_PIN, STDOUT, createLane, passed } from './vps-lane-fixture.ts';
+import {
+  BODY,
+  LANE_MS,
+  NODE_PIN,
+  ROLE_ARGS,
+  STDOUT,
+  contextsAsSet,
+  createLane,
+  dockerCalls,
+  isLocalImageCall,
+  passed,
+} from './vps-lane-fixture.ts';
 import type { Lane, LaneOptions, Scenario } from './vps-lane-fixture.ts';
 
 // A case runs at most three lane children (run, post, rerun) back to back.
@@ -61,34 +72,11 @@ function expectNoRemoteMutation(lane: Lane) {
 
 const ROLES = ['platform', 'user', 'browser'] as const;
 type Tags = Record<(typeof ROLES)[number], string>;
-const PLUGINS = ['--build-context', 'alpha=plugins/alpha', '--build-context', 'beta=plugins/beta'];
-const RUNTIME = ['--build-context', 'browser-runtime=../browser-context'];
-const BROWSER = 'images/browser-verification';
-const ROLE_ARGS: Record<string, string[]> = {
-  platform: ['-f', 'platform/Dockerfile', '.'],
-  user: ['-f', 'images/dsh-user/Dockerfile', ...PLUGINS, 'images/dsh-user'],
-  browser: ['-f', `${BROWSER}/Dockerfile`, ...RUNTIME, BROWSER],
-};
 const sha256 = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex');
-
-/** Only the `--build-context` pairs between `-f <file>` and the context compare as a set. */
-function contextsAsSet(args: string[]) {
-  const from = args.indexOf('-f') + 2;
-  const pairs: string[][] = [];
-  for (let at = from; at < args.length - 1; at += 2) pairs.push(args.slice(at, at + 2));
-  return [...args.slice(0, from), ...pairs.sort().flat(), ...args.slice(-1)];
-}
 
 /** The local image calls, selected as vps-lane-fake.mjs does, against independent arguments. */
 function expectImageCalls(lane: Lane, tags: Tags, labels: string[]) {
-  const local = tools(lane, 'docker')
-    .map((call) => call.args)
-    .filter(
-      ([tool = '', verb, flag]) =>
-        ['buildx', 'save'].includes(tool) ||
-        (tool === 'image' && verb === 'rm') ||
-        (tool === 'image' && verb === 'inspect' && flag === '--format'),
-    );
+  const local = dockerCalls(lane).filter(isLocalImageCall);
   const builds = ROLES.map((role) => [
     ...['buildx', 'build', '--platform', 'linux/amd64', '--load', '--progress=plain'],
     ...labels.flatMap((label) => ['--label', label]),

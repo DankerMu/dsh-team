@@ -157,9 +157,11 @@ async function assemble({ root, sha, fonts, tags }, work, stage) {
     mkdirSync(dirname(join(stage, 'assets/fonts', path)), { recursive: true });
     copyFileSync(join(root, 'assets/fonts', path), join(stage, 'assets/fonts', path));
   }
+  // Entry types are lstat's: a symbolic link is never chmodded, so nothing outside the stage is.
   for (const { entry, path } of entries(stage)) {
-    const executable = entry.isDirectory() || /^deploy\/[^/]+\.sh$/.test(path);
-    chmodSync(join(stage, path), executable ? 0o755 : 0o644);
+    if (entry.isDirectory()) chmodSync(join(stage, path), 0o755);
+    else if (entry.isFile())
+      chmodSync(join(stage, path), /^deploy\/[^/]+\.sh$/.test(path) ? 0o755 : 0o644);
   }
   chmodSync(stage, 0o755);
 

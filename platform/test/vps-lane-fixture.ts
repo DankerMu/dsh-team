@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { TAGS } from './deploy-package-fixture.ts';
 import type { Digests } from './deploy-package-fixture.ts';
 
 const REPOSITORY = fileURLToPath(new URL('../../', import.meta.url));
@@ -23,7 +24,7 @@ const CHROME_LINE = /^(export const CHROME_VERSION = ')[^']*(';)$/m;
 const TOOLCHAIN = '.local/share/dsh-team/toolchain';
 const ACCEPTED_LOGIN = 'DankerMu';
 const EMPTY_SHA256 = createHash('sha256').update('').digest('hex');
-export const DOCUMENT_SERVER = 'onlyoffice/documentserver:9.4.0';
+export const DOCUMENT_SERVER = TAGS.documentserver;
 export const PIN = 'sha256:e3da62a847b9a5d51a11f73cfea1d9c13c3be3809614490d4edddcf01dcf919b';
 
 interface Host {
@@ -237,18 +238,20 @@ async function ociArchive(directory: string, files: [string, number][], shape: A
   return { archive, manifest: manifest.id, config: config.id };
 }
 
+/** Each role's layer: the platform holds the files whose modes buildImages checks. */
+const layers = (migrationMode: number): Record<string, [string, number][]> => ({
+  platform: [
+    ['app/platform/dist/db/migrations/', 0o755],
+    ['app/platform/dist/db/migrations/1-initial.sql', migrationMode],
+    ['app/images/dsh-user/catalog.json', 0o644],
+  ],
+  user: [['opt/dsh-team/catalog.json', 0o444]],
+  browser: [['opt/dsh-team/probe-browser-runtime.mjs', 0o644]],
+});
+
 async function images(directory: string, migrationMode: number) {
-  const layers: Record<string, [string, number][]> = {
-    platform: [
-      ['app/platform/dist/db/migrations/', 0o755],
-      ['app/platform/dist/db/migrations/1-initial.sql', migrationMode],
-      ['app/images/dsh-user/catalog.json', 0o644],
-    ],
-    user: [['opt/dsh-team/catalog.json', 0o444]],
-    browser: [['opt/dsh-team/probe-browser-runtime.mjs', 0o644]],
-  };
   const archives: Record<string, string> = {};
-  for (const [role, files] of Object.entries(layers)) {
+  for (const [role, files] of Object.entries(layers(migrationMode))) {
     await mkdir(join(directory, role), { recursive: true });
     archives[role] = (await ociArchive(join(directory, role), files)).archive;
   }
@@ -536,25 +539,48 @@ export async function createLane(options: LaneOptions = {}): Promise<Lane> {
   }
 }
 
+const PLUGINS = ['--build-context', 'alpha=plugins/alpha', '--build-context', 'beta=plugins/beta'];
+const BROWSER = 'images/browser-verification';
+/** Each role's buildx arguments after `-t <tag>`, for the fixture repository. */
+export const ROLE_ARGS: Record<string, string[]> = {
+  platform: ['-f', 'platform/Dockerfile', '.'],
+  user: ['-f', 'images/dsh-user/Dockerfile', ...PLUGINS, 'images/dsh-user'],
+  browser: [
+    ...['-f', `${BROWSER}/Dockerfile`, '--build-context', 'browser-runtime=../browser-context'],
+    BROWSER,
+  ],
+};
+
+/** Only the `--build-context` pairs between `-f <file>` and the context compare as a set. */
+export function contextsAsSet(args: string[]) {
+  const from = args.indexOf('-f') + 2;
+  const pairs: string[][] = [];
+  for (let at = from; at < args.length - 1; at += 2) pairs.push(args.slice(at, at + 2));
+  return [...args.slice(0, from), ...pairs.sort().flat(), ...args.slice(-1)];
+}
+
+/** A docker call the fake answers as a local image call (vps-lane-fake.mjs `docker`). */
+export const isLocalImageCall = ([verb = '', noun, flag]: string[]) =>
+  ['buildx', 'save', 'pull'].includes(verb) ||
+  (verb === 'image' && (noun === 'rm' || (noun === 'inspect' && flag === '--format')));
+export const dockerCalls = (lane: Lane) =>
+  lane
+    .calls()
+    .filter(({ tool }) => tool === 'docker')
+    .map(({ args }) => args);
+
 /**
- * Archives as `docker save` writes them for the offline package's tags (the platform keeps the
- * layer modes buildImages checks; the Document Server has its real shape) and a local Document
- * Server tag carrying `PIN`. Returns each archive's image manifest and config digest.
+ * Archives as `docker save` writes them for the offline package's tags, each with an attestation
+ * entry first (the Document Server in its real shape), and a local Document Server tag carrying
+ * `PIN`. Returns each archive's image manifest and config digest.
  */
 export async function packageImages(lane: Lane, documentServer: ArchiveShape = {}) {
   const sha12 = lane.sha.slice(0, 12);
+  const { platform = [], user = [] } = layers(0o644);
   const ds = { tag: DOCUMENT_SERVER, name: `docker.io/${DOCUMENT_SERVER}`, attestation: true };
   const shapes: [keyof Digests, [string, number][], ArchiveShape][] = [
-    [
-      'platform',
-      [
-        ['app/platform/dist/db/migrations/', 0o755],
-        ['app/platform/dist/db/migrations/1-initial.sql', 0o644],
-        ['app/images/dsh-user/catalog.json', 0o644],
-      ],
-      { tag: `dsh-team-platform:${sha12}` },
-    ],
-    ['user', [['opt/dsh-team/catalog.json', 0o444]], { tag: `dsh-team-user:${sha12}` }],
+    ['platform', platform, { tag: `dsh-team-platform:${sha12}`, attestation: true }],
+    ['user', user, { tag: `dsh-team-user:${sha12}`, attestation: true }],
     ['documentserver', [['etc/onlyoffice/local.json', 0o644]], { ...ds, ...documentServer }],
   ];
   const digests = {} as Digests;

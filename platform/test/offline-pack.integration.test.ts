@@ -10,24 +10,16 @@ import {
   DOCUMENT_SERVER as DS,
   LANE_MS,
   PIN,
+  ROLE_ARGS,
+  contextsAsSet,
   createLane,
+  dockerCalls,
+  isLocalImageCall,
   packageImages,
 } from './vps-lane-fixture.ts';
 import type { ArchiveShape, Lane, LaneOptions, Scenario } from './vps-lane-fixture.ts';
 
 const REPOSITORY = fileURLToPath(new URL('../../', import.meta.url));
-// The package's source files at 28.2, committed into the fixture repository with their real bytes.
-const FILES = [
-  '.env.example',
-  'deploy/compose.yml',
-  'deploy/document-server-command.conf',
-  'deploy/import.sh',
-  'deploy/install.sh',
-  'docs/DEPLOY.md',
-];
-const SOURCES = Object.fromEntries(
-  FILES.map((path) => [path, readFileSync(join(REPOSITORY, path))]),
-);
 const SUBFONT = 'assets/fonts/sub/b.otf';
 // Design decision 16's tree at 28.2, with the fixture's two synthetic fonts.
 const TREE = [
@@ -45,13 +37,13 @@ const TREE = [
   'images/user.tar',
   'manifest.sha256',
 ];
+// The package's source files, committed into the fixture repository with their real bytes.
+const FILES = TREE.filter((path) => !/^(assets\/|images|manifest\.sha256$)/.test(path));
+const SOURCES = Object.fromEntries(
+  FILES.map((path) => [path, readFileSync(join(REPOSITORY, path))]),
+);
 const DIRECTORIES = ['', 'assets', 'assets/fonts', 'assets/fonts/sub', 'deploy', 'docs', 'images'];
 const EXECUTABLES = ['deploy/import.sh', 'deploy/install.sh'];
-const PLUGINS = ['--build-context', 'alpha=plugins/alpha', '--build-context', 'beta=plugins/beta'];
-const ROLE_ARGS = {
-  platform: ['-f', 'platform/Dockerfile', '.'],
-  user: ['-f', 'images/dsh-user/Dockerfile', ...PLUGINS, 'images/dsh-user'],
-};
 const lanes: Lane[] = [];
 
 afterEach(async () => {
@@ -92,35 +84,30 @@ const pack = (world: World, args = [world.lane.sha], umask?: string) =>
 const sha256 = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 const tree = (directory: string) =>
   existsSync(directory) ? readdirSync(directory, { recursive: true }).map(String).sort() : [];
-/** The fake's local image records: reference to role. */
-function records(lane: Lane) {
-  const directory = join(lane.state, 'images');
+/** Each path below `directory` with its file's content; a directory maps to '/'. */
+function contents(directory: string) {
   return Object.fromEntries(
-    tree(directory).map((name) => [
-      decodeURIComponent(name),
-      readFileSync(join(directory, name), 'utf8'),
-    ]),
+    tree(directory).map((path) => {
+      const full = join(directory, path);
+      return [path, statSync(full).isDirectory() ? '/' : readFileSync(full, 'utf8')];
+    }),
   );
 }
-/** The fake's own criterion for local image calls (vps-lane-fake.mjs `docker`). */
-const localCalls = (lane: Lane) =>
-  lane
-    .calls()
-    .filter(({ tool }) => tool === 'docker')
-    .map(({ args }) => args)
-    .filter(
-      ([verb = '', noun, format]) =>
-        ['buildx', 'save', 'pull'].includes(verb) ||
-        (verb === 'image' && (noun === 'rm' || (noun === 'inspect' && format === '--format'))),
-    );
-const verbs = (lane: Lane) => localCalls(lane).map((args) => args.slice(0, 2).join(' '));
-/** Only the `--build-context` pairs between `-f <file>` and the context compare as a set. */
-function contextsAsSet(args: string[]) {
-  const from = args.indexOf('-f') + 2;
-  const pairs: string[][] = [];
-  for (let at = from; at < args.length - 1; at += 2) pairs.push(args.slice(at, at + 2));
-  return [...args.slice(0, from), ...pairs.sort().flat(), ...args.slice(-1)];
+/** The fake's local image records: reference to role. */
+const records = (lane: Lane) =>
+  Object.fromEntries(
+    Object.entries(contents(join(lane.state, 'images'))).map(([name, role]) => [
+      decodeURIComponent(name),
+      role,
+    ]),
+  );
+/** Every docker call, each required to be a local image call: never a tag, rmi or other call. */
+function localCalls(lane: Lane) {
+  const calls = dockerCalls(lane);
+  expect(calls.filter((args) => !isLocalImageCall(args))).toEqual([]);
+  return calls;
 }
+const verbs = (lane: Lane) => localCalls(lane).map((args) => args.slice(0, 2).join(' '));
 
 it(
   'packs a commit, not the working tree, into a package that its own import script accepts',
@@ -176,7 +163,8 @@ it(
     ]);
     const build = (role: 'platform' | 'user') => [
       ...['buildx', 'build', '--platform', 'linux/amd64', '--load', '--progress=plain'],
-      ...['--label', `dsh-team.source-sha=${lane.sha}`, '-t', tags[role], ...ROLE_ARGS[role]],
+      ...['--label', `dsh-team.source-sha=${lane.sha}`, '-t', tags[role]],
+      ...(ROLE_ARGS[role] ?? []),
     ];
     expect(calls.slice(5, 7).map(contextsAsSet).sort()).toEqual(
       [build('platform'), build('user')].map(contextsAsSet).sort(),
@@ -198,12 +186,10 @@ it(
   LANE_MS,
 );
 
-const USAGE = () => 'usage: pnpm offline:pack <sha>';
-const FULL = () => 'the argument must be a full 40-character lowercase commit sha';
-const FONTS = () => 'assets/fonts directory missing or has no font file';
+const USAGE = 'usage: pnpm offline:pack <sha>';
+const FULL = 'the argument must be a full 40-character lowercase commit sha';
+const FONTS = 'assets/fonts directory missing or has no font file';
 const OTHER = 'e'.repeat(40);
-type Key = 'pkg' | 'work';
-type Role = 'platform' | 'user';
 const none = () => Promise.resolve();
 const sha = (world: World) => [world.lane.sha];
 const keep = async (directory: string) => {
@@ -211,60 +197,77 @@ const keep = async (directory: string) => {
   await writeFile(join(directory, 'keep'), 'operator');
 };
 const noFonts = (world: World) => rm(join(world.lane.repo, 'assets/fonts'), { recursive: true });
-const readmeOnly = async (world: World) => {
-  await noFonts(world);
-  await keep(join(world.lane.repo, 'assets/fonts'));
-  await writeFile(join(world.lane.repo, 'assets/fonts/README.txt'), 'fonts go here');
-};
-const link = (world: World) => symlink('b.otf', join(world.lane.repo, 'assets/fonts/sub/l.ttf'));
-const kept = (key: Key) => (world: World) => keep(world[key]);
-const exists = (key: Key) => (world: World) => `${world[key]} exists; remove it first`;
-const record = (ref: string) => (world: World) =>
+const exists = (key: 'pkg' | 'work') => (world: World) => `${world[key]} exists; remove it first`;
+const record = (world: World, ref: string) =>
   join(world.lane.state, 'images', encodeURIComponent(ref));
-const local = (role: Role) => (world: World) => writeFile(record(world.tags[role])(world), role);
-const isLocal = (role: Role) => (world: World) =>
+const local = (role: 'platform' | 'user') => (world: World) =>
+  writeFile(record(world, world.tags[role]), role);
+const isLocal = (role: 'platform' | 'user') => (world: World) =>
   `${world.tags[role]} is already a local image; remove it first`;
-const noDs = (world: World) => rm(record(DS)(world));
-const unpinned = (world: World) =>
-  world.lane.scenario((scenario) => {
-    scenario.repoDigests = { [DS]: [`onlyoffice/documentserver@sha256:${'a'.repeat(64)}`] };
-  });
+type Of<T> = T | ((world: World) => T);
+const of = <T>(value: Of<T>, world: World) =>
+  typeof value === 'function' ? (value as (world: World) => T)(world) : value;
 
-const NO_COMMIT = () => `${OTHER} is not a commit in this repository`;
-const LINK = () => 'not a regular file: assets/fonts/sub/l.ttf';
-const NO_DS = () => `${DS} is not local; docker pull ${DS} first`;
-const UNPINNED = () => `local ${DS} is not ${PIN}; it is left unchanged`;
-type Of<T> = (world: World) => T;
-
-it.each<[string, Of<Promise<unknown>>, Of<string[]>, number, Of<string>]>([
-  ['no argument', none, () => [], 2, USAGE],
+it.each<[string, (world: World) => Promise<unknown>, Of<string[]>, number, Of<string>]>([
+  ['no argument', none, [], 2, USAGE],
   ['two arguments', none, (world) => [world.lane.sha, world.lane.sha], 2, USAGE],
   ['a 7-character sha', none, (world) => [world.lane.sha.slice(0, 7)], 2, FULL],
-  ['a branch name', none, () => ['main'], 2, FULL],
+  ['a branch name', none, ['main'], 2, FULL],
   ['an uppercase sha', none, (world) => [world.lane.sha.toUpperCase()], 2, FULL],
-  ['no commit', none, () => [OTHER], 1, NO_COMMIT],
+  ['no commit', none, [OTHER], 1, `${OTHER} is not a commit in this repository`],
   ['no font directory', noFonts, sha, 1, FONTS],
-  ['only README.txt in the font directory', readmeOnly, sha, 1, FONTS],
-  ['a symbolic link among the fonts', link, sha, 1, LINK],
-  ['an existing package directory', kept('pkg'), sha, 1, exists('pkg')],
-  ['an existing work directory', kept('work'), sha, 1, exists('work')],
+  [
+    'only README.txt in the font directory',
+    async (world) => {
+      await noFonts(world);
+      await keep(join(world.lane.repo, 'assets/fonts'));
+      await writeFile(join(world.lane.repo, 'assets/fonts/README.txt'), 'fonts go here');
+    },
+    sha,
+    1,
+    FONTS,
+  ],
+  [
+    'a symbolic link among the fonts',
+    (world) => symlink('b.otf', join(world.lane.repo, 'assets/fonts/sub/l.ttf')),
+    sha,
+    1,
+    'not a regular file: assets/fonts/sub/l.ttf',
+  ],
+  ['an existing package directory', (world) => keep(world.pkg), sha, 1, exists('pkg')],
+  ['an existing work directory', (world) => keep(world.work), sha, 1, exists('work')],
   ['a local dsh-team-platform tag', local('platform'), sha, 1, isLocal('platform')],
   ['a local dsh-team-user tag', local('user'), sha, 1, isLocal('user')],
-  ['no local Document Server tag', noDs, sha, 1, NO_DS],
-  ['a local Document Server tag without the pin', unpinned, sha, 1, UNPINNED],
+  [
+    'no local Document Server tag',
+    (world) => rm(record(world, DS)),
+    sha,
+    1,
+    `${DS} is not local; docker pull ${DS} first`,
+  ],
+  [
+    'a local Document Server tag without the pin',
+    (world) =>
+      world.lane.scenario((scenario) => {
+        scenario.repoDigests = { [DS]: [`onlyoffice/documentserver@sha256:${'a'.repeat(64)}`] };
+      }),
+    sha,
+    1,
+    `local ${DS} is not ${PIN}; it is left unchanged`,
+  ],
 ])(
   'refuses %s before any write, pull or build',
   async (_name, arrange, args, status, message) => {
     const world = await fixture();
     await arrange(world);
-    const [recorded, written] = [records(world.lane), tree(world.out)];
+    const [recorded, written] = [records(world.lane), contents(world.out)];
 
-    const result = await pack(world, args(world));
+    const result = await pack(world, of(args, world));
 
-    expect(result).toEqual({ status, stdout: '', stderr: `offline-pack: ${message(world)}\n` });
+    expect(result).toEqual({ status, stdout: '', stderr: `offline-pack: ${of(message, world)}\n` });
     expect(verbs(world.lane).filter((verb) => !verb.startsWith('image inspect'))).toEqual([]);
     expect(records(world.lane)).toEqual(recorded);
-    expect(tree(world.out)).toEqual(written);
+    expect(contents(world.out)).toEqual(written);
   },
   LANE_MS,
 );
@@ -301,7 +304,7 @@ it.each<[string, Setup, RegExp, string[]]>([
   [
     'a failed user image build',
     patched({ buildFail: 'user' }),
-    /^offline-pack: image build failed: user\n/,
+    /^offline-pack: image build failed: user\nERROR: failed to solve: exit code 1\n/,
     [],
   ],
   [
@@ -347,7 +350,8 @@ it.each<[string, Setup, RegExp, string[]]>([
     const after = records(world.lane);
     expect(Object.keys(after).filter((ref) => ref.startsWith('dsh-team-'))).toEqual([]);
     expect(after[DS]).toBe('documentserver');
-    for (const verb of absent) expect(verbs(world.lane)).not.toContain(verb);
+    const called = verbs(world.lane);
+    for (const verb of absent) expect(called).not.toContain(verb);
   },
   LANE_MS,
 );
