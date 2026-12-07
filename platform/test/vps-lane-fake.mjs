@@ -1,4 +1,4 @@
-// Fake docker/pnpm/gh/systemctl/ip for the parent-side VPS lane tests (vps-lane-fixture.ts).
+// Fake docker/pnpm/gh/systemctl/ip for the VPS lane and offline-pack tests (vps-lane-fixture.ts).
 // Shims call `node vps-lane-fake.mjs <state> <tool> ...`. Every call is appended to
 // <state>/calls.log as `tool\x1farg\x1farg...`; answers come only from <state>/scenario.json,
 // so no real Docker Engine, GitHub or host is ever reached.
@@ -70,6 +70,22 @@ function localDocker() {
   return out(`Untagged: ${tag}\n`);
 }
 
+/** The offline package's Document Server calls; `pull <name>@<digest>` records no tag. */
+function documentServerDocker() {
+  const ref = args.at(-1) ?? '';
+  if (args[0] === 'pull') {
+    if (scenario.pullFail) return fail('Error response from daemon: pull access denied');
+    mkdirSync(join(state, 'images'), { recursive: true });
+    return writeFileSync(imageFile(ref), 'documentserver');
+  }
+  if (scenario.claimOnRepoDigests) {
+    mkdirSync(scenario.claimOnRepoDigests, { recursive: true });
+    writeFileSync(join(scenario.claimOnRepoDigests, 'sentinel'), 'other process');
+  }
+  if (!existsSync(imageFile(ref))) return fail(`Error: No such image: ${ref}`);
+  return out(`${JSON.stringify(scenario.repoDigests?.[ref] ?? [])}\n`);
+}
+
 function remoteDocker() {
   const view = host();
   const listing = {
@@ -93,13 +109,16 @@ function remoteDocker() {
 }
 
 function docker() {
-  // The lane's own image calls; the host observer only lists, inspects by name or by ID.
+  // The lane's and the offline package's own image calls; the host observer only lists, inspects
+  // by name or by ID.
   const own = `${args[0]} ${args[1]}`;
   const local =
-    ['buildx', 'save'].includes(args[0]) ||
+    ['buildx', 'save', 'pull'].includes(args[0]) ||
     own === 'image rm' ||
     (own === 'image inspect' && args[2] === '--format');
-  return local ? localDocker() : remoteDocker();
+  if (!local) return remoteDocker();
+  const documentServer = args[0] === 'pull' || args[3] === '{{json .RepoDigests}}';
+  return documentServer ? documentServerDocker() : localDocker();
 }
 
 function custody() {

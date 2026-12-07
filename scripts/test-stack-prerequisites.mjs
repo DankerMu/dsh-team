@@ -1,3 +1,6 @@
+import { readdirSync } from 'node:fs';
+import { extname } from 'node:path';
+
 export const MIN_DOCKER_MEM_TOTAL = 15_032_385_536;
 export const EXPECTED_RAGFLOW_VERSION = 'v1.0.0-rc2';
 export const STACK_CONFIG_RELATIVE_PATH = '.config/dsh-team/stack.json';
@@ -8,6 +11,23 @@ const DOCKER_UNAVAILABLE = 'local Docker daemon unavailable';
 const MIN_COMPOSE_VERSION = [2, 33, 1];
 /** The delivered compose's Document Server image; the local lane never pulls it. */
 export const DOCUMENT_SERVER_IMAGE = 'onlyoffice/documentserver:9.4.0';
+
+const FONT_EXTENSIONS = new Set(['.ttf', '.otf', '.ttc', '.otc']);
+
+/**
+ * The operator font directory the delivered compose binds read-only, holding a regular font file
+ * in it or a subdirectory; never created here.
+ * @param {string} path
+ */
+export function probeFonts(path) {
+  try {
+    return readdirSync(path, { recursive: true, withFileTypes: true }).some(
+      (entry) => entry.isFile() && FONT_EXTENSIONS.has(extname(entry.name).toLowerCase()),
+    );
+  } catch {
+    return false;
+  }
+}
 
 /**
  * @typedef {{present: false} | {present: true, value: unknown} | 'invalid'} ConfigFact

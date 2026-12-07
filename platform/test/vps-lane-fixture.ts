@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { TAGS } from './deploy-package-fixture.ts';
+import type { Digests } from './deploy-package-fixture.ts';
 
 const REPOSITORY = fileURLToPath(new URL('../../', import.meta.url));
 const FAKE = fileURLToPath(new URL('./vps-lane-fake.mjs', import.meta.url));
@@ -22,6 +24,8 @@ const CHROME_LINE = /^(export const CHROME_VERSION = ')[^']*(';)$/m;
 const TOOLCHAIN = '.local/share/dsh-team/toolchain';
 const ACCEPTED_LOGIN = 'DankerMu';
 const EMPTY_SHA256 = createHash('sha256').update('').digest('hex');
+export const DOCUMENT_SERVER = TAGS.documentserver;
+export const PIN = 'sha256:e3da62a847b9a5d51a11f73cfea1d9c13c3be3809614490d4edddcf01dcf919b';
 
 interface Host {
   daemonPid: string;
@@ -54,6 +58,10 @@ interface GhState {
 
 export interface Scenario {
   buildFail?: string;
+  pullFail?: boolean;
+  repoDigests?: Record<string, string[]>;
+  /** Created, with a sentinel file, just before the RepoDigests answer. */
+  claimOnRepoDigests?: string;
   logsFail?: boolean;
   oci: Record<string, string>;
   hostBefore: Host;
@@ -82,6 +90,21 @@ export interface LaneOptions {
   chromePin?: string | null;
   /** DSH_TEAM_LANE_QUERY_MS for the lane child. */
   queryMs?: string;
+  /** Extra committed files; `deploy/*.sh` are committed 100755. */
+  files?: Record<string, string | Buffer>;
+  /** Extra committed symbolic links: path to link target. */
+  links?: Record<string, string>;
+}
+
+/** An offline package archive: `manifest.json` tags `tag`; `name` annotates the image manifest. */
+export interface ArchiveShape {
+  tag?: string;
+  architecture?: string;
+  name?: string;
+  /** An attestation entry first in `index.json`. */
+  attestation?: boolean;
+  /** A second image manifest. */
+  twoImages?: boolean;
 }
 
 export const STDOUT =
@@ -145,7 +168,7 @@ const digest = (bytes: Buffer | string) =>
   `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
 
 /** A docker-save style OCI archive with one uncompressed layer holding `files`. */
-async function ociArchive(directory: string, files: [string, number][]) {
+async function ociArchive(directory: string, files: [string, number][], shape: ArchiveShape = {}) {
   const layer = join(directory, 'layer');
   for (const [path, mode] of files) {
     if (path.endsWith('/')) await mkdir(join(layer, path), { recursive: true });
@@ -163,7 +186,8 @@ async function ociArchive(directory: string, files: [string, number][]) {
   };
   const layerBlob = await blob(readFileSync(join(directory, 'layer.tar')));
   const rootfs = { type: 'layers', diff_ids: [layerBlob.id] };
-  const config = await blob(JSON.stringify({ architecture: 'amd64', os: 'linux', rootfs }));
+  const architecture = shape.architecture ?? 'amd64';
+  const config = await blob(JSON.stringify({ architecture, os: 'linux', rootfs }));
   const manifest = await blob(
     JSON.stringify({
       schemaVersion: 2,
@@ -181,31 +205,57 @@ async function ociArchive(directory: string, files: [string, number][]) {
       },
     ],
   };
+  const members = ['oci-layout', 'index.json', 'blobs'];
+  if (shape.tag !== undefined) {
+    const blobPath = (id: string) => `blobs/sha256/${id.slice(7)}`;
+    const tagged = {
+      Config: blobPath(config.id),
+      RepoTags: [shape.tag],
+      Layers: [blobPath(layerBlob.id)],
+    };
+    await put(join(directory, 'oci', 'manifest.json'), JSON.stringify([tagged]));
+    members.push('manifest.json');
+    const named = {
+      annotations: { 'io.containerd.image.name': shape.name },
+      platform: { os: 'linux', architecture },
+    };
+    const entry = async (body: string, extra: object) => {
+      const made = await blob(body);
+      return {
+        mediaType: 'application/vnd.oci.image.manifest.v1+json',
+        digest: made.id,
+        size: made.size,
+        ...extra,
+      };
+    };
+    if (shape.name !== undefined) Object.assign(index.manifests[0] ?? {}, named);
+    const subject = { annotations: { 'io.containerd.manifest.subject': manifest.id } };
+    if (shape.attestation) index.manifests.unshift(await entry('{"attestation":1}', subject));
+    if (shape.twoImages) index.manifests.push(await entry('{"image":2}', named));
+  }
   await put(join(directory, 'oci', 'index.json'), JSON.stringify(index));
   await put(join(directory, 'oci', 'oci-layout'), '{"imageLayoutVersion":"1.0.0"}');
   const archive = join(directory, 'image.tar');
-  run(
-    'tar',
-    ['-cf', archive, '-C', join(directory, 'oci'), 'oci-layout', 'index.json', 'blobs'],
-    directory,
-  );
-  return archive;
+  run('tar', ['-cf', archive, '-C', join(directory, 'oci'), ...members], directory);
+  return { archive, manifest: manifest.id, config: config.id };
 }
 
+/** Each role's layer: the platform holds the files whose modes buildImages checks. */
+const layers = (migrationMode: number): Record<string, [string, number][]> => ({
+  platform: [
+    ['app/platform/dist/db/migrations/', 0o755],
+    ['app/platform/dist/db/migrations/1-initial.sql', migrationMode],
+    ['app/images/dsh-user/catalog.json', 0o644],
+  ],
+  user: [['opt/dsh-team/catalog.json', 0o444]],
+  browser: [['opt/dsh-team/probe-browser-runtime.mjs', 0o644]],
+});
+
 async function images(directory: string, migrationMode: number) {
-  const layers: Record<string, [string, number][]> = {
-    platform: [
-      ['app/platform/dist/db/migrations/', 0o755],
-      ['app/platform/dist/db/migrations/1-initial.sql', migrationMode],
-      ['app/images/dsh-user/catalog.json', 0o644],
-    ],
-    user: [['opt/dsh-team/catalog.json', 0o444]],
-    browser: [['opt/dsh-team/probe-browser-runtime.mjs', 0o644]],
-  };
   const archives: Record<string, string> = {};
-  for (const [role, files] of Object.entries(layers)) {
+  for (const [role, files] of Object.entries(layers(migrationMode))) {
     await mkdir(join(directory, role), { recursive: true });
-    archives[role] = await ociArchive(join(directory, role), files);
+    archives[role] = (await ociArchive(join(directory, role), files)).archive;
   }
   return archives;
 }
@@ -234,6 +284,10 @@ async function repository(directory: string, options: LaneOptions) {
     'plugins/beta/index.js': 'export {};\n',
   };
   for (const [path, content] of Object.entries(files)) await put(join(directory, path), content);
+  for (const [path, content] of Object.entries(options.files ?? {}))
+    await put(join(directory, path), content, /^deploy\/[^/]+\.sh$/.test(path) ? 0o755 : 0o644);
+  for (const [path, target] of Object.entries(options.links ?? {}))
+    await symlink(target, join(directory, path));
   const git = (...args: string[]) => run('git', args, directory, { HOME: directory });
   git('init', '-q', '-b', 'main');
   git('-c', 'user.name=lane', '-c', 'user.email=lane@example.invalid', 'add', '.');
@@ -318,7 +372,12 @@ export interface Lane {
   gh: (change: (state: GhState) => void) => Promise<void>;
   ghState: () => GhState;
   calls: () => { tool: string; args: string[] }[];
-  lane: (script: 'lane:vps' | 'lane:vps:post', args: string[]) => Promise<LaneResult>;
+  /** Runs a root node script, under `umask` when given. */
+  lane: (
+    script: 'lane:vps' | 'lane:vps:post' | 'offline:pack',
+    args: string[],
+    umask?: string,
+  ) => Promise<LaneResult>;
   secret: string;
   local: string;
   cleanup: () => Promise<void>;
@@ -439,12 +498,16 @@ async function setUpLane(root: string, options: LaneOptions): Promise<Lane> {
           const [tool = '', ...args] = line.split('\x1f');
           return { tool, args };
         }),
-    lane: (script, args) =>
+    lane: (script, args, umask) =>
       new Promise((resolve, reject) => {
-        const child = spawn(process.execPath, [...laneArgv(script), ...args], {
+        const argv = [process.execPath, ...laneArgv(script), ...args];
+        // spawn has no umask option: the shell sets it, then execs node (deploy-package-fixture).
+        const shell = umask ? ['-c', 'umask "$0" && exec "$@"', umask, ...argv] : undefined;
+        const child = spawn(shell ? '/bin/sh' : process.execPath, shell ?? argv.slice(1), {
           cwd: repo,
           env: {
-            PATH: `${bin}:/usr/bin:/bin`,
+            // macOS keeps sha256sum, which the package self-check needs, in /sbin.
+            PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin`,
             HOME: home,
             LANG: 'C.UTF-8',
             DSH_TEAM_LANE_INTERVAL_MS: '1',
@@ -478,4 +541,65 @@ export async function createLane(options: LaneOptions = {}): Promise<Lane> {
     await rm(root, { recursive: true, force: true });
     throw error;
   }
+}
+
+const PLUGINS = ['--build-context', 'alpha=plugins/alpha', '--build-context', 'beta=plugins/beta'];
+const BROWSER = 'images/browser-verification';
+/** Each role's buildx arguments after `-t <tag>`, for the fixture repository. */
+export const ROLE_ARGS: Record<string, string[]> = {
+  platform: ['-f', 'platform/Dockerfile', '.'],
+  user: ['-f', 'images/dsh-user/Dockerfile', ...PLUGINS, 'images/dsh-user'],
+  browser: [
+    ...['-f', `${BROWSER}/Dockerfile`, '--build-context', 'browser-runtime=../browser-context'],
+    BROWSER,
+  ],
+};
+
+/** Only the `--build-context` pairs between `-f <file>` and the context compare as a set. */
+export function contextsAsSet(args: string[]) {
+  const from = args.indexOf('-f') + 2;
+  const pairs: string[][] = [];
+  for (let at = from; at < args.length - 1; at += 2) pairs.push(args.slice(at, at + 2));
+  return [...args.slice(0, from), ...pairs.sort().flat(), ...args.slice(-1)];
+}
+
+/** A docker call the fake answers as a local image call (vps-lane-fake.mjs `docker`). */
+export const isLocalImageCall = ([verb = '', noun, flag]: string[]) =>
+  ['buildx', 'save', 'pull'].includes(verb) ||
+  (verb === 'image' && (noun === 'rm' || (noun === 'inspect' && flag === '--format')));
+export const dockerCalls = (lane: Lane) =>
+  lane
+    .calls()
+    .filter(({ tool }) => tool === 'docker')
+    .map(({ args }) => args);
+
+/**
+ * Archives as `docker save` writes them for the offline package's tags, each with an attestation
+ * entry first (the Document Server in its real shape), and a local Document Server tag carrying
+ * `PIN`. Returns each archive's image manifest and config digest.
+ */
+export async function packageImages(lane: Lane, documentServer: ArchiveShape = {}) {
+  const sha12 = lane.sha.slice(0, 12);
+  const { platform = [], user = [] } = layers(0o644);
+  const ds = { tag: DOCUMENT_SERVER, name: `docker.io/${DOCUMENT_SERVER}`, attestation: true };
+  const shapes: [keyof Digests, [string, number][], ArchiveShape][] = [
+    ['platform', platform, { tag: `dsh-team-platform:${sha12}`, attestation: true }],
+    ['user', user, { tag: `dsh-team-user:${sha12}`, attestation: true }],
+    ['documentserver', [['etc/onlyoffice/local.json', 0o644]], { ...ds, ...documentServer }],
+  ];
+  const digests = {} as Digests;
+  const oci: Record<string, string> = {};
+  for (const [role, files, shape] of shapes) {
+    const directory = join(dirname(lane.state), 'package', role);
+    await mkdir(directory, { recursive: true });
+    const { archive, ...pair } = await ociArchive(directory, files, shape);
+    oci[role] = archive;
+    digests[role] = pair;
+  }
+  await lane.scenario((scenario) => {
+    scenario.oci = { ...scenario.oci, ...oci };
+    scenario.repoDigests = { [DOCUMENT_SERVER]: [`onlyoffice/documentserver@${PIN}`] };
+  });
+  await put(join(lane.state, 'images', encodeURIComponent(DOCUMENT_SERVER)), 'documentserver');
+  return digests;
 }

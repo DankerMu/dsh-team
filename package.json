@@ -40,6 +40,7 @@
     "verify:docker": "node scripts/trusted-docker-run.mjs",
     "lane:vps": "node scripts/vps-lane.mjs run",
     "lane:vps:post": "node scripts/vps-lane.mjs post",
+    "offline:pack": "node scripts/offline-pack.mjs",
     "test:deploy": "vitest run --project docker platform/test/deployment.docker.test.ts platform/test/deployment-document-server.docker.test.ts",
     "test:stack": "node scripts/test-stack.mjs",
     "seed:stack": "node scripts/seed-stack.mjs",
