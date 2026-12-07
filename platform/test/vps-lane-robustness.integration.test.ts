@@ -397,19 +397,48 @@ it(
 );
 
 it(
-  'a second SIGINT keeps its default action and ends the lane at once',
+  'a SIGINT pnpm forwards right after the process-group Ctrl-C is the same interrupt',
+  async () => {
+    const lane = await fixture();
+    await lane.scenario((scenario) => {
+      scenario.buildHold = { role: 'user', linger: 2 };
+    });
+    const signal = 'SIGINT';
+
+    const result = await interrupt(
+      lane,
+      'doubled',
+      { signal, group: true, when: () => held(lane, 'build-held') && ownImages(lane).length === 2 },
+      { signal, when: () => true },
+    );
+
+    expect(result.stderr).toBe(before('SIGINT', 'doubled'));
+    expect(result.status).toBe(130);
+    expectNothingLeft(lane, 'doubled');
+  },
+  CASE_MS,
+);
+
+// The lane's window in which a repeated signal is the same interrupt, plus a margin.
+const REPEAT_MS = 1000 + 200;
+
+it(
+  'a second SIGINT more than 1 s after the first keeps its default action and ends the lane',
   async () => {
     const lane = await fixture();
     await lane.scenario((scenario) => {
       scenario.buildHold = { role: 'user', linger: 20 };
     });
     const signal = 'SIGINT';
+    // When the first signal was sent; the second waits for the window to pass.
+    let first = Infinity;
+    const building = () => held(lane, 'build-held') && ownImages(lane).length === 2;
 
     const result = await interrupt(
       lane,
       'twice',
-      { signal, when: () => held(lane, 'build-held') && ownImages(lane).length === 2 },
-      { signal, when: () => held(lane, 'build-terminated') },
+      { signal, when: () => building() && (first = Date.now()) > 0 },
+      { signal, when: () => held(lane, 'build-terminated') && Date.now() - first > REPEAT_MS },
     );
     await writeFile(join(lane.state, 'build-release'), '');
     await until(() => !held(lane, 'build-terminated') || held(lane, 'build-closed'));
@@ -423,11 +452,12 @@ it(
 it.each([
   ['SIGHUP to the process group kills', 'printf', 'SIGHUP', true, 129],
   ['SIGINT to the lane alone outlasts', 'df -Pk', 'SIGINT', false, 130],
+  ['SIGTERM to the lane alone outlasts', 'printf', 'SIGTERM', false, 143],
 ] as const)(
   'a %s a remote query before the upload and removes the run',
   async (_name, query, signal, group, status) => {
     const lane = await fixture();
-    await writeFile(join(lane.state, 'ssh-delay'), `${group ? '20' : '1'} ${query}`);
+    await writeFile(join(lane.state, 'ssh-delay'), `${group ? '20' : '5'} ${query}`);
 
     const result = await interrupt(lane, 'query', {
       signal,
@@ -442,17 +472,26 @@ it.each([
   CASE_MS,
 );
 
-it(
-  'a SIGINT after the remote start marks the run failed and stops nothing remote',
-  async () => {
-    const lane = await fixture();
+it.each([
+  ['the staging mkdir', '5 umask 077', ' prepare ', 0, '1'],
+  ['the step record read', '5 steps.jsonl', ' launch ', 1, '1'],
+  // A long poll interval: only an abortable wait lets the lane notice the signal.
+  ['a running unit', '', ' launch ', 1, '600000'],
+] as const)(
+  'a SIGINT during %s after the remote start marks the run failed and stops nothing remote',
+  async (_name, sshDelay, absent, scps, interval) => {
+    const lane = await fixture({ interval });
+    if (sshDelay) await writeFile(join(lane.state, 'ssh-delay'), sshDelay);
     await lane.scenario((scenario) => {
-      scenario.hang = { install: 8 };
+      scenario.hang = sshDelay ? {} : { install: 8 };
     });
 
     const result = await interrupt(lane, 'late', {
       signal: 'SIGINT',
-      when: (stdout) => stdout.includes(' in user unit ') && held(lane, 'hanging'),
+      when: (stdout) =>
+        sshDelay
+          ? !held(lane, 'ssh-delay')
+          : stdout.includes(' in user unit ') && held(lane, 'hanging'),
     });
     const recorded = summary(lane, 'late');
 
@@ -465,7 +504,8 @@ it(
       step: 'interrupted',
       reason: 'SIGINT; remote units and custody keep running',
     });
-    expect(sshCommands(lane).filter((command) => command.includes(' launch '))).toEqual([]);
+    expect(sshCommands(lane).filter((command) => command.includes(absent))).toEqual([]);
+    expect(tools(lane, 'scp')).toHaveLength(scps);
     expectNoRemoteMutation(lane);
   },
   CASE_MS,

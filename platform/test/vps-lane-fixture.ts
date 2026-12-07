@@ -105,6 +105,8 @@ export interface LaneOptions {
   queryMs?: string;
   /** DSH_TEAM_LANE_TRANSFER_MS for the lane child. */
   transferMs?: string;
+  /** DSH_TEAM_LANE_INTERVAL_MS for the lane child; 1 when absent. */
+  interval?: string;
   /** Extra committed files; `deploy/*.sh` are committed 100755. */
   files?: Record<string, string | Buffer>;
   /** Extra committed symbolic links: path to link target. */
@@ -575,7 +577,7 @@ async function setUpLane(root: string, options: LaneOptions): Promise<Lane> {
             PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin`,
             HOME: home,
             LANG: 'C.UTF-8',
-            DSH_TEAM_LANE_INTERVAL_MS: '1',
+            DSH_TEAM_LANE_INTERVAL_MS: options.interval ?? '1',
             ...(options.queryMs === undefined ? {} : { DSH_TEAM_LANE_QUERY_MS: options.queryMs }),
             ...(options.transferMs === undefined
               ? {}
@@ -583,6 +585,8 @@ async function setUpLane(root: string, options: LaneOptions): Promise<Lane> {
           },
           stdio: ['ignore', 'pipe', 'pipe'],
           timeout: LANE_MS,
+          // The lane handles SIGTERM, the default; only SIGKILL ends a stuck one at the bound.
+          killSignal: 'SIGKILL',
           // Its own process group, so a group interrupt reaches the lane's children as Ctrl-C does.
           detached: interrupts.length > 0,
         });

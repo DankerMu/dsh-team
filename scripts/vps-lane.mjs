@@ -5,7 +5,7 @@
 // fences the host before and after, and records everything in .run/vps-lane/<label>/.
 // It never removes, stops or cancels anything remotely; a transport failure is never a verdict.
 // SIGINT, SIGTERM or SIGHUP stops the lane: before the remote start it clears the run, after it
-// marks the run failed; a second same signal keeps its default action.
+// marks the run failed; a repeat more than REPEAT_MS later keeps its default action.
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import {
@@ -95,9 +95,24 @@ const TRANSFER_MS = 10_800_000;
 const TRANSFER_OVERRIDE = 'DSH_TEAM_LANE_TRANSFER_MS';
 const UNIT_DONE = new Set(['dead', 'exited', 'failed']);
 const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+// Under pnpm a terminal Ctrl-C arrives twice: through the process group and forwarded by pnpm a
+// few ms later. A repeat within this window is the same interrupt.
+const REPEAT_MS = 1000;
 // Aborted, with the signal's name as reason, by the first of SIGNALS; nothing else touches it.
 const interruption = new AbortController();
 const interrupt = interruption.signal;
+let interruptedAt = 0;
+
+/** The first signal aborts; one more than REPEAT_MS later restores its default action. */
+function onSignal(name) {
+  if (!interrupt.aborted) {
+    interruptedAt = Date.now();
+    interruption.abort(name);
+  } else if (Date.now() - interruptedAt > REPEAT_MS) {
+    for (const signal of SIGNALS) process.off(signal, onSignal);
+    process.kill(process.pid, name);
+  }
+}
 
 const log = (message) =>
   process.stdout.write(`${new Date().toISOString().slice(11, 19)} ${message}\n`);
@@ -129,7 +144,7 @@ async function interrupted() {
   await immediate();
   return interrupt.aborted;
 }
-/** Stops before a remote start once a signal arrived, even during the spawnSync before it. */
+/** Stops before the next remote step once a signal arrived, even one sent during a spawnSync. */
 async function checkpoint() {
   if (await interrupted()) throw interrupt.reason;
 }
@@ -358,7 +373,7 @@ async function send(lane) {
   for (let made = 0; ; made += 1) {
     const next = scpAttempt({ made, deadline, now: Date.now() });
     if (next.stop) throw stop('upload', `${reason} (${next.stop})`);
-    interrupt.throwIfAborted();
+    await checkpoint();
     const sent = spawnSync(
       'scp',
       ['-q', ...SSH, ...UPLOADS, 'hashes.json', `${HOST}:${lane.remoteRoot}/`],
@@ -383,6 +398,7 @@ async function upload(lane) {
   if (made.status !== 0) throw stop('upload', tail(made.stderr) || 'staging directory not created');
   log(`upload to ${HOST}:${lane.remoteRoot}`);
   await send(lane);
+  await checkpoint();
   const prepared = ssh(remote(lane, 'prepare', lane.remoteRoot, lane.sha), { timeout: PREPARE_MS });
   if (prepared.status !== 0)
     throw stop('prepare', tail(prepared.stderr) || `exit ${String(prepared.status)}`);
@@ -658,7 +674,7 @@ function interruptedRun(lane) {
 }
 
 async function runLane(args) {
-  for (const name of SIGNALS) process.once(name, () => interruption.abort(name));
+  for (const name of SIGNALS) process.on(name, onSignal);
   const lane = admit(args);
   try {
     await preUpload(lane);
@@ -669,7 +685,7 @@ async function runLane(args) {
     }
     await installAndBuild(lane);
     if (await custody(lane)) await deployAndFence(lane);
-    interrupt.throwIfAborted();
+    await checkpoint();
     return complete(lane);
   } catch (error) {
     // A signal decides, whatever failed after it: a child it stopped, or the abort itself.
