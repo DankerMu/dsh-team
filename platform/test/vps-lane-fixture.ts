@@ -383,6 +383,8 @@ if [ -f "${state}/scp-fail" ]; then
   read -r count < "${state}/scp-fail"
   if [ "$count" -gt 0 ]; then echo "$((count - 1))" > "${state}/scp-fail"; echo 'lost connection' >&2; exit 1; fi
 fi
+# scp-delay <seconds>: the first call past the scp-fail count waits, then copies as usual.
+if [ -f "${state}/scp-delay" ]; then read -r s < "${state}/scp-delay"; rm "${state}/scp-delay"; sleep "$s"; fi
 # scp-hang: a call past the scp-fail count blocks until killed.
 [ -f "${state}/scp-hang" ] && exec sleep 600 < /dev/null > /dev/null 2>&1
 cp "\${files[@]}" "\${dest#giap-vps:}" || exit 1

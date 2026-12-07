@@ -473,24 +473,25 @@ it.each([
 );
 
 it.each([
-  ['the staging mkdir', '5 umask 077', ' prepare ', 0, '1'],
-  ['the step record read', '5 steps.jsonl', ' launch ', 1, '1'],
+  ['the staging mkdir', 'ssh-delay', '5 umask 077', ' prepare ', 0, '1'],
+  ['the upload', 'scp-delay', '5', ' prepare ', 1, '1'],
+  ['the step record read', 'ssh-delay', '5 steps.jsonl', ' launch ', 1, '1'],
   // A long poll interval: only an abortable wait lets the lane notice the signal.
-  ['a running unit', '', ' launch ', 1, '600000'],
+  ['a running unit', '', '', ' launch ', 1, '600000'],
 ] as const)(
   'a SIGINT during %s after the remote start marks the run failed and stops nothing remote',
-  async (_name, sshDelay, absent, scps, interval) => {
+  async (_name, holdFile, holdText, absent, scps, interval) => {
     const lane = await fixture({ interval });
-    if (sshDelay) await writeFile(join(lane.state, 'ssh-delay'), sshDelay);
+    if (holdFile) await writeFile(join(lane.state, holdFile), holdText);
     await lane.scenario((scenario) => {
-      scenario.hang = sshDelay ? {} : { install: 8 };
+      scenario.hang = holdFile ? {} : { install: 8 };
     });
 
     const result = await interrupt(lane, 'late', {
       signal: 'SIGINT',
       when: (stdout) =>
-        sshDelay
-          ? !held(lane, 'ssh-delay')
+        holdFile
+          ? !held(lane, holdFile)
           : stdout.includes(' in user unit ') && held(lane, 'hanging'),
     });
     const recorded = summary(lane, 'late');
