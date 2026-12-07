@@ -4,71 +4,34 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, it } from 'vitest';
+import { expect, it } from 'vitest';
 import { CHROME_VERSION } from '../../scripts/probe-browser-runtime.mjs';
 import { verifyDockerEvidence } from './docker-evidence.ts';
 import {
   BODY,
+  CASE_MS,
   LANE_MS,
   NODE_PIN,
+  OTHER,
   ROLE_ARGS,
   STDOUT,
   contextsAsSet,
-  createLane,
   dockerCalls,
+  expectNoRemoteMutation,
   isLocalImageCall,
+  ownImages,
   passed,
+  pnpmCalls,
+  post,
+  run,
+  sshCommands,
+  summary,
+  tools,
+  useLanes,
 } from './vps-lane-fixture.ts';
 import type { Lane, LaneOptions, Scenario } from './vps-lane-fixture.ts';
 
-// A case runs at most three lane children (run, post, rerun) back to back.
-const CASE_MS = LANE_MS * 3;
-const OTHER = 'e'.repeat(40);
-const lanes: Lane[] = [];
-
-afterEach(async () => {
-  for (const lane of lanes.splice(0)) await lane.cleanup();
-});
-
-async function fixture(options: LaneOptions = {}) {
-  const lane = await createLane(options);
-  lanes.push(lane);
-  return lane;
-}
-
-const run = (lane: Lane, label: string, sha = lane.sha, branch = 'main') =>
-  lane.lane('lane:vps', [label, sha, branch]);
-const post = (lane: Lane, label: string, ...extra: string[]) =>
-  lane.lane('lane:vps:post', ['42', label, ...extra]);
-const summary = (lane: Lane, label: string) =>
-  JSON.parse(readFileSync(join(lane.runDir(label), 'summary.json'), 'utf8')) as {
-    state: string;
-    head: string;
-    failed: string[];
-    remoteRoot: string;
-    failure: { step: string; reason: string } | null;
-    custody: { state: string; invocation: string; observer?: string } | null;
-    deploy: { exit: number | null; reason: string | null } | null;
-    images: Record<string, { id: string; sha256: string }>;
-  };
-const tools = (lane: Lane, tool: string) => lane.calls().filter((call) => call.tool === tool);
-const sshCommands = (lane: Lane) => tools(lane, 'ssh').map((call) => call.args.at(-1) ?? '');
-const ownImages = (lane: Lane) =>
-  existsSync(join(lane.state, 'images')) ? readdirSync(join(lane.state, 'images')) : [];
-const pnpmCalls = (lane: Lane, step: string) =>
-  existsSync(join(lane.state, `pnpm-${step}-env.json`));
-
-/** No call removes, stops or cancels anything except the lane's own local image tags. */
-function expectNoRemoteMutation(lane: Lane) {
-  for (const command of sshCommands(lane))
-    expect(command).not.toMatch(/\b(rm|rmdir|unlink|cancel|stop|prune|kill)\b/);
-  for (const call of tools(lane, 'docker')) {
-    if (call.args[0] === 'image' && call.args[1] === 'rm')
-      expect(call.args[2]).toMatch(/^dsh-team-test-[a-f0-9-]{36}:(platform|user|browser)$/);
-    else expect(call.args.join(' ')).not.toMatch(/\b(rm|rmi|prune|kill|stop)\b/);
-  }
-  for (const call of tools(lane, 'systemctl')) expect(call.args).not.toContain('stop');
-}
+const fixture = useLanes();
 
 const ROLES = ['platform', 'user', 'browser'] as const;
 type Tags = Record<(typeof ROLES)[number], string>;
@@ -733,6 +696,8 @@ it.each<[string, (recorded: Record<string, unknown>) => void, string]>([
   CASE_MS,
 );
 
+const SOCKET_MISSING =
+  'failed to connect to the docker API at unix:///var/run/docker.sock; check if the path is correct and if the daemon is running: dial unix /var/run/docker.sock: connect: no such file or directory';
 const failedStatus = (head: string) => ({
   ...passed(head),
   state: 'failed',
@@ -754,6 +719,16 @@ it.each<[string, (scenario: Scenario, head: string) => void, string]>([
   [
     'a deploy target still present',
     (s) => (s.hostAfter.present = ['dsh-team-volume-1']),
+    'fence-registered-targets',
+  ],
+  [
+    'a plugin-not-found inspect answer',
+    (s) => (s.hostAfter.inspectErrors = { 'dsh-team-case-1': 'Error: plugin "x" not found' }),
+    'fence-registered-targets',
+  ],
+  [
+    'a missing daemon socket on inspect',
+    (s) => (s.hostAfter.inspectErrors = { 'dsh-team-case-1': SOCKET_MISSING }),
     'fence-registered-targets',
   ],
   [

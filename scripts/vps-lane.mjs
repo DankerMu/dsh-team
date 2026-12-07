@@ -36,15 +36,22 @@ import {
   vitestCounts,
   writeSummary,
 } from './vps-lane-record.mjs';
-import { INVOCATION, shellQuote as q, sha256File } from './vps-lane-remote.mjs';
+import {
+  INVOCATION,
+  ownedInventory,
+  refuseLeftovers,
+  shellQuote as q,
+  sha256File,
+} from './vps-lane-remote.mjs';
 
 const USAGE = 'usage: pnpm lane:vps <label> <sha> <branch>';
 const SCRIPTS = dirname(fileURLToPath(import.meta.url));
 const SSH = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=20', '-o', 'ServerAliveInterval=30'];
 const TOOLCHAIN = '.local/share/dsh-team/toolchain';
-// Lane tooling from this checkout, not from <sha>; the remote helper imports the other two.
+// Lane tooling from this checkout, not from <sha>; the remote helper imports the others.
 const HELPERS = [
   'vps-lane-remote.mjs',
+  'docker-absence.mjs',
   'docker-proxy-environment.mjs',
   'trusted-docker-output.mjs',
 ];
@@ -251,11 +258,25 @@ function checkToolchain(layout) {
   if (named.length) throw new LaneRefusal(`remote toolchain missing: ${named.join(', ')}`);
 }
 
+/** Refuses, before the build, a host whose owned resources would fail the fence; read-only. */
+function checkLeftovers() {
+  const overSsh = (file, args) => {
+    // As the remote helper's own commands: systemctl --user needs the session's runtime directory.
+    const env = 'XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"';
+    const result = ssh(`${env} ${[file, ...args].map(q).join(' ')}`);
+    if (result.status !== 0)
+      throw new LaneRefusal(`remote owned-resource check failed: ${tail(result.stderr)}`);
+    return result.stdout;
+  };
+  refuseLeftovers({ ownedInventory: ownedInventory(overSsh) });
+}
+
 /** Everything before the first remote write; a failure here clears the whole run directory. */
 async function preUpload(lane) {
   lane.home = remoteHome();
   const layout = toolchainLayout(lane.pins);
   checkToolchain(layout);
+  checkLeftovers();
   lane.node = `${lane.home}/${layout.node}/node`;
   lane.build = join(lane.dir, 'build');
   log(`build images from ${lane.sha}`);

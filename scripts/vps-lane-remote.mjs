@@ -1,5 +1,5 @@
 // Remote half of the parent-side VPS lane (`pnpm lane:vps`, scripts/vps-lane.mjs). The lane
-// uploads this file, docker-proxy-environment.mjs and trusted-docker-output.mjs into its private
+// uploads this file and the helpers it imports into its private
 // staging directory <R> and runs it with the pinned toolchain Node. It observes the host read-only
 // and never removes, stops or cancels anything; proxy fields are loaded here, never printed or
 // put in argv, and redacted from every step log.
@@ -19,6 +19,7 @@ import {
 import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
+import { canonicalImageReference, isAbsentResource } from './docker-absence.mjs';
 import { hostProxyEnvironment } from './docker-proxy-environment.mjs';
 import { capturePrivateOutput, proxyOutputSecrets } from './trusted-docker-output.mjs';
 
@@ -44,6 +45,24 @@ const ownedName = (name) => name.startsWith('dsh-team') || name.startsWith('dsh-
 const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
 const emptyList = (value) => Array.isArray(value) && value.length === 0;
 
+/** Each owned kind the snapshot holds, `volumes a, b`; a kind that is no list is unreadable. */
+export function ownedLeftovers(snapshot) {
+  const owned = snapshot.ownedInventory ?? {};
+  return INVENTORY.flatMap((kind) => {
+    if (!Array.isArray(owned[kind])) return [`${kind} unreadable`];
+    return owned[kind].length ? [`${kind} ${owned[kind].join(', ')}`] : [];
+  });
+}
+
+/** Refuses, by name, a host that already holds owned resources: the fence would fail. */
+export function refuseLeftovers(snapshot) {
+  const leftovers = ownedLeftovers(snapshot);
+  if (leftovers.length)
+    fail(
+      `host has owned resources before the run: ${leftovers.join('; ')} (the fence would fail; the lane removes nothing)`,
+    );
+}
+
 /**
  * Names of the fence fields that differ between two host snapshots; the after snapshot must also
  * show every registered target absent and no owned leftover. A missing snapshot fails every field.
@@ -52,8 +71,7 @@ export function fenceFailures(before, after) {
   if (!before || !after) return ['snapshot'];
   const failures = [];
   if (!emptyList(after.registeredPresent)) failures.push('registered-targets');
-  const owned = after.ownedInventory ?? {};
-  if (!INVENTORY.every((kind) => emptyList(owned[kind]))) failures.push('owned-leftovers');
+  if (ownedLeftovers(after).length) failures.push('owned-leftovers');
   if (!/^[1-9][0-9]*$/.test(before.daemonPid ?? '') || before.daemonPid !== after.daemonPid)
     failures.push('daemon-pid');
   if (!before.docker0 || !same(before.docker0, after.docker0)) failures.push('docker0');
@@ -171,6 +189,13 @@ async function prepareLayout(root, role) {
 }
 
 async function prepare(root, head) {
+  // The before snapshot comes first: a host with owned leftovers is refused before any unpack.
+  const before = observe([]);
+  writeFileSync(join(root, 'host-before.json'), JSON.stringify(before), {
+    mode: 0o600,
+    flag: 'wx',
+  });
+  refuseLeftovers(before);
   const hashes = readJson(join(root, 'hashes.json'));
   for (const [name, digest] of Object.entries(hashes))
     if ((await sha256File(join(root, name))) !== digest) fail(`hash mismatch: ${name}`);
@@ -183,11 +208,6 @@ async function prepare(root, head) {
   const roles = {};
   for (const role of ROLES) roles[role] = await prepareLayout(root, role);
   writeFileSync(join(root, 'images.json'), JSON.stringify({ roles }), { mode: 0o600, flag: 'wx' });
-  const before = observe([]);
-  writeFileSync(join(root, 'host-before.json'), JSON.stringify(before), {
-    mode: 0o600,
-    flag: 'wx',
-  });
   process.stdout.write(`${JSON.stringify({ verified: true, roles })}\n`);
 }
 
@@ -210,13 +230,14 @@ function registeredTargets(journals) {
     }
   }
   for (const [kind, name] of targets.values()) {
-    const result = spawnSync('docker', [kind, 'inspect', name], {
+    const reference = kind === 'image' ? canonicalImageReference(name) : name;
+    const result = spawnSync('docker', [kind, 'inspect', reference], {
       encoding: 'utf8',
       timeout: 60_000,
     });
     if (result.status === 0) present.push([kind, name]);
-    else if (!/no such|not found/i.test(result.stderr ?? ''))
-      present.push([kind, name, 'inspect-error']);
+    else if (!isAbsentResource(result, kind, reference))
+      present.push([kind, name, 'inspect-error', `${result.stderr ?? ''}`.trim().slice(-200)]);
   }
   return { registeredTargets: targets.size, registeredPresent: present };
 }
@@ -236,23 +257,6 @@ function observe(journals) {
         id,
       ]).trim();
   }
-  const units = command('systemctl', [
-    '--user',
-    'list-units',
-    '--all',
-    '--plain',
-    '--no-legend',
-    '--state=active,activating,deactivating',
-    'dsh-team-*',
-  ]);
-  const ownedInventory = {
-    containers: list('ps', '-a', '--format', '{{.Names}}').filter(ownedName),
-    volumes: list('volume', 'ls', '--format', '{{.Name}}').filter(ownedName),
-    networks: list('network', 'ls', '--format', '{{.Name}}').filter(ownedName),
-    images: list('image', 'ls', '--format', '{{.Repository}}:{{.Tag}}').filter(ownedName),
-    labelledImages: list('image', 'ls', '-q', '--filter', 'label=dsh-team.test-run'),
-    activeUnits: units.split('\n').filter((unit) => unit.trim()),
-  };
   return {
     daemonPid: command('systemctl', [
       'show',
@@ -262,8 +266,31 @@ function observe(journals) {
     ]).trim(),
     docker0: { ifindex: link.ifindex, address: link.address, mtu: link.mtu },
     foreignContainers,
-    ownedInventory,
+    ownedInventory: ownedInventory(command),
     ...registeredTargets(journals),
+  };
+}
+
+/** The host's owned resources, read-only; `run(file, args)` returns a host command's stdout. */
+export function ownedInventory(run) {
+  const list = (...args) => run('docker', args).split('\n').filter(Boolean);
+  const units = run('systemctl', [
+    '--user',
+    'list-units',
+    '--all',
+    '--plain',
+    '--no-legend',
+    '--state=active,activating,deactivating',
+    'dsh-team-*',
+  ]);
+  return {
+    containers: list('ps', '-a', '--format', '{{.Names}}').filter(ownedName),
+    volumes: list('volume', 'ls', '--format', '{{.Name}}').filter(ownedName),
+    networks: list('network', 'ls', '--format', '{{.Name}}').filter(ownedName),
+    images: list('image', 'ls', '--format', '{{.Repository}}:{{.Tag}}').filter(ownedName),
+    labelledImages: list('image', 'ls', '-q', '--filter', 'label=dsh-team.test-run'),
+    // The unit name only: the other columns change while the unit runs.
+    activeUnits: units.split('\n').flatMap((line) => line.trim().split(/\s+/, 1).filter(Boolean)),
   };
 }
 
