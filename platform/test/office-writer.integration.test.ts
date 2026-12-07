@@ -1,9 +1,13 @@
 import { expect, it } from 'vitest';
 import {
+  compactText,
   docxEvidence,
+  newDocx,
   officeChildReady,
   officeDocxEvidence,
   officeTurnEvidence,
+  presetIs,
+  promptTurns,
   selectedPreset,
 } from './office-writer-oracle.ts';
 
@@ -206,6 +210,42 @@ it.each([
   { events: EVENTS, change: { cursor: 99 }, code: 'office-history-incomplete' },
 ])('rejects a preset selection record: $code %#', ({ events, change, code }) => {
   expect(() => selectedPreset(history(events, change))).toThrow(code);
+});
+
+it('checks the named preset and prompt turns under the caller-supplied codes', () => {
+  const preset = (events: readonly object[], name: string) => () => {
+    presetIs(history(events), name, 'x-preset');
+  };
+  expect(preset(EVENTS, 'office-writer')).not.toThrow();
+  expect(preset(EVENTS, 'office-general')).toThrow('x-preset');
+  expect(preset(EVENTS.slice(2), 'office-writer')).toThrow('x-preset');
+  expect(promptTurns(history(EVENTS), [PROMPT], 'x-turn')).toHaveLength(EVENTS.length);
+  expect(() => promptTurns(history(EVENTS), ['other'], 'x-turn')).toThrow('x-turn');
+  expect(compactText('**１２** `会议`\n纪 要')).toBe('12会议纪要');
+});
+
+const file = (path: string, sha256 = PARSED.sha256) => ({ path, kind: 'file', size: 9, sha256 });
+const set = (...entries: object[]) => ({ status: 'parsed', path: '/data/work', entries });
+const NEW = { before: set(file('a.txt', 'b'.repeat(64))), docx: PARSED };
+const ADDED = { ...NEW, after: set(file('a.txt', 'b'.repeat(64)), file('notice-test.docx')) };
+
+it('finds exactly one new readable DOCX matching its file-set entry', () => {
+  expect(newDocx(ADDED, 'x-workspace', 'x-docx')).toEqual({
+    name: 'notice-test.docx',
+    docx: docxEvidence(PARSED),
+  });
+});
+
+it.each([
+  ['workspace', { after: set(file('a.txt', 'b'.repeat(64))) }],
+  ['workspace', { after: set(file('a.txt'), file('notice-test.docx')) }],
+  ['workspace', { after: set(file('a.txt', 'b'.repeat(64)), file('b.docx'), file('c.docx')) }],
+  ['workspace', { after: set(file('a.txt', 'b'.repeat(64)), file('notice-test.txt')) }],
+  ['docx', { docx: { status: 'unreadable', path: PARSED.path, uid: 1001 } }],
+  ['docx', { docx: { ...PARSED, uid: 0 } }],
+  ['docx', { docx: { ...PARSED, sha256: 'c'.repeat(64) } }],
+])('rejects a new DOCX under x-%s %#', (code, change) => {
+  expect(() => newDocx({ ...ADDED, ...change }, 'x-workspace', 'x-docx')).toThrow(`x-${code}`);
 });
 
 it.each([

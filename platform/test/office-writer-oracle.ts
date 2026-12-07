@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { record } from './container-start-docker-fixture.ts';
+import { diffFileSets, fileSetEvidence } from './office-artifacts.ts';
 
 interface OfficeNotice {
   path: string;
@@ -123,6 +124,66 @@ export function selectedPreset(input: HistoryRecords) {
   const preset = record(selection.data).agentPreset;
   assert(Number(selection.seq) < Number(start.seq), 'office-preset-selection');
   return preset;
+}
+
+/** The Session selected `preset` before its first turn; any other history fails as `code`. */
+export function presetIs(input: HistoryRecords, preset: string, code: string) {
+  let selected: unknown;
+  try {
+    selected = selectedPreset(input);
+  } catch {
+    assert.fail(code);
+  }
+  assert(selected === preset, code);
+}
+
+/** The complete history of exactly these prompts' turns, each completed. */
+export function promptTurns(input: HistoryRecords, prompts: readonly string[], code: string) {
+  const events = historyEvents(input);
+  const of = (type: string) => events.filter((event) => event.type === type);
+  const said = of('user/message')
+    .filter((event) => record(record(event.data).source).kind === 'user')
+    .map((event, index) => {
+      const content = record(event.data).content;
+      return Array.isArray(content) && content.some((part) => record(part).text === prompts[index]);
+    });
+  const ends = of('turn/end').map((end) => record(record(end.data).reason).kind);
+  assert(
+    [of('turn/start'), ends, said].every((found) => found.length === prompts.length) &&
+      ends.every((kind) => kind === 'completed') &&
+      said.every(Boolean),
+    code,
+  );
+  return events;
+}
+
+/** Text compared without markup, spacing or width: NFKC, then no whitespace, `*` or `` ` ``. */
+export const compactText = (text: string) => text.normalize('NFKC').replace(/[\s*`]/gu, '');
+
+/**
+ * Exactly one new regular `.docx` in `/data/work` and nothing else changed (`workspaceCode`), read
+ * as uid1001 at that path with the file set's sha256 (`docxCode`).
+ */
+export function newDocx(
+  input: { before: unknown; after: unknown; docx: unknown },
+  workspaceCode: string,
+  docxCode: string,
+) {
+  const { added, removed, changed } = diffFileSets(input.before, input.after);
+  const entry = fileSetEvidence(input.after).entries.find((found) => found.path === added[0]);
+  assert(
+    removed.length === 0 &&
+      changed.length === 0 &&
+      added.length === 1 &&
+      entry?.kind === 'file' &&
+      entry.path.endsWith('.docx'),
+    workspaceCode,
+  );
+  assert(record(input.docx).status === 'parsed', docxCode);
+  const docx = docxEvidence(input.docx);
+  assert(docx.path === `/data/work/${entry.path}` && docx.uid === 1001, docxCode);
+  assert(docx.sha256 === entry.sha256, docxCode);
+  return { name: entry.path, docx };
 }
 
 function childLineage(delegation: OfficeDelegation, events: Record<string, unknown>[]) {
