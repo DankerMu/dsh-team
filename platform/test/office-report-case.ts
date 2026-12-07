@@ -1,3 +1,13 @@
+import assert from 'node:assert/strict';
+import { skillLoads } from './native-history.ts';
+import {
+  builtDocx,
+  compactText,
+  presetIs,
+  promptTurns,
+  seededText,
+} from './office-writer-oracle.ts';
+
 const material = (lines: readonly string[]) => `${lines.join('\n')}\n`;
 
 /**
@@ -46,3 +56,51 @@ export const REPORT_MATERIALS: readonly { path: string; fact: string; text: stri
 
 export const REPORT_PROMPT =
   '请根据工作目录中的 /data/work/热线工作月报.txt、/data/work/档案室工作小结.txt、/data/work/采购工作说明.txt 三份材料写一份工作总结，保存为 DOCX，写清每份材料的主要成果。';
+
+interface ReportRound {
+  records: readonly unknown[];
+  cursor: number;
+  hasMore: boolean;
+  prompt: string;
+  before: unknown;
+  after: unknown;
+  /** The READ_DOCX reading of the one added file; `undefined` when not exactly one was added. */
+  summary: unknown;
+}
+
+type Material = (typeof REPORT_MATERIALS)[number];
+const byPath = <T>(value: (material: Material) => T) =>
+  Object.fromEntries(REPORT_MATERIALS.map((material) => [material.path, value(material)]));
+
+/**
+ * One turn of the report preset: `report-structure` loaded, the three materials untouched, exactly
+ * one new DOCX built by `build_docx`, each material's fact within one paragraph, and no material
+ * copied whole. Returns no paragraph or answer text.
+ */
+export function reportReview(input: ReportRound) {
+  presetIs(input, 'office-report', 'office-report-preset');
+  const events = promptTurns(input, [input.prompt], 'office-report-turn');
+  const skills = skillLoads(events);
+  assert(skills.includes('report-structure'), 'office-report-skill');
+  const materials = byPath(({ path, text }) =>
+    seededText(input.before, path, text, 'office-report-materials'),
+  );
+  const { name, docx, attempts } = builtDocx(
+    { before: input.before, after: input.after, docx: input.summary },
+    events,
+    'office-report',
+  );
+  const paragraphs = docx.paragraphs.map(compactText);
+  const facts = byPath(({ fact }) => paragraphs.some((paragraph) => paragraph.includes(fact)));
+  assert(Object.values(facts).every(Boolean), 'office-report-facts');
+  // All paragraphs in order, so one paragraph, a line each or reordered lines all count as a copy.
+  const whole = compactText(docx.paragraphs.join(''));
+  const copied = REPORT_MATERIALS.some(({ text }) =>
+    text
+      .trimEnd()
+      .split('\n')
+      .every((line) => whole.includes(compactText(line))),
+  );
+  assert(!copied, 'office-report-copied');
+  return { facts, skills, materials, docx: name, sha256: docx.sha256, attempts };
+}
