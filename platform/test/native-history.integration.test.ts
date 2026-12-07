@@ -142,8 +142,10 @@ const failure = (text: string) => ({ isError: true, content: [{ type: 'text', te
 
 it.each([
   {
-    case: 'a receipt whose text quotes the failure wording',
+    case: 'a receipt beside a write, its text quoting the failure wording',
     rows: [
+      call('w', 'write', { path: '草稿.md', content: '' }),
+      result('w', {}, { meta: RECEIPT }),
       build('a'),
       result('a', { content: [{ type: 'text', text: NATIVE }] }, { meta: RECEIPT }),
     ],
@@ -159,7 +161,7 @@ it.each([
   },
   {
     case: 'a native failure',
-    rows: [build('a'), result('a', failure(NATIVE))],
+    rows: [build('a'), result('a', failure(`Error: ${NATIVE} (exit 1)`))],
     receipts: [{ ok: false, nativeFailed: true }],
   },
   {
