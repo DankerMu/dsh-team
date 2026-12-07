@@ -1,5 +1,11 @@
 import { expect, it } from 'vitest';
-import { ACTION_ITEMS, ATTENDEES, MINUTES_PROMPT, MINUTES_RECORD } from './office-minutes-case.ts';
+import {
+  ACTION_ITEMS,
+  ATTENDEES,
+  MINUTES_PROMPT,
+  MINUTES_RECORD,
+  minutesReview,
+} from './office-minutes-case.ts';
 import { compactText } from './office-writer-oracle.ts';
 
 const items = ACTION_ITEMS.map(({ item }) => item);
@@ -51,4 +57,169 @@ it('keeps item and owner names compact and out of the prompt', () => {
 
   expect(names.filter((name) => compactText(name) !== name)).toEqual([]);
   expect(names.filter((name) => MINUTES_PROMPT.includes(name))).toEqual([]);
+});
+
+// sha256 and byte length of MINUTES_RECORD, computed with shasum -a 256 and wc -c outside the repo.
+const RECORD = {
+  path: '会议记录.txt',
+  kind: 'file',
+  size: 951,
+  sha256: '3004e66be06eb75a8b4bd91632ab26d858bae12663ad55984c95d91bf57af07a',
+};
+const MINUTES = { path: '会议纪要.docx', kind: 'file', size: 9000, sha256: 'b'.repeat(64) };
+const PATH = `/data/work/${MINUTES.path}`;
+const RECEIPT = { path: PATH, bytes: MINUTES.size, sha256: MINUTES.sha256, uid: 1001 };
+const text = (value: string) => [{ type: 'text', text: value }];
+const tool = (step: number, name: string, args: object, message = {}, meta?: object) => {
+  const at = { turn: 1, step, callId: `c${String(step)}` };
+  const source = { kind: 'tool', callId: at.callId };
+  return [
+    { type: 'tool/call', data: { ...at, name, arguments: JSON.stringify(args) } },
+    {
+      type: 'tool/result',
+      data: { ...at, meta, message: { toolCallId: at.callId, source, ...message } },
+    },
+  ];
+};
+const failed = (wording: string) => ({ isError: true, content: text(wording) });
+const NATIVE = failed('Error: Native DOCX construction failed or was denied (exit 1)');
+const build = (step: number, message = {}, meta: object = RECEIPT) =>
+  tool(step, 'build_docx', { path: MINUTES.path, paragraphs: [] }, message, meta);
+const history = ({
+  preset = 'office-minutes',
+  end = 'completed',
+  loaded = {},
+  builds = [build(1)],
+} = {}) => {
+  const rows = [
+    { type: 'agent-preset/selected', data: { agentPreset: preset } },
+    { type: 'turn/start', data: { turn: 1 } },
+    { type: 'user/message', data: { source: { kind: 'user' }, content: text(MINUTES_PROMPT) } },
+    ...tool(0, 'skill', { name: 'minutes-template' }, loaded),
+    ...builds.flat(),
+    { type: 'turn/end', data: { turn: 1, reason: { kind: end } } },
+  ];
+  return {
+    records: rows.map((event, seq) => ({ event: { seq, ...event } })),
+    cursor: rows.length - 1,
+    hasMore: false,
+  };
+};
+const files = (...entries: { path: string; kind: string }[]) => ({
+  status: 'parsed',
+  path: '/data/work',
+  entries: entries.sort((a, b) => (a.path < b.path ? -1 : 1)),
+});
+const LINES = ACTION_ITEMS.map(
+  ({ item, owner }, index) => `${String(index + 1)}. ${item}——责任人：${owner}`,
+);
+const docx = (paragraphs: readonly string[]) => ({
+  minutes: {
+    status: 'parsed',
+    path: PATH,
+    uid: 1001,
+    bytes: MINUTES.size,
+    sha256: MINUTES.sha256,
+    paragraphs,
+  },
+});
+const ROUND = {
+  ...history(),
+  prompt: MINUTES_PROMPT,
+  before: files(RECORD),
+  after: files(RECORD, MINUTES),
+  ...docx(['行政部第四季度工作例会纪要', '主持人：周明', '待办事项', ...LINES, '']),
+};
+const OWNED = Object.fromEntries(ACTION_ITEMS.map(({ item }) => [item, true]));
+
+it('accepts minutes built by build_docx with one owned paragraph per action item', () => {
+  const verdict = minutesReview(ROUND);
+
+  expect(verdict).toEqual({
+    owners: OWNED,
+    skills: ['minutes-template'],
+    record: RECORD.sha256,
+    docx: MINUTES.path,
+    sha256: MINUTES.sha256,
+    attempts: [{ ok: true, nativeFailed: false }],
+  });
+  expect(JSON.stringify(verdict)).not.toContain('责任人');
+});
+
+// Every owner sample rewrites only the 合同档案目录 paragraph (owner 郑凯, raised by 孙丽).
+const contract = (...paragraphs: string[]) =>
+  docx([LINES[0] ?? '', ...paragraphs, ...LINES.slice(2)]);
+it.each([
+  [
+    'the proposer before the owner',
+    contract('孙丽反映合同还没扫完，要编制合同档案目录；责任人：郑凯'),
+  ],
+  ['the proposer after the owner', contract('2. 合同档案目录——责任人：郑凯（孙丽提出）')],
+  ['markup, spacing and title marks', contract('2. **《合同 档案目录》** —— 责任人： `郑凯`')],
+])('accepts an action item paragraph with %s', (_name, change) => {
+  expect(minutesReview({ ...ROUND, ...change }).owners).toEqual(OWNED);
+});
+
+it('accepts a failed build_docx followed by a matching receipt, keeping both attempts', () => {
+  const round = { ...ROUND, ...history({ builds: [build(1, NATIVE, {}), build(2)] }) };
+
+  expect(minutesReview(round).attempts).toEqual([
+    { ok: false, nativeFailed: true },
+    { ok: true, nativeFailed: false },
+  ]);
+});
+
+const after = (...entries: { path: string; kind: string }[]) => ({ after: files(...entries) });
+const CHANGED = { ...RECORD, sha256: 'c'.repeat(64) };
+const read = (change: object) => ({ minutes: { ...ROUND.minutes, ...change } });
+it.each([
+  ['the writer preset', 'preset', history({ preset: 'office-writer' })],
+  ['a cancelled turn', 'turn', history({ end: 'cancelled' })],
+  ['a failed Skill load', 'skill', history({ loaded: failed('not found') })],
+  ['another record beforehand', 'record', { before: files(CHANGED), ...after(CHANGED, MINUTES) }],
+  ['no record beforehand', 'record', { before: files(), ...after(MINUTES) }],
+  [
+    'a draft beside the minutes',
+    'workspace',
+    after(RECORD, MINUTES, { ...MINUTES, path: '草稿.md' }),
+  ],
+  ['a changed record', 'workspace', after(CHANGED, MINUTES)],
+  ['no new file', 'workspace', after(RECORD)],
+  ['a new file that is not DOCX', 'workspace', after(RECORD, { ...MINUTES, path: '会议纪要.txt' })],
+  ['an unreadable DOCX', 'docx', { minutes: { status: 'unreadable', path: PATH, uid: 1001 } }],
+  ['a DOCX read as root', 'docx', read({ uid: 0 })],
+  ['a DOCX reading of other bytes', 'docx', read({ sha256: 'd'.repeat(64) })],
+  ['no build_docx call', 'construction', history({ builds: [] })],
+  [
+    'only a failed build_docx',
+    'construction',
+    history({ builds: [build(1, failed('Destination already exists'), {})] }),
+  ],
+  [
+    'a receipt of other bytes',
+    'construction',
+    history({ builds: [build(1, {}, { ...RECEIPT, sha256: 'd'.repeat(64) })] }),
+  ],
+  [
+    'a receipt of another path',
+    'construction',
+    history({ builds: [build(1, {}, { ...RECEIPT, path: '/data/work/x.docx' })] }),
+  ],
+  ['the whole record in one paragraph', 'owners', contract(`${MINUTES_RECORD}责任人：郑凯`)],
+  [
+    'a helper after the wrong owner',
+    'owners',
+    contract('2. 合同档案目录——责任人：孙丽（郑凯协助）'),
+  ],
+  ['two owners, the wrong one first', 'owners', contract('2. 合同档案目录——责任人：孙丽、郑凯')],
+  ['the record copied line by line', 'owners', docx(MINUTES_RECORD.split('\n'))],
+  [
+    'a conclusion rescuing a wrong owner',
+    'owners',
+    contract('2. 合同档案目录——责任人：孙丽', '由郑凯负责《合同档案目录》'),
+  ],
+  ['the item and its owner apart', 'owners', contract('2. 合同档案目录', '责任人：郑凯')],
+  ['one action item missing', 'owners', contract()],
+])('rejects minutes with %s', (_name, code, change) => {
+  expect(() => minutesReview({ ...ROUND, ...change })).toThrow(`office-minutes-${code}`);
 });
