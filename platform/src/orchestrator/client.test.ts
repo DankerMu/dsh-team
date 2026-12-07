@@ -262,3 +262,30 @@ it('bounds only opted-in JSON consumption and closes both resources on overflow'
     ),
   ).toEqual({});
 });
+
+it('reads container logs with a bodiless GET and exec output with a JSON POST', async () => {
+  const frame = Buffer.from('010000000000000161', 'hex');
+  const plain = boundary(200, [frame]);
+  const exec = boundary(200, [frame]);
+
+  await Readable.from(plain.client.logs('/containers/a/logs?stdout=1')).toArray();
+  const read = await Readable.from(
+    exec.client.logs('/exec/b/start', undefined, { Detach: false, Tty: false }),
+  ).toArray();
+
+  expect(plain.transport.mock.calls[0]?.[0]).toEqual({
+    socketPath: '/owned/docker.sock',
+    method: 'GET',
+    path: '/containers/a/logs?stdout=1',
+    headers: {},
+  });
+  expect(plain.sent).toEqual([]);
+  expect(exec.transport.mock.calls[0]?.[0]).toEqual({
+    socketPath: '/owned/docker.sock',
+    method: 'POST',
+    path: '/exec/b/start',
+    headers: { 'content-type': 'application/json', 'content-length': 28 },
+  });
+  expect(Buffer.concat(exec.sent).toString()).toBe('{"Detach":false,"Tty":false}');
+  expect(read).toEqual([{ stream: 'stdout', data: Buffer.from('a') }]);
+});

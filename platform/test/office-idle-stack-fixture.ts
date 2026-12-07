@@ -12,9 +12,10 @@ import {
 import type { Digest, Meeting, OfficeEditorLane } from './office-editor-stack-fixture.ts';
 import { DOCUMENT_SERVER } from './document-server-net-fixture.ts';
 import { withWorkFiles } from './sidebar-archive-stack-fixture.ts';
+import { ADMIN, instanceRow, request } from './stack-admin-fixture.ts';
+import type { Admin } from './stack-admin-fixture.ts';
 import type { StackBrowserEvidence } from './stack-browser-fixture.ts';
 
-const ADMIN = '/_platform/api/admin';
 const NAME = '编辑写回.docx';
 // Above the idle stop's worst case at one minute: three 60s sweeps plus the stop (§51-f).
 const HOLD_MS = 210_000;
@@ -31,29 +32,7 @@ export const OPERATOR_FONTS = [
   CUSTOM_FONTS,
 ];
 
-export type Admin = Readonly<Record<'base' | 'cookie', string>>;
-type InstanceRow = Readonly<{ email: string; status: string; lastStartedAt: number | null }>;
 type StopAudit = Readonly<{ id: number; actorEmail: string | null; details: unknown }>;
-
-/** One administrator request; a non-200 answer throws with the method, path and status only. */
-export async function request<T>(
-  { base, cookie }: Admin,
-  method: string,
-  path: string,
-  body?: unknown,
-) {
-  const sent = body === undefined ? {} : { origin: base, 'content-type': 'application/json' };
-  const response = await fetch(`${base}${path}`, {
-    ...{ method, headers: { cookie, ...sent } },
-    body: body === undefined ? null : JSON.stringify(body),
-  });
-  if (response.status !== 200) {
-    await response.arrayBuffer();
-    throw new Error(`Administrator ${method} ${path} answered ${String(response.status)}`);
-  }
-  // The platform's JSON crosses an HTTP boundary; callers assert each field they consume.
-  return (await response.json()) as T;
-}
 
 /** PUTs the whole runtime configuration with `minutes`; the returned function PUTs it back. */
 export async function idleMinutes(admin: Admin, minutes: number) {
@@ -61,15 +40,6 @@ export async function idleMinutes(admin: Admin, minutes: number) {
   const original = await request<Record<string, unknown>>(admin, 'GET', path);
   await request(admin, 'PUT', path, { ...original, idleMinutes: minutes });
   return () => request(admin, 'PUT', path, original).then(() => undefined);
-}
-
-async function instanceRow(admin: Admin, email: string) {
-  const { items } = await request<{ items: InstanceRow[] }>(admin, 'GET', `${ADMIN}/instances`);
-  const rows = items.filter((row) => row.email === email);
-  const [row] = rows;
-  if (row === undefined || rows.length > 1)
-    throw new Error(`${email} has ${String(rows.length)} instance rows`);
-  return row;
 }
 
 async function stopsAfter(admin: Admin, email: string, sinceId: number) {

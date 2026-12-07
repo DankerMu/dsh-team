@@ -1476,7 +1476,7 @@ flush(); console.log(out.join("\n"));' "$TMPDIR/busy-probe/samples.txt" > "$TMPD
   - 符合 A 或 B 定义的网络不是恰好一个时，这次探测无法判定：回到父会话重跑，不算判据失败。
 - 时间窗：
   - W_open：officeIdle 会话 `office-idle/` 下 `office-editor-docx-open.png` 的 mtime 加 15 秒，到同一目录 `office-editor-docx-saved.png` 的 mtime。编辑器载入后要空闲保持 210 秒才开始键入，这一段就是那 210 秒（`office-idle-stack-fixture.ts:20,187-199`）。
-  - W_both：A、B 同名编辑时两个编辑器同时开着的一段。从 `office-editor/office-editor-docx-open.png` 和 `office-editor/b/office-editor-docx-open.png` 两者 mtime 较晚的那个加 15 秒起，到两张 saved 截图 mtime 较早的那个为止。这一段验证同一个持有者的连接表按各自的 `/28` 分给两个实例。
+  - W_both：A、B 同名编辑时两个编辑器同时开着的一段。从 `office-editor/office-editor-docx-open.png` 和 `office-editor/b/office-editor-docx-open.png` 两者 mtime 较晚的那个起，到 B 的浏览器关闭为止。这一段验证同一个持有者的连接表按各自的 `/28` 分给两个实例。原定义（较晚的 open 加 15 秒，到较早的 saved）按截图节奏必为空窗：两张 open 与两张 saved 截图只差 2 秒（探测结果，#831 issuecomment-7473320798）；权威证明是 ⑥ 的 test:stack 用例。
   - W_closed：从 W_open 那张 saved 截图的 mtime 起，到 A 的网络从采样里消失为止（空闲停止）。
   - W_none：从 A 的网络第一次出现起，到旧格式预览车道的最后一张截图为止（`platform-stack.stack.test.ts:522`）。这段时间里有对话、知识库、归档和旧格式预览，工作台开着，但没有编辑器。之后 `commandReach`（`:530`）会从 A 访问 +4:80，Office 提示车道的截图要等编辑器落定才拍，所以这两段都不算进 W_none。
 - 判定。下面都取 c4+c6（c6 为 `-` 时按 0 计）。出现下面任一情况，这次探测都无法判定，回到父会话重跑：

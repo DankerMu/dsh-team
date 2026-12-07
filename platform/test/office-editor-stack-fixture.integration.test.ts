@@ -8,6 +8,7 @@ import { afterAll, afterEach, expect, it, vi } from 'vitest';
 import { docxCommand, HEALTH_COMMAND } from './office-hints-stack-fixture.ts';
 import {
   bothOpen,
+  busyNow,
   editorErrorsAllowed,
   editorNonce,
   editorRefused,
@@ -357,7 +358,7 @@ const UNLOADS = [
 ];
 const quiet = { unloadViolations: [], pageErrors: 0, failedRequests: 0, externalRequests: 0 };
 
-it("prints the three files, their digests, the deltas, each session by extension, B's same-name file and the guessed-key info", () => {
+it("prints the three files, their digests, the deltas, each session by extension, B's same-name file, the guessed-key info and busy", () => {
   const files = EXTS.map((ext, size) => ({
     ...{ file: `编辑写回.${ext}`, before: { size, sha256: ORIGINAL } },
     after: { size: size + 400, sha256: CHANGED },
@@ -375,14 +376,15 @@ it("prints the three files, their digests, the deltas, each session by extension
     { status: 200, error: 1 },
   ];
   const guessedKey = { k1: open, kB: open, k0: unknown, kCross: unknown };
+  const busy = { open: ['编辑器打开', '编辑器打开'], settledMs: 4_200, running: 2 };
   const line = officeEditorLine({
-    ...{ files, saved: true, provider: EXPECTED_DELTAS },
+    ...{ files, saved: true, provider: EXPECTED_DELTAS, busy },
     ...{ editors: Object.fromEntries(editors), readBack: session(replies, []) },
     sameName: { ...sameName, distinctKeys: true, crossed: false, guessedKey },
   });
 
   expect(line).toEqual({
-    ...{ files, saved: true, provider: EXACT },
+    ...{ files, saved: true, provider: EXACT, busy },
     editors: {
       docx: { screenshots: shots('docx'), consoleErrors: 2, ...quiet, unloadViolations: UNLOADS },
       xlsx: { screenshots: shots('xlsx'), consoleErrors: 3, ...quiet },
@@ -454,6 +456,7 @@ function editorLane(retire: () => Promise<void>): OfficeEditorLane {
   };
   return {
     session: { base: BASE, directory: DIR, email: 'a@x.test', password: 'p', timeout: 500 },
+    administrator: { base: BASE, cookie: 'platform_session=administrator' },
     ...{ exec, run: (args) => exec(args.slice(4)), retire },
     provider: () => Promise.resolve({ readBacks: 0, readBackHits: 0, requests: 0 }),
     namespaceRead: () => Promise.reject(new Error('no holder read before both editors open')),
@@ -565,4 +568,33 @@ it('names the console errors and failed responses of an editing session scrubbed
   expect(messages).toEqual(
     [1, 2].map(() => `${seen}: expected false to be true // Object.is equality`),
   );
+});
+
+const BUSY_ARGV = [
+  'exec',
+  'dsh-team-platform',
+  'sh',
+  '-c',
+  'node platform/dist/cli.js busy; echo "exit=$?"',
+];
+it.each([
+  ['two listed editors', 'u1\ta@x.test\t编辑器打开\nu2\tb@x.test\t编辑器打开\nexit=1\n', 1, 2],
+  ['an idle platform', 'exit=0\n', 0, 0],
+])('reads busy in the platform container: %s', async (_case, printed, exit, rows) => {
+  const run = vi.fn<(args: string[]) => Promise<string>>(() => Promise.resolve(printed));
+
+  const busy = await busyNow(run);
+
+  expect(run.mock.calls).toEqual([[BUSY_ARGV]]);
+  expect(busy.exit).toBe(exit);
+  expect(busy.rows).toHaveLength(rows);
+  if (rows > 0) expect(busy.rows[1]).toEqual(['u2', 'b@x.test', '编辑器打开']);
+});
+
+it.each([
+  ['no exit line', 'u1\ta@x.test\t编辑器打开\n'],
+  ['an exit code that is not a number', 'exit=\n'],
+  ['output after the exit line', 'exit=0\nlate\n'],
+])('fails on busy output with %s', async (_case, printed) => {
+  await expect(busyNow(() => Promise.resolve(printed))).rejects.toThrow('Busy exit unreadable');
 });
