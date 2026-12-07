@@ -33,6 +33,7 @@ interface Seed {
   readonly image: string | null;
   readonly mode: 'bundled' | 'external' | 'unconfigured' | null;
   readonly holder: string | null;
+  readonly account?: 'active' | 'disabled';
 }
 const seed = (letter: string, patch: Partial<Seed> = {}): Seed => ({
   ...{ id: `user${letter.repeat(8)}`, email: `${letter}@example.com`, status: 'running' },
@@ -49,9 +50,9 @@ function memory(rows: readonly Seed[]) {
   for (const row of rows) {
     database
       .prepare(
-        "INSERT INTO users (id, email, password_hash, role, status, created_at) VALUES (?, ?, 'x', 'employee', 'active', 1)",
+        "INSERT INTO users (id, email, password_hash, role, status, created_at) VALUES (?, ?, 'x', 'employee', ?, 1)",
       )
-      .run(row.id, row.email);
+      .run(row.id, row.email, row.account ?? 'active');
     database
       .prepare(
         `INSERT INTO instances (user_id, status, container_id, image_id, upstream_host, upstream_port,
@@ -316,7 +317,12 @@ describe('busy decision table', () => {
   });
 
   it('writes every line at once, ordered by email, with one unknown reason per instance', async () => {
-    const [c, a, b] = [seed('c'), seed('a', { cookie: null }), seed('b')];
+    // Ids run against the emails, and b's account is disabled: neither id order nor account status filters.
+    const [c, a] = [
+      seed('c', { id: 'useraaaaaaaa' }),
+      seed('a', { id: 'usercccccccc', cookie: null }),
+    ];
+    const b = seed('b', { account: 'disabled' });
     const turns = { 'cookie-b': 'busy', 'cookie-c': 'unknown' } as const;
     const docker = engine({ [HOLDER]: { stderr: 'denied' } });
 
