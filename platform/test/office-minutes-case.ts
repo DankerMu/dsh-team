@@ -1,4 +1,9 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { constructionReceipts, skillLoads } from './native-history.ts';
+import { fileSetEvidence } from './office-artifacts.ts';
 import { closedWriteScript } from './office-docx-fixture.ts';
+import { compactText, newDocx, presetIs, promptTurns } from './office-writer-oracle.ts';
 
 /** The minutes case record `会议记录.txt`: 18 lines, one trailing newline, UTF-8 without BOM. */
 export const MINUTES_RECORD = `${[
@@ -53,3 +58,59 @@ except FileExistsError:
 `;
 
 export const minutesRecordWriteScript = (path: string) => closedWriteScript(WRITE_RECORD, path);
+
+interface MinutesRound {
+  records: readonly unknown[];
+  cursor: number;
+  hasMore: boolean;
+  prompt: string;
+  before: unknown;
+  after: unknown;
+  /** The READ_DOCX reading of the one added file; `undefined` when not exactly one was added. */
+  minutes: unknown;
+}
+
+const ANCHOR = '责任人';
+
+// After the anchor, the earliest-placed attendee is the owner; a paragraph naming another item fails.
+function owns(paragraph: string, { item, owner }: { item: string; owner: string }) {
+  const t = compactText(paragraph);
+  if (!t.includes(item) || !t.includes(ANCHOR)) return false;
+  if (ACTION_ITEMS.some((other) => other.item !== item && t.includes(other.item))) return false;
+  const tail = t.slice(t.indexOf(ANCHOR));
+  const placed = ATTENDEES.filter((name) => tail.includes(name));
+  placed.sort((a, b) => tail.indexOf(a) - tail.indexOf(b));
+  return placed[0] === owner;
+}
+
+/**
+ * One turn of the minutes preset: the template loaded, the seeded record untouched, exactly one new
+ * DOCX built by `build_docx`, and every action item in a paragraph of its own naming its owner.
+ */
+export function minutesReview(input: MinutesRound) {
+  presetIs(input, 'office-minutes', 'office-minutes-preset');
+  const events = promptTurns(input, [input.prompt], 'office-minutes-turn');
+  const skills = skillLoads(events);
+  assert(skills.includes('minutes-template'), 'office-minutes-skill');
+  const record = createHash('sha256').update(MINUTES_RECORD).digest('hex');
+  const seeded = fileSetEvidence(input.before).entries.find(
+    (entry) => entry.path === '会议记录.txt',
+  );
+  assert(seeded?.kind === 'file' && seeded.sha256 === record, 'office-minutes-record');
+  const { name, docx } = newDocx(
+    { before: input.before, after: input.after, docx: input.minutes },
+    'office-minutes-workspace',
+    'office-minutes-docx',
+  );
+  const receipts = constructionReceipts(events);
+  assert(
+    receipts.some(({ ok, path, sha256 }) => ok && path === docx.path && sha256 === docx.sha256),
+    'office-minutes-construction',
+  );
+  const owners = Object.fromEntries(
+    ACTION_ITEMS.map((action) => [action.item, docx.paragraphs.some((p) => owns(p, action))]),
+  );
+  assert(Object.values(owners).every(Boolean), 'office-minutes-owners');
+  const attempts = receipts.map(({ ok, nativeFailed }) => ({ ok, nativeFailed }));
+  return { owners, skills, record, docx: name, sha256: docx.sha256, attempts };
+}
