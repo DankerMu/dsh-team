@@ -35,12 +35,14 @@ export const sha256 = (data: string) => createHash('sha256').update(data).digest
 export const digest = (role: Role, field: string) => `sha256:${sha256(`${role} ${field}`)}`;
 export const ids = (field: string) =>
   Object.fromEntries(ROLES.map((r) => [TAGS[r], digest(r, field)]));
-/** The group-26 layout of tasks.md, transcribed. */
-const entry = (role: Role, tag: string) =>
+export type Digests = Record<Role, { manifest: string; config: string }>;
+/** The group-26 layout of tasks.md, transcribed; synthetic digests unless `digests` is given. */
+const entry = (role: Role, tag: string, digests?: Digests) =>
   `    {"role": "${role}", "archive": "images/${role}.tar", "tag": "${tag}", ` +
-  `"manifest": "${digest(role, 'manifest')}", "config": "${digest(role, 'config')}"}`;
-export const imagesJson = (tags = TAGS) =>
-  `{\n  "images": [\n${ROLES.map((role) => entry(role, tags[role])).join(',\n')}\n  ]\n}\n`;
+  `"manifest": "${digests?.[role].manifest ?? digest(role, 'manifest')}", ` +
+  `"config": "${digests?.[role].config ?? digest(role, 'config')}"}`;
+export const imagesJson = (tags = TAGS, digests?: Digests) =>
+  `{\n  "images": [\n${ROLES.map((role) => entry(role, tags[role], digests)).join(',\n')}\n  ]\n}\n`;
 
 export type Extra = Record<string, { body: string; mode: number }>;
 
