@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import {
   ACTION_ITEMS,
@@ -52,11 +53,17 @@ it("reads six distinct attendees from the record's 参会人员 line, the owners
   expect(nested(ATTENDEES, items)).toEqual([]);
 });
 
-it('keeps item and owner names compact and out of the prompt', () => {
+const bundle = (path: string) =>
+  readFileSync(new URL(`../../plugins/office-agents/${path}`, import.meta.url), 'utf8');
+
+it('keeps item and owner names compact and out of the prompt, persona and Skill', () => {
   const names = [...items, ...owners];
+  // The whole patch holds the persona; a folded line break would read as a space, not a match.
+  const shipped =
+    bundle('cordis.patch.yml') + bundle('skills/office-minutes/minutes-template/SKILL.md');
 
   expect(names.filter((name) => compactText(name) !== name)).toEqual([]);
-  expect(names.filter((name) => MINUTES_PROMPT.includes(name))).toEqual([]);
+  expect(names.filter((name) => `${MINUTES_PROMPT}${shipped}`.includes(name))).toEqual([]);
 });
 
 // sha256 and byte length of MINUTES_RECORD, computed with shasum -a 256 and wc -c outside the repo.

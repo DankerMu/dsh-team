@@ -120,6 +120,7 @@ it('retains the shipped tool expectations except the agent-scoped subagent tool'
     'office-general': office,
     'office-writer': office,
     'office-proofreader': office,
+    'office-minutes': ['read', 'write', 'edit', 'build_docx', 'skill', 'present'],
   });
 });
 
@@ -128,11 +129,13 @@ it('requires each office preset Skills and forbids its excluded tools by preset 
     'office-general': ['office-docx', 'official-writing'],
     'office-writer': ['office-docx', 'official-writing'],
     'office-proofreader': ['office-docx', 'proofreading'],
+    'office-minutes': ['minutes-template'],
   });
   expect(EXCLUDED_TOOLS).toEqual({
     'office-general': ['build_docx'],
     'office-writer': [],
     'office-proofreader': ['job_output', 'job_list', 'job_kill', 'build_docx'],
+    'office-minutes': ['bash', 'job_output', 'job_list', 'job_kill'],
   });
   // A manifest-derived officeNames keyed off the ids would leave every office check vacuous.
   const ids = Object.keys(OFFICE_SKILLS).sort();
@@ -376,6 +379,40 @@ it.each(['job_output', 'job_list', 'job_kill', 'build_docx'])(
     }).toThrow('Invalid managed policy runtime observation');
   },
 );
+
+// With its RETAINED_TOOLS row expected, build_docx is required and bash is still excluded.
+const minutes = (toolNames: readonly string[]) => ({
+  ...OFFICE_RUNTIME,
+  presets: officeSkills('office-minutes', ['minutes-template']).presets.map((preset) => ({
+    ...preset,
+    toolNames,
+  })),
+});
+const MINUTES_EXPECTED = { ...namedOffice('office-minutes'), retainedTools: RETAINED_TOOLS };
+const minutesTools = () => [...RETAINED_TOOLS['office-minutes']];
+
+it('accepts office-minutes reporting minutes-template with its retained tools', () => {
+  expect(() => {
+    assertManagedPolicyRuntime(minutes(minutesTools()), MINUTES_EXPECTED);
+  }).not.toThrow();
+});
+
+it.each(['bash', 'job_output', 'job_list', 'job_kill'])(
+  'rejects office-minutes carrying %s',
+  (tool) => {
+    expect(() => {
+      assertManagedPolicyRuntime(minutes([...minutesTools(), tool]), MINUTES_EXPECTED);
+    }).toThrow('Invalid managed policy runtime observation');
+  },
+);
+
+it('rejects office-minutes without build_docx', () => {
+  const tools = minutesTools().filter((name) => name !== 'build_docx');
+
+  expect(() => {
+    assertManagedPolicyRuntime(minutes(tools), MINUTES_EXPECTED);
+  }).toThrow('Invalid managed policy runtime observation');
+});
 
 // EXCLUDED_TOOLS binds every observed preset, whether or not officeNames names it.
 const generalTools = (toolNames: readonly string[]) => ({

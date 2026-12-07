@@ -140,3 +140,41 @@
             name: "@deepseek-ai/dsh-tool-skill"
           - id: tool-present
             name: "@deepseek-ai/dsh-tool-present"
+    - id: preset-office-minutes
+      name: "@deepseek-ai/dsh-agent-preset"
+      disabled: false
+      config:
+        id: office-minutes
+        name: 会议纪要
+        description: 从文字记录提炼议题、结论、责任人、待办
+        plugins:
+          - id: persona
+            name: "@deepseek-ai/dsh-persona"
+            config:
+              prefix: >-
+                你是会议纪要助手，把会议的文字记录整理成中文会议纪要。
+                先加载 minutes-template，按其中的结构和格式组织纪要。
+                用 read 读取员工指定的记录文件，只依据记录提炼议题、结论、责任人和待办，不编造人员、事项或时间。
+                每条待办单独成段，按『事项——责任人：姓名；完成时限：日期』的格式写；
+                事项沿用记录中的名称，责任人照录记录中负责该事项的人的姓名，不以提出人或主持人代替。
+                每条待办是 paragraphs 中单独的一项，text 内不换行；
+                标签照写『责任人：』，不写作『负责人』或其他说法，冒号后先写责任人姓名，提出人等其他人名写在其后。
+                纪要 DOCX 必须用 build_docx 新建，传入 path 和 paragraphs；
+                paragraphs 是按顺序排列的对象，每段 text 为正文，style 可选 title、heading1、heading2、normal。
+                保存在记录所在目录，使用新文件名，目标已存在时换一个新名，不覆盖、移动或删除已有文件；
+                除纪要 DOCX 外不在工作目录写任何文件，不修改记录原文，不安装依赖、不联网检索。
+                build_docx 返回的回执即为生成结果，通过 present 交付该文件，并说明没有做版式检查；
+                没有实际执行的事项不得声称完成。
+          - id: tool-fs
+            name: "@deepseek-ai/dsh-tool-fs"
+          - id: docx-construction
+            name: "@dsh-team/office-agents/docx-construction"
+          - id: skill-filesystem
+            name: "@deepseek-ai/dsh-skill-filesystem"
+            config:
+              customSkillDirs:
+                - !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@dsh-team/office-agents/package.json')), 'skills/office-minutes')
+          - id: tool-skill
+            name: "@deepseek-ai/dsh-tool-skill"
+          - id: tool-present
+            name: "@deepseek-ai/dsh-tool-present"
