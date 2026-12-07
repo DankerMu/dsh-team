@@ -1176,6 +1176,261 @@ Minimal mergeable slice: atomic - 安装文档的命令序列就是证明用例�
 Suggested fixture level: expanded - 新的 CLI 子命令读取运行中实例的状态，是备份和升级的前置判定
 Minimal mergeable slice: atomic - 子命令和它的四种结果用例同一 PR
 
+Risk packs (31.1): fixture level expanded（与 issue 建议一致）。selected：
+
+- 关键路径：只改 `orchestrator/index.ts`（导出三个现有函数）和 `orchestrator/client.ts` 的 `logs`（加可选请求体，用来读 exec 输出），外加 orchestrator README 一行；PR 描述写明触及关键路径，需人工逐行审查（AGENTS.md Critical Paths）。
+- Secrets / redaction：命令从 `instances.dsh_cookie` 读出每个实例的 DSH cookie，经 `readTaskState` 放进 `Cookie` 头（`task-state.ts:35-75`）；输出只许有用户标识、邮箱和三个固定原因（spec `backup-upgrade/spec.md:9`，baseline F6，AGENTS.md Observability）。
+- External service：读 DSH 的 Session 列表；在 Document Server 网络持有者里建一次 exec。不写 DSH，不改任何容器状态。
+- Public CLI contract：帮助文字、输出行格式和退出码由 32.1 的 `backup.sh` 用 POSIX sh 解析，33.1 用帮助判断平台有没有 `busy`。
+- Error handling：任何读不到、读不懂的情况都记为未知，不记为空闲。
+
+not selected：Auth（不加 HTTP 路由，`schemas/openapi.json` 不变）；Schema / 迁移（只读现有列，迁移 8）；`pnpm test:docker` / `pnpm test:deploy`（`test:deploy` 的 Document Server 是替身，开不了编辑器，`deploy/README.md:23`）。
+Governing invariant (31.1): `busy` 以 0 退出，当且仅当同时满足三条：平台的 `/healthz` 在 2 秒内答 200 和 `{"status":"ok"}`；数据库可读；状态为 `running` 或 `starting` 的每一行都被肯定地判为没有回合、没有编辑器。其余情况都以 1 退出。stdout 只含 `<用户标识>\t<邮箱>\t<原因>` 行，原因只有 `回合运行中`、`编辑器打开`、`状态未知` 三种。stderr 只含用法行，或 `无法确认：平台没有运行`，或 `无法确认`。任何输出都不含 cookie、令牌、Session 内容、连接表原文、容器标识或地址。
+
+Pause probe (31.1，实现之前由父会话在本机运行；判据全部成立才开始写代码):
+
+- 待证判据：打开编辑器时，Document Server 网络命名空间里有 TCP 连接同时满足三条：状态 `01`（ESTABLISHED）、本地端口 80、对端 IPv4 在该实例的 `/28` 内。
+  - 读这个命名空间要经持有者 `dsh-team-documentserver-net`。它是 `DOCUMENT_SERVER_CONTAINER_NAME`，也是记录进 `instances.document_server_container_id` 的容器（`deploy/compose.yml:24,56-66,83`；orchestrator README:24-26）。它跑平台镜像，镜像里有 `cat`，`/proc/net/tcp` 任何用户都可读（`platform/Dockerfile:24-27`），所以不依赖 onlyoffice 镜像有没有 `ss`。
+  - 「该实例网络」取实例行 `upstream_host` 所在的对齐 `/28`：每个实例网桥都是对齐的 `/28`，各实例互不重叠（orchestrator README:11,13）。编辑器流量走「浏览器 → 网关 → DSH（base+2）→ Document Server（base+4:80）」（`docs/LOCAL_STACK.md:205` 的 `/sidebar/onlyoffice/ds/` 路径）。
+- 做法：在 origin/main 上跑一次不改动的本机 `pnpm test:stack`，另开一个终端每秒采样一次。代价是一次完整车道运行，RAGFlow 检索照旧是五次。采样只用 `docker exec` 读 `/proc/net/tcp`，网络只用 `docker network inspect -f`。不对持有者或 Document Server 做完整的 `docker inspect`：持有者的 `Config.Env` 里有 JWT（`platform/test/document-server-net-fixture.ts:42`）。
+
+P-a，采样（另一个终端，在 `pnpm test:stack` 启动后运行；持有者消失时自行结束）：
+
+```sh
+d="$TMPDIR/busy-probe"; mkdir -p "$d"; h=dsh-team-documentserver-net
+up() { [ "$(docker container inspect -f '{{.State.Running}}' "$h" 2>/dev/null)" = true ]; }
+until up; do sleep 1; done
+while up; do
+  { echo "T $(date +%s)"
+    docker exec --user 65534:65534 "$h" cat /proc/net/tcp /proc/net/tcp6 | awk '$4 == "01" { print "E", $2, $3 }'
+    for n in $(docker network ls --format '{{.Name}}' | grep '^dsh-team-net-'); do
+      docker network inspect -f 'N {{.Name}} {{range .IPAM.Config}}{{.Subnet}}{{end}}' "$n"
+    done; } >> "$d/samples.txt" 2>> "$d/errors.txt"
+  sleep 1
+done
+```
+
+P-b，exec 通道。在平台健康之后运行一次，只为验证生产路径：平台容器里 exec 起来的 `node` 进程能用 Docker socket（compose 的 `group_add`），而且非升级的 `POST /exec/<id>/start` 返回的多路复用流会在 EOF 处结束：
+
+```sh
+docker exec -i dsh-team-platform node --input-type=module - <<'EOF'
+import { request } from 'node:http';
+const call = (method, path, body) => new Promise((resolve, reject) => {
+  const data = JSON.stringify(body);
+  const headers = { 'content-type': 'application/json', 'content-length': Buffer.byteLength(data) };
+  const req = request({ socketPath: process.env.PLATFORM_DOCKER_SOCKET, method, path, headers }, (res) => {
+    const chunks = [];
+    res.on('data', (c) => chunks.push(c));
+    res.on('end', () => resolve({ status: res.statusCode, type: res.headers['content-type'], body: Buffer.concat(chunks) }));
+  });
+  req.on('error', (e) => reject(new Error(String(e.code))));
+  req.end(data);
+});
+const exec = { AttachStdout: true, AttachStderr: true, Tty: false, User: '65534:65534', Cmd: ['cat', '/proc/net/tcp'] };
+const created = await call('POST', '/containers/dsh-team-documentserver-net/exec', exec);
+const started = await call('POST', `/exec/${JSON.parse(created.body).Id}/start`, { Detach: false, Tty: false });
+const frames = { 1: [], 2: [] }; const b = started.body; let i = 0;
+while (i + 8 <= b.length) { const n = b.readUInt32BE(i + 4); (frames[b[i]] ??= []).push(b.subarray(i + 8, i + 8 + n)); i += 8 + n; }
+console.log(JSON.stringify({ created: created.status, started: started.status, type: started.type, rest: b.length - i,
+  stderr: Buffer.concat(frames[2]).toString(), lines: Buffer.concat(frames[1]).toString().split('\n').length }));
+EOF
+```
+
+P-c，计数（车道结束后）。每个采样、每个实例网络输出一行 `<秒> <网络> <c4> <c6>`，c4 是 `/proc/net/tcp` 里的匹配数，c6 是 `tcp6` 里 IPv4 映射地址的匹配数：
+
+```sh
+node -e '
+const n = (a) => a.split(".").reduce((s, x) => s * 256 + Number(x), 0);
+const le = (h) => h.match(/../g).reverse().map((x) => parseInt(x, 16)).join(".");
+let t, nets = [], conns = []; const out = [];
+const flush = () => { for (const [name, cidr] of nets) { const base = n(cidr.split("/")[0]); const c = [0, 0];
+  for (const [l, r] of conns) { const [ra] = r.split(":"); const v6 = ra.length === 32;
+    const v4 = v6 ? (ra.startsWith("0000000000000000FFFF0000") ? ra.slice(24) : null) : ra;
+    if (l.endsWith(":0050") && v4 !== null && ((n(le(v4)) & ~15) >>> 0) === base) c[v6 ? 1 : 0]++; }
+  out.push(`${t} ${name} ${c[0]} ${c[1]}`); } };
+for (const line of require("fs").readFileSync(process.argv[1], "utf8").split("\n")) { const f = line.split(" ");
+  if (f[0] === "T") { if (t !== undefined) flush(); t = f[1]; nets = []; conns = []; }
+  else if (f[0] === "N") nets.push([f[1], f[2]]); else if (f[0] === "E") conns.push([f[1], f[2]]); }
+if (t !== undefined) flush(); console.log(out.join("\n"));' "$TMPDIR/busy-probe/samples.txt" > "$TMPDIR/busy-probe/counts.txt"
+```
+
+- 时间窗用截图的 mtime 定：`find reports/stack/<runId> -name '*.png' -exec stat -f '%m %N' {} + | sort -n`。A 是最先出现的 `dsh-team-net-*`，B 是同名编辑时新出现的那个。
+  - W_open：officeIdle 会话 `office-idle/` 下 `office-editor-docx-open.png` 的 mtime 加 15 秒，到同一目录 `office-editor-docx-saved.png` 的 mtime。编辑器载入后要空闲保持 210 秒才开始键入，这一段就是那 210 秒（`office-idle-stack-fixture.ts:20,187-199`）。
+  - W_closed：从这张 saved 截图的 mtime 起，到 A 的网络从采样里消失为止（空闲停止）。
+  - W_none：从 A 的网络出现起，到旧格式预览车道的最后一张截图为止（`platform-stack.stack.test.ts:522`）。这段时间里有对话、知识库、归档和旧格式预览，工作台开着，但没有编辑器。之后 `commandReach`（`:530`）会从 A 访问 +4:80，Office 提示车道的截图要等编辑器落定才拍，所以这两段都不算进 W_none。
+- 判定。下面都按 A 的 `/28` 计数，取 c4+c6：
+  1. W_open 里每个采样都至少为 1。
+  2. W_closed 里，saved 截图之后 120 秒内出现 0；此后直到 A 的网络消失，一直为 0。实测的 S（saved 截图到第一个 0 的秒数）写进 PR，并写进 `BUSY_SETTLE_MS` 的注释。
+  3. W_none 里，连续非零的采样不超过 10 秒（`design.md:353` 接受短暂下载连接造成的误报）。
+  4. 匹配只出现在 c6 里，不算判据失败。这时由父会话把下文「只读 `/proc/net/tcp`」改成两个文件都读、按 IPv4 映射地址解析，然后再实现。
+  5. P-b 输出 `created` 201、`started` 200、`type` 为 `application/vnd.docker.multiplexed-stream`、`rest` 0、`stderr` 为空、`lines` 大于 1；`errors.txt` 为空。
+- 停止规则：
+  - 1、2、3 任一不成立：判据不能可靠反映打开的编辑器。按 design Open Questions（`design.md:379`）回到用户，第 31 组暂停，不改用更弱的判据。可以提给用户的备选是 Document Server Command Service 的 `info`（同名编辑车道已在持有者回环里使用，`docs/LOCAL_STACK.md:196`），本 block 不实现它。
+  - 5 不成立：回到父会话。这是通道问题，不是判据问题。
+
+Build shape (31.1):
+
+- 现状：
+  - 空闲判定的 Session 列表判据在 `orchestrator/task-state.ts`。`taskStateFromResponse`（`:13-32`）只在信封、`rpcId` 和每项布尔 `running` 都对时，才给出 `idle` 或 `busy`，其余都是 `unknown`。`readTaskState`（`:35-131`）按行里的 `host`、`port`、`cookie` 和配置里的 `authority`、`publicUrl` 向 DSH 发 `POST /api/session/list`；它自带 2 秒期限（`:52-55`）、1 MiB 上限（`:95`），任何异常都返回 `unknown`。
+  - 空闲遍历只取 `running` 且账号为 active 的行（`idle.ts:100-102`），先过 `complete(row)`（`:44-59`）再调 `readTaskState`（`:262-269`）。两者都没从 `orchestrator/index.ts` 导出。
+  - 平台与 DSH 实例的通信：平台进程用每行的 `upstream_host:upstream_port`（network 模式下是 base+2:3080）直连。平台容器接在每个实例网桥上（base+3），所以在平台容器里 `exec` 起来的进程也能连到。
+  - CLI：`cli.ts:16` 的 `USAGE`；`:115-121` 先认 `--help`，再认 `probe ragflow`；`runProbe`（`:72-103`）依次 `loadConfig`、`open`、`applyMigrations`，失败只写固定文字；入口兜底在 `:165-173`。今天没有 CLI 去问正在运行的服务：34.1 记录的用户决定（tasks.md:1483）让 36.1 的 `admin delete` 经一个仅本机的内部入口请服务执行，入口和它的认证由 36.1 设计，现在还不存在（#839）。
+  - 判断「平台在运行」今天只有 `pnpm dev:status`：它探测 `http://127.0.0.1:<port>/healthz`（`scripts/dev-server.sh:10,44`）。路由在 `health.ts:10-22`，答 `{status:'ok'}`。
+  - 每个实例启动时的 Document Server 决定记在行上：`document_server_mode` 取 `bundled|external|unconfigured`，另有 `document_server_container_id`、`document_server_reason`（迁移 8；写入在 `start.ts:607-618`）。停止时清空（`stop.ts:223`）。迁移 8 之前就在运行的行为 `NULL`。外部或未配置时记录的 ID 为 `null`；`absent`、`identity-mismatch` 和 published-loopback 时 ID 也为 `null`，这些实例都没有编辑器（`document-server.ts:61-90`）。`recordedDocumentServer`（`:20-27`）校验记录的 ID，不合格就抛错。
+  - Docker 客户端 `DockerClient` 只有 `json` 和只发 GET 的 `logs`（`client.ts:22-31,174-209`）。`logs` 解的帧格式就是 exec 输出的格式，`exchange`（`:86-149`）本来就支持方法和请求体。
+- 进程模型：`busy` 在自己的进程里直接读，不经 36.1 的入口。理由：
+  - 它只读，不做生命周期变更。34.1 要求经服务进程，是为了让删除和服务的队列串行，这里没有这个需要。
+  - SQLite WAL 允许另一个连接并发读。
+  - 第 31 组在第 32、33 组之前交付，36.1 在它之后，入口不归本组。
+
+  「平台在运行」的判断：先 `loadConfig(env)`，向 `http://<h>:<config.port>/healthz` 发 GET，期限 2 秒。`<h>` 的取法：`config.host` 为 `0.0.0.0` 时取 `127.0.0.1`，为 `::` 时取 `[::1]`，其他 IPv6 字面量加方括号，其余原样（compose 里 `PLATFORM_HOST` 由 `.env` 给出，`deploy/compose.yml:9-10`）。注入点是 `send = fetch`，同 `probeRagflow`。答复不是 200 加 `{"status":"ok"}` 时，stderr 写 `无法确认：平台没有运行`，以 1 退出，不碰数据库、DSH 和 Docker。
+
+  数据库：`join(config.dataDir, 'platform.db')` 不是已存在的普通文件时，写 `无法确认`，以 1 退出。这里不建库，也不调 `applyMigrations`：数据目录错了时，空库不能读成空闲。这项检查放在 `busy.ts` 的 `openExisting(filename)` 里：先检查文件，再调 `openDatabase`。它是 `runBusy` 的 `open` 参数的默认值，所以单元测试注入内存库时不经过它。查询失败（例如缺列）同样写 `无法确认`。
+
+- 命令与输出：
+  - 参数恰为 `['busy']` 时走这条路径；`['busy', …]` 是用法错误。不要求终端，不注册信号监听。
+  - `USAGE` 改为 `Usage: admin create <email> | probe ragflow | busy`，`--help` 恰好输出这一行。33.1 和 32.1 用 `--help` 的输出里有没有单词 `busy` 来判断平台是否支持这个命令；36.1 以后加 `admin delete` 时，要保留 `busy` 这个词。
+  - 原因文字用 spec 场景里加了引号的中文（`spec.md:11-31`），32.1、33.1 原样转写进 `interrupted`。这一点与 40.1 用英文不同，40.1 的 spec 没有逐字文字（tasks.md:1586）。
+  - stdout 每行 `<users.id>\t<users.email>\t<原因>\n`。邮箱经 `normalizeEmail`，不含制表符和换行。行按 `users.email` 升序排；同一行内按 `回合运行中`、`编辑器打开`、`状态未知` 的顺序，`状态未知` 至多一条。全部判完后一次写出，不输出半截结果。
+  - 退出码：0 表示全部空闲，此时 stdout 和 stderr 都为空，包括没有运行中实例的情况；1 加非空 stdout 表示有忙碌或未知；1 加空 stdout 表示无法确认（stderr 是上面两种文字之一或用法行）。
+  - 这就是 32.1 的解析规则：exit 0 继续；exit 1 且 stdout 非空，逐行写进 `interrupted`，带用户标识和原因；exit 1 且 stdout 为空，视为「无法确认」。`compose exec` 进不了已停的平台容器时，`busy` 根本没有运行，32.1 同样按无法确认处理。
+  - 任何其他异常：stderr 写 `无法确认`，以 1 退出，不带异常文字。
+- 判定表（只读 `status IN ('running','starting')` 的行，`JOIN users` 取邮箱，不按账号状态过滤）：
+  - `starting`：一条 `状态未知`，不发请求。
+  - 回合：`running` 但 `complete(row)` 不成立，或 `container_id`、`image_id` 为空，记为未知；否则 `readTaskState` 的 `busy` 输出 `回合运行中`，`unknown` 记为未知。
+  - 编辑器按行记录判，不看当前设置和配置：
+    - mode 为 `NULL`：未知。
+    - `external`：未知。
+    - `unconfigured`：没有编辑器。
+    - `bundled` 且记录的 ID 为 `null`：没有编辑器。
+    - `bundled` 且有 ID：读该 ID 的连接表。读取失败、`recordedDocumentServer` 抛错，或 `upstream_host` 不是 IPv4，都记为未知；匹配数大于 0 输出 `编辑器打开`。
+  - 回合或编辑器任一为未知，输出一条 `状态未知`。
+  - 期限：所有 DSH 请求和 Document Server 读取用 `Promise.all` 并发，共用一个 `AbortSignal.timeout(BUSY_DEADLINE_MS = 10_000)`；`readTaskState` 另有自己的 2 秒。命令最多约 12 秒自行结束。
+- Document Server 读取：
+  - 每个不同的记录 ID 只读一次。
+  - `POST /containers/<ID>/exec`，请求体为 `{AttachStdin:false, AttachStdout:true, AttachStderr:true, Tty:false, User:'65534:65534', Cmd:['cat','/proc/net/tcp']}`。答复要带 64 位十六进制的 `Id`。
+  - 再发 `POST /exec/<Id>/start`，请求体 `{Detach:false, Tty:false}`，经扩展后的 `logs(path, signal, body)` 读帧。有请求体时改发 POST，没有时照旧 GET，现有调用方（`start.ts:680`、`credentials.ts:130`、`readiness-logs.ts:60`、`home-helper.ts:125`、`user-resources.ts:119`、`profile-restore.ts:94`）不变。
+  - 不查 exec 的退出码，靠内容判断有效：stderr 有任何字节、stdout 超过 1 MiB、首行不匹配 `/^\s*sl\s+local_address\s+rem_address\s+st\s/`，或任何一个非空行不匹配 `/^\s*\d+:\s+([0-9A-F]{8}):([0-9A-F]{4})\s+([0-9A-F]{8}):([0-9A-F]{4})\s+([0-9A-F]{2})\s/`，整次读取都记为失败。
+  - 地址按小端解码：内核把网络序的 32 位值按主机序打印，`0100007F` 是 `127.0.0.1`；目标 amd64 和开发机 arm64 都是小端。端口按原样的十六进制解码。
+  - 匹配条件：`st === '01'`，本地端口为 `0x0050`，`(对端 & 0xFFFFFFF0) === (upstream_host & 0xFFFFFFF0)`。
+  - 只读 `/proc/net/tcp`。实例网桥只有 IPv4（`design.md:359`）；探测的判定 4 可以改这一条。
+- 复用和关键路径：
+  - `orchestrator/index.ts` 导出 `readTaskState`、`complete`、`recordedDocumentServer`，三者不改。
+  - `client.ts` 的 `logs` 加第三个可选参数 `body`，文档注释改为「容器日志（GET）或 exec 输出（带请求体的 POST）」。
+  - `platform/src/orchestrator/README.md` 在 Instance service 节补一句，说明 `busy` 复用这三个函数、读 exec 输出。
+  - 新逻辑放在 `platform/src/busy.ts`，不进关键路径，导出 `runBusy(env, output, errorOutput, open = openExisting, deps)`。`deps` 包括 `send`、`docker`、`readTask`，默认分别是 `fetch`、`createDockerClient(config.dockerSocketPath)`、`readTaskState`，供单元测试注入。`cli.ts` 只加分派和 `USAGE`。
+- 文档：`platform/README.md` 在 `## RAGFlow probe` 之后加 `## Busy check`，写明：
+  - 运行方式：源码 `pnpm --silent cli busy`；部署后 `docker compose --project-directory . --env-file .env -f deploy/compose.yml exec -T platform node platform/dist/cli.js busy`。
+  - 健康门、判定表、连接判据（含实测的结算时间 S）、输出格式、三个原因、退出码与 32.1 的解析规则、约 12 秒的上限，以及输出不含 cookie、令牌和内容。
+  - `## Evidence required: Administrator CLI`（`platform/README.md:75-79`）和 `constraints.yaml:209` 的证据句末尾加上「busy against health, DSH and Docker doubles」。
+
+Sibling surfaces (31.1):
+
+- `cli.test.ts`、`cli.integration.test.ts` 现有的帮助和参数用例：`toContain('admin create')`、`/usage/i` 仍然成立；`platform-image.docker.test.ts` 的帮助断言同样仍然成立。
+- 32.1（tasks.md:1438）、33.1（:1450）按上面的解析规则和帮助判断消费本命令，本 PR 不改它们的文字；36.1（:1525）共用帮助格式。
+- 空闲遍历（`idle.ts`）和 `readTaskState` 的行为不变。
+- `vitest.config.ts` 的 stack 账本见 ⑥。
+- `docs/LOCAL_STACK.md:196`「Office 编辑写回」行补写 `busy` 证据。
+
+Must preserve (31.1):
+
+- `admin create`、`probe ragflow` 的行为、文字和退出码。
+- `logs` 不带请求体时发出的请求逐字不变（`client.test.ts` 现有用例不改且通过）。
+- 空闲停止的全部现有用例。
+- `pnpm test:cli` 的文件列表（`package.json:38`）。
+- `schemas/openapi.json` 不变。
+
+Required evidence (31.1):
+
+- ① 红（本机，先只改测试）：
+  - `pnpm test:cli`：改动前的源码把 `busy` 当参数错误，五种结果用例全部失败。
+  - `pnpm exec vitest run --project unit platform/src/busy.test.ts platform/src/orchestrator/client.test.ts platform/src/cli.test.ts`：`busy.ts` 不存在，`logs` 不发 POST，帮助文字不同，所以失败。
+- ② 进程级用例：放在 `platform/test/cli.integration.test.ts` 里新开的 `describe`，`pnpm test:cli` 不改就能跑到。子进程用 `execFile` 异步启动，写法同探针用例的 `runProbe`（`:158-176`），`timeout` 取 15000（大于命令自身约 12 秒的上限），每个用例断言 `signal === null`。环境变量只给 `PLATFORM_DATA_DIR`、`PLATFORM_PUBLIC_URL`、`PLATFORM_HOST=127.0.0.1`、`PLATFORM_PORT`、`PLATFORM_DOCKER_SOCKET`，不给 `DOCUMENT_SERVER_*`，所以配置里没有 Document Server，但行仍记为 `bundled`，用来杀掉 ④ 的 M3。三个替身各自记录收到的请求：
+  - 健康替身：127.0.0.1 上端口 0 的 HTTP 服务，`/healthz` 答 `{"status":"ok"}`。
+  - DSH 替身：仿 `instance-idle.integration.test.ts:16-30,72`，回显 `rpcId`。按 cookie 决定答复：`running` 为 false 或 true，或者直接回 500。每一项都带运行时生成的标题金丝雀 `owned-title-marker-<hex>`。
+  - Docker 替身：Unix socket 上的服务，仿 `docker-client.integration.test.ts:20-45`。exec 创建回 201 和 `{Id}`；start 回一个 stdout 帧，内容是表头加夹具行，记录 `[method, path, body]`。
+
+  数据：自有临时目录，经 `openDatabase`、`applyMigrations` 写入 users 和 instances 行（仿 `account-status-fixture.ts:68`）。`upstream_host` 为 `127.0.0.1`，端口指向 DSH 替身，`dsh_cookie` 为运行时生成的 `owned-cookie-<hex>`。设置保持默认，默认就是 bundled（`settings.ts:38-42`），用来杀掉 M3。
+
+  每个用例都断言三件事：stdout、stderr 逐字等于预期；输出里没有 cookie 金丝雀、标题金丝雀和任何夹具连接行；DSH 替身收到的 `Cookie` 等于该行的金丝雀（正向对照）。用例如下：
+  - 空闲：一行 bundled。DSH 答 false。夹具里放下面四行不匹配的连接：
+    - 对端在 `/28` 内的 `06`（TIME_WAIT）。
+    - 本地端口 8000（`1F40`）的 `01`。
+    - Document Server 主动连出的 `01`：本地是临时端口，对端是 `/28` 内的 3080。
+    - 对端 `127.0.0.32` 的 `01`：同一个 `/24`，但不在这个 `/28`。
+
+    结果：退出 0，输出为空；Docker 替身恰好收到 exec 创建（请求体逐字等于上面钉定的值）和 start 两个请求。
+
+  - 回合运行中：DSH 答 true，输出 `<id>\t<email>\t回合运行中\n`，退出 1。
+  - 编辑器打开：两个用户。A 的夹具里加一行对端小端为 `0500007F`（127.0.0.5）、本地端口 `0050` 的 `01`；B 的 DSH 答 true。输出按邮箱排序，恰好两行，退出 1。
+  - 状态未知（表驱动两行）：一行 DSH 回 500；另一行 exec start 回一个 stderr 帧。两行都只输出 `状态未知`，退出 1。
+  - 外部 Document Server：行的模式是 `external`，DSH 答 false。输出 `状态未知`，退出 1，Docker 替身收到 0 个请求。
+  - 另加三个用例：
+    - 未配置：行的模式是 `unconfigured`。退出 0，Docker 替身收到 0 个请求。
+    - 平台不在运行：不启动健康替身。stderr 恰为 `无法确认：平台没有运行\n`，stdout 为空，退出 1，DSH 和 Docker 替身都收到 0 个请求。
+    - 没有数据库：健康替身在运行，数据目录里没有 `platform.db`。stderr 恰为 `无法确认\n`，退出 1，运行之后文件仍不存在。
+
+  契约行的「四种」指 spec 的四个场景，这里按任务行覆盖五种，另加上面三种。
+
+- ③ 单元用例：
+  - `busy.test.ts`：经 `open` 注入内存库，`docker` 是记录调用的假 `DockerClient`，`readTask` 和 `send` 都注入。表驱动覆盖下面各项：
+    - 判定表的每一行：`starting`、行不完整、mode 为 `NULL`、`external`、`unconfigured`、bundled 且 ID 为 `null`、ID 不合格、`upstream_host` 不是 IPv4。
+    - 两行记录同一个 ID 时只 exec 一次；记录两个 ID 时 exec 两次。
+    - 解析：表头缺失、有一行格式错误、有 stderr、超过 1 MiB，都判为读取失败。
+    - 小端解码：选一个地址，按大端读不在 `/28` 内，按小端读在。
+    - `/28` 边界：base+15 算在内，base+16 和 base−1 不算。
+    - 健康门：host 映射（`0.0.0.0`、`::`、主机名）；非 200、正文不对、`send` 抛错，都按平台不在运行处理。
+    - `openExisting`：对 `os.tmpdir()` 下一个不存在的路径会抛错，而且不建文件。判定表的各行都经注入的内存库，不经过它。
+    - 排序，以及 `状态未知` 只出一条。
+  - `client.test.ts`：带请求体时 `logs` 发 POST，带 `content-type` 和 `content-length`，请求体为 JSON；不带请求体时与现在逐字相同。
+  - `cli.test.ts`：`--help` 的输出恰好是新的 `USAGE`；`['busy', 'x']` 是用法错误，而且不建数据。
+- ④ 变异：每个都是一次性、不提交的改动，各跑一次 `pnpm test:cli` 或对应的单元测试，把红输出贴进 PR。每个变异必须让上面某个用例变红：
+  - M1：跳过健康门。
+  - M2：`unknown` 当作空闲。
+  - M3：编辑器模式改用当前设置或配置，不用行记录。
+  - M4：去掉状态过滤。
+  - M5：去掉本地端口过滤。
+  - M6：对端匹配放宽到 `/24` 或任意地址。
+  - M7：按大端解码。
+  - M8：在某行末尾接上 `dsh_cookie`。
+  - M9：有输出行时仍以 0 退出。
+  - M10：忽略 `starting` 行。
+  - M11：exec 输出为空或带 stderr 时当作零连接。
+- ⑤ 绿：
+  - ① 的命令全部通过。
+  - `pnpm test:integration` 通过；`instance-idle.integration.test.ts` 和 `docker-client.integration.test.ts` 不改，仍然通过。
+  - `pnpm test` 下 `busy.ts`、`cli.ts`、`client.ts` 每个文件的覆盖率都不低于 80%。
+  - `pnpm contract:check` 无差异，`pnpm check` 退出 0。
+- ⑥ 本机全栈（父会话运行 `pnpm test:stack`，真实 Document Server），用例放在编辑器车道：
+  - 放在编辑器车道而不是空闲车道，是因为空闲车道里浏览器一关实例就被空闲停止，「不再列出」就成了空断言。
+  - `office-editor-stack-fixture.ts` 加 `busyNow(run)`：`run(['exec', 'dsh-team-platform', 'sh', '-c', 'node platform/dist/cli.js busy; echo "exit=$?"'])`，解析出行和末行的退出码，写法同 `document-server-net-fixture.ts` 的 `holderProbeExit`。
+  - A、B 同名编辑的 `loaded` 关口里，在 `bothOpen` 之后（`:394-401,425-436`）调一次。断言退出码为 1；恰好两行，按邮箱排序，原因都是 `编辑器打开`；用户标识非空且互不相同。
+  - `sameNameDocx` 返回之后（两个浏览器都已关闭），在 XLSX 之前，每 5 秒调一次，直到 stdout 为空且退出码为 0。上限是 `BUSY_SETTLE_MS = 120_000`，注释写探测实测的 S。
+  - 之后经 `/_platform/api/admin/instances` 断言 A、B 两行都还是 `running`，证明「不再列出」不是因为实例停了。`instanceRow` 从 `office-idle-stack-fixture.ts:66-73` 导出复用；`officeEditorScenario` 的 lane 类型加上 `administrator`，调用处 `platform-stack.stack.test.ts:552` 已经传了。
+  - 证据记为 `stackEvidence.officeEditor.busy = { open: ['编辑器打开','编辑器打开'], settledMs, running: 2 }`，不含邮箱和标识。
+  - `office-editor-stack-fixture.integration.test.ts` 加 `busyNow` 输出解析的用例：正常、缺少退出行、退出码不是数字。
+  - `vitest.config.ts` 的 stack 账本加一行：编辑器关口里一次 30 秒的 exec，加上 120 秒的结算轮询和它最后一次 30 秒的 exec，共 180 秒；`testTimeout` 从 `22_040_000` 改为 `22_220_000`，求和行同步更新。
+  - 验证：本机 `pnpm test:stack` 通过，并按 `docs/LOCAL_STACK.md` 贴证据评论。
+- ⑦ giap-vps：改了 `platform/src`，所以不是 docs-only。受信父会话在冻结的 head 上运行 `pnpm lane:vps <label> <sha> <branch>` 和 `pnpm lane:vps:post`。
+- ⑧ PR：
+  - 预算：按文件估算实现约 620 行。其中 `busy.ts` 约 140 行，`busy.test.ts` 约 170 行，CLI 进程级用例约 160 行，stack 用例和解析测试约 75 行，`client.ts` 与它的测试约 25 行，`cli.ts` 与它的测试约 25 行，README、账本、`LOCAL_STACK.md`、orchestrator README 和 `index.ts` 约 25 行。按 25% 超支约 780 行，超过 400 行。
+  - 本 fixture 先以 docs-only PR 单独合入。实现 PR 需要 `diff-limit-exempt` 标签，由用户决定；契约是 atomic，子命令和它的结果用例必须同一 PR。PR 描述贴 `scripts/pr-diff-lines.sh origin/main HEAD` 的实测值。豁免不放宽范围，只做本 block 写明的改动。
+  - PR 描述写明触及关键路径（`orchestrator/index.ts`、`client.ts`、README），需要人工逐行白盒审查。
+  - `## Runtime evidence` 写出 ①–⑦ 的命令、退出码和相关输出，以及探测 P-a 到 P-c 的结论和实测的 S。
+  - 写明没有测试的部分：外部 Document Server 上真实打开的编辑器（按设计记为未知，不可见）；经 `pnpm --silent cli` 包装器运行（只测了 `node platform/src/cli.ts` 和容器里的 `node platform/dist/cli.js`）；IPv6 的 Document Server 地址。
+
+Non-goals (31.1): 36.1 的内部入口；网关的实时连接计数（只在服务进程的内存里）；Command Service `info` 判据（只在探测失败时由用户决定）；32.1、33.1 的脚本和它们的文字；按账号状态过滤；重试和可配置的期限；命令行参数；任何 HTTP 路由；`pnpm test:docker`、`pnpm test:deploy` 用例；帮助格式的重排。
+Review focus (31.1):
+
+- 0 退出是否只可能来自三条全部成立的情况；任何读取失败是否都走到 `状态未知` 或 `无法确认`。
+- 编辑器模式是否只看行记录。
+- 连接表解析是否先校验整份内容；小端解码和 `/28` 掩码是否正确；状态和端口过滤是否都在。
+- 输出里除了标识、邮箱和三个原因之外，是否还有别的东西。
+- `logs` 不带请求体时的行为是否逐字不变。
+- 空库或数据目录错误时，是否不会被读成空闲。
+- stack 用例是在实例仍为 `running` 时证明「不再列出」的。
+- 变异红是否齐全。
+
 ## 32. 备份与恢复（`deploy/`、`platform/test/`）
 
 依赖：第 26、31 组。
