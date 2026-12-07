@@ -329,8 +329,10 @@ async function steps(root, names) {
   const { pnpm } = toolchain(root);
   const proxy = hostProxyEnvironment(process.getuid());
   const environment = { ...toolEnvironment(root), ...proxy };
-  // RuntimeMaxSec stops the unit with SIGTERM to every process: outlive the step to record it.
-  process.on('SIGTERM', () => undefined);
+  // RuntimeMaxSec stops the unit with SIGTERM to every process: outlive the step to record it as
+  // stopped, whatever it exits with, and run no further step.
+  let stopped = false;
+  process.on('SIGTERM', () => (stopped = true));
   for (const step of names) {
     const file = stepFile(step);
     const started = Date.now();
@@ -341,9 +343,10 @@ async function steps(root, names) {
     const log = join(root, `${file}.log`);
     const result = await runStep(pnpm, STEPS[step], options, log, proxyOutputSecrets(proxy));
     const seconds = Math.round((Date.now() - started) / 1000);
-    const row = { step, exit: result.status, signal: result.signal, seconds };
+    const end = stopped ? { status: null, signal: 'SIGTERM' } : result;
+    const row = { step, exit: end.status, signal: end.signal, seconds };
     appendFileSync(join(root, 'steps.jsonl'), `${JSON.stringify(row)}\n`, { mode: 0o600 });
-    if (result.status !== 0) return;
+    if (end.status !== 0) return;
   }
 }
 

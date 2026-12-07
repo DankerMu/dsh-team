@@ -153,12 +153,13 @@ function custody() {
   return out(`${JSON.stringify({ invocation, root: process.cwd(), ...status })}\n`);
 }
 
-/** For a `scenario.hang` step: marks <state>/hanging, then blocks; a signal ends it early. */
+/** A `scenario.hang` step stays for its seconds; on SIGTERM it winds down cleanly, exit 0. */
 function hang(step) {
   const seconds = scenario.hang?.[step];
   if (!seconds) return;
+  process.once('SIGTERM', () => process.exit(0));
   writeFileSync(join(state, 'hanging'), '');
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, seconds * 1000);
+  setTimeout(() => undefined, seconds * 1000);
 }
 
 function pnpm() {
@@ -169,10 +170,10 @@ function pnpm() {
     for (const target of scenario.deployTargets ?? [])
       appendFileSync(journal, `${JSON.stringify({ runId: 'd', target })}\n`);
   save(`pnpm-${step.replace(':', '-')}-env.json`, Object.keys(process.env).sort());
-  hang(step);
   out(scenario.output?.[step] ?? `${step} done\n`);
   process.stderr.write(scenario.errput?.[step] ?? '');
   process.exitCode = scenario.exits?.[step] ?? 0;
+  hang(step);
   return undefined;
 }
 
