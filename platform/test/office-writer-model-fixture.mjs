@@ -6,41 +6,14 @@ import {
   captureSettledScreenshot,
   clickAllowOnce,
   clickSelector,
-  NEW_BTN,
   SEND_BTN,
   typeComposer,
-  waitComposer,
   waitFor,
   waitTurnIdle,
 } from '../../scripts/probe-dsh-api-ui.mjs';
-import { evaluate, physicalClick } from '../../scripts/probe-permission-ui.mjs';
+import { boundSession, officeSnapshot, startOfficeTask } from './office-agent-model-fixture.mjs';
 import { officeDocxReadScript } from './office-docx-fixture.ts';
-import {
-  officeChildReady,
-  officeDocxEvidence,
-  officeTurnEvidence,
-} from './office-writer-oracle.ts';
-
-const SEAT = 'button[aria-haspopup="menu"]:not([aria-label])';
-const WRITER = '公文与材料写作';
-
-async function officeSnapshot(rpc, sessionId, address = { kind: 'session', sessionId }, child) {
-  const projection = await rpc('session/projections', { request: { sessionId } });
-  if (child && !officeChildReady(projection.values.subagent, child.agentAvailable)) return false;
-  // A child address names the mode its native descriptor declares.
-  const target = child ? { ...address, mode: projection.values.subagent.mode } : address;
-  const history = await rpc('session/page', {
-    request: { address: target, throughSeq: projection.asOfSeq, maxMessages: 500 },
-  });
-  return {
-    records: history.records,
-    hasMore: history.hasMore,
-    cursor: projection.asOfSeq,
-    preset: projection.values.agentPreset,
-    catalog: projection.values.subagentCatalog,
-    identity: projection.values.subagent,
-  };
-}
+import { officeDocxEvidence, officeTurnEvidence } from './office-writer-oracle.ts';
 
 async function delegatedSnapshot(rpc, parent, priorIds, prompt, report) {
   const parentHistory = await officeSnapshot(rpc, parent.sessionId);
@@ -152,36 +125,10 @@ export async function runOfficeWriterScenario({ page, rpc, exec, evidence, mode,
     const prior = await rpc('session/list', { _request: {} });
     assert(Array.isArray(prior.items), 'office-session-list');
     const priorIds = new Set(prior.items.map((row) => row.sessionId));
-    await clickSelector(page, NEW_BTN);
-    await waitComposer(page, 30000);
-    await waitFor(
-      () =>
-        evaluate(
-          page,
-          `document.querySelector(${JSON.stringify(SEAT)})?.textContent.trim()==='综合办公'`,
-        ),
-      30000,
-      'office-default-seat',
-    );
-    if (!delegated) {
-      await physicalClick(page, `document.querySelector(${JSON.stringify(SEAT)})`);
-      const option = `[...document.querySelectorAll('[role="menu"] button[role="menuitem"]')].find(el=>!el.disabled&&(el.textContent||'').trim().startsWith(${JSON.stringify(WRITER)}))`;
-      await waitFor(() => evaluate(page, `Boolean(${option})`), 30000, 'office-writer-option');
-      await captureSettledScreenshot(page, join(evidence, 'office-preset-menu.png'));
-      await physicalClick(page, option);
-      await waitFor(
-        () =>
-          evaluate(
-            page,
-            `document.querySelector(${JSON.stringify(SEAT)})?.textContent.trim()===${JSON.stringify(WRITER)}`,
-          ),
-        30000,
-        'office-writer-seat',
-      );
-      await captureSettledScreenshot(page, join(evidence, 'office-writer-selected.png'));
-    } else {
-      await captureSettledScreenshot(page, join(evidence, 'office-general-selected.png'));
-    }
+    const [preset, name] = delegated
+      ? ['office-general', '综合办公']
+      : ['office-writer', '公文与材料写作'];
+    await startOfficeTask(page, preset, name, evidence);
     const before = await observe();
     assert.equal(before.status, 'missing', 'office-docx-not-fresh');
     assert.throws(() => officeDocxEvidence(before, notice), /office-docx-identity/);
@@ -193,22 +140,7 @@ export async function runOfficeWriterScenario({ page, rpc, exec, evidence, mode,
     await writeFile(join(evidence, `${prefix}.json`), JSON.stringify(report));
     await typeComposer(page, prompt);
     await clickSelector(page, SEND_BTN);
-    // rc.2 stages the hero choice before a Session exists; observe its committed binding after send.
-    const session = await waitFor(
-      async () => {
-        const listed = await rpc('session/list', { _request: {} });
-        const added = listed.items.filter(
-          (row) => !priorIds.has(row.sessionId) && row.origin !== 'subagent',
-        );
-        assert(added.length <= 1, 'office-session-ambiguous');
-        return added[0]?.projections?.values?.agentPreset ===
-          (delegated ? 'office-general' : 'office-writer')
-          ? added[0]
-          : false;
-      },
-      30000,
-      'office-writer-binding',
-    );
+    const session = await boundSession(rpc, priorIds, preset, 'office-writer-binding');
     report.sessionId = session.sessionId;
     let snapshot;
     await waitFor(
