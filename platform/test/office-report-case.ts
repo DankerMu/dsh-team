@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { skillLoads } from './native-history.ts';
+import { textWriteScript } from './office-docx-fixture.ts';
+import type { DocxTurn } from './office-docx-turn-model-fixture.mjs';
 import {
   builtDocx,
   compactText,
@@ -104,3 +106,17 @@ export function reportReview(input: ReportRound) {
   assert(!copied, 'office-report-copied');
   return { facts, skills, materials, docx: name, sha256: docx.sha256, attempts };
 }
+
+/** The manual 工作总结与报告 case for `runDocxTurnScenario`: three materials, one prompt, `reportReview`. */
+export const REPORT_TURN: DocxTurn = {
+  id: 'office-report',
+  name: '工作总结与报告',
+  seeds: REPORT_MATERIALS.map(({ path, text }) => ({
+    script: textWriteScript(text, `/data/work/${path}`),
+    code: 'office-report-materials',
+  })),
+  prompt: REPORT_PROMPT,
+  // 工作 marks all three materials and the Skill's 工作总结.docx.
+  marker: '工作',
+  review: (round) => reportReview({ ...round, summary: round.docx }),
+};

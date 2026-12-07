@@ -88,6 +88,8 @@ it('selects every case without ids and returns a valid selection unchanged', () 
   expect(selectModelAgents(proofreader)).toBe(proofreader);
   const minutes = ['office-minutes'];
   expect(selectModelAgents(minutes)).toBe(minutes);
+  const report = ['office-report'];
+  expect(selectModelAgents(report)).toBe(report);
 });
 
 it.each([[''], ['office-unknown'], ['plugins/office-agents']])(

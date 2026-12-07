@@ -24,7 +24,8 @@ export async function runDocxTurnScenario({ page, rpc, exec, evidence }, turn) {
   try {
     for (const { script, code } of turn.seeds) {
       const written = await run(script);
-      assert.equal(written.status, 'written', code);
+      // Not assert.equal: Node 24 appends its diff to the message, which then is no failure code.
+      assert(written.status === 'written', code);
     }
     const before = await files();
     const prior = await rpc('session/list', { _request: {} });
