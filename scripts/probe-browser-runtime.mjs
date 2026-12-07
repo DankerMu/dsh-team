@@ -39,6 +39,8 @@ export { browserDocker } from './probe-browser-network.mjs';
 const modulePath = fileURLToPath(import.meta.url);
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 const IMAGE_ID = /^sha256:[a-f0-9]{64}$/;
+/** The pinned CfT headless-shell version: the one source; the VPS lane reads this line at <sha>. */
+export const CHROME_VERSION = '156.0.8078.80';
 export const CONTAINER_ID = /^[a-f0-9]{64}$/;
 const isolatedOwners = new Map();
 

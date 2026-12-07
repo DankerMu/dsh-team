@@ -14,6 +14,7 @@ Moved verbatim from the root `AGENTS.md`; normative behaviour lives in the OpenS
 | Dead code and unused exports | `knip` (`knip.json`) in pre-commit and `pnpm dead-code`                                                                                                                |
 | Scratchpad directories       | `.git-hooks/check-naming.sh` via `.husky/pre-commit`; `pnpm lint:pr` in CI over the PR range                                                                           |
 | Conventional commits         | `commitlint` (`commitlint.config.cjs`) via `.husky/commit-msg`; `pnpm lint:pr` in CI over the PR range                                                                 |
+| Chrome pin single source     | `scripts/check-chrome-pin.mjs` in `pnpm lint:chrome-pin`; only `platform/AGENTS.md` and `images/browser-verification/Dockerfile` may spell it, at the current value    |
 
 Commented-out code has no machine check; it is listed as `review-only` in the Enforcement Index.
 
@@ -88,7 +89,7 @@ Only the trusted parent session runs these, after full review of the exact commi
 - `pnpm lane:vps <label> <sha> <branch>` runs the exact-head lane. `<label>` matches `^[a-z0-9][a-z0-9-]{0,39}$` and `<sha>` is 40 lowercase hex characters. Both are checked before any local write or remote command.
 - `pnpm lane:vps:post <pr> <label> [--note <text>]` publishes a passed lane on that PR.
 
-Prerequisites: the `giap-vps` SSH alias (the only host), local Docker Buildx for linux/amd64, `gh` authenticated as the evidence gate's login, and the remote toolchain below the SSH session's `$HOME` at `T=~/.local/share/dsh-team/toolchain`. The lane derives each path from the pins at `<sha>`: Node `T/node-v<node>-linux-x64/bin` and pnpm `T/pnpm-<pnpm>/node_modules/.bin` from `.tool-versions`, hurl `T/hurl-<hurl>/usr/bin` from `HURL_VERSION` in `.github/workflows/ci.yml`, and Chrome `T/chrome-<chrome>/chrome-headless-shell-linux64/chrome-headless-shell` from `CHROME_VERSION` in `scripts/verify-browser-runtime.mjs`. A missing pin or remote entry is refused by name before any build or upload.
+Prerequisites: the `giap-vps` SSH alias (the only host), local Docker Buildx for linux/amd64, `gh` authenticated as the evidence gate's login, and the remote toolchain below the SSH session's `$HOME` at `T=~/.local/share/dsh-team/toolchain`. The lane derives each path from the pins at `<sha>`: Node `T/node-v<node>-linux-x64/bin` and pnpm `T/pnpm-<pnpm>/node_modules/.bin` from `.tool-versions`, hurl `T/hurl-<hurl>/usr/bin` from `HURL_VERSION` in `.github/workflows/ci.yml`, and Chrome `T/chrome-<chrome>/chrome-headless-shell-linux64/chrome-headless-shell` from `CHROME_VERSION` in `scripts/probe-browser-runtime.mjs`. A missing pin or remote entry is refused by name before any build or upload.
 
 The run, in order:
 
@@ -141,7 +142,7 @@ Boundaries:
 
 ## DSH browser runtime, images and verification-host prerequisites
 
-The DSH browser lane (`pnpm test:docker`, `pnpm test:model`, `pnpm probe:dsh-api`, `pnpm probe:first-run`) requires trusted Linux amd64, a nonroot driver and the local default Docker daemon with ordinary UID mapping and support for `com.docker.network.bridge.gateway_mode_ipv4=isolated`. Rootless/userns Docker, remote Docker contexts and unqualified Docker Desktop namespace/Unix-socket sharing are unsupported, not reasons to fall back. `CHROME_BIN` must select the executable inside the complete pinned CfT156.0.8078.80 `chrome-headless-shell-linux64` distribution, not an arbitrary browser or PATH lookup. Root commands provision and qualify `images/browser-verification` once per invocation, outside navigation budgets, capture immutable image/Chrome identities, and provide Debian open-licensed CJK fonts without host font/library mounts or production-image changes.
+The DSH browser lane (`pnpm test:docker`, `pnpm test:model`, `pnpm probe:dsh-api`, `pnpm probe:first-run`) requires trusted Linux amd64, a nonroot driver and the local default Docker daemon with ordinary UID mapping and support for `com.docker.network.bridge.gateway_mode_ipv4=isolated`. Rootless/userns Docker, remote Docker contexts and unqualified Docker Desktop namespace/Unix-socket sharing are unsupported, not reasons to fall back. `CHROME_BIN` must select the executable inside the complete pinned CfT `chrome-headless-shell-linux64` distribution (version: `CHROME_VERSION` in `scripts/probe-browser-runtime.mjs`), not an arbitrary browser or PATH lookup. Root commands provision and qualify `images/browser-verification` once per invocation, outside navigation budgets, capture immutable image/Chrome identities, and provide Debian open-licensed CJK fonts without host font/library mounts or production-image changes.
 
 Leave `DOCKER_HOST` and `DOCKER_CONTEXT` unset; the provisioner rejects these overrides rather than trusting a remote or differently scoped daemon. The custody `start` entrypoint rejects the same nonempty values before creating invocation state or sanitizing its child environment; silently dropping a caller-selected daemon is not admission.
 

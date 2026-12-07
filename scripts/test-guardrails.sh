@@ -137,6 +137,7 @@ expect_accept "shellcheck" pnpm lint:shell
 expect_accept "documented commands" pnpm lint:agents
 expect_accept "configuration inventory" pnpm lint:config
 expect_accept "CI concurrency" pnpm lint:ci
+expect_accept "Chrome pin" pnpm lint:chrome-pin
 expect_accept "format" pnpm fmt:check
 expect_accept "typecheck" pnpm typecheck
 expect_accept "coverage" pnpm test
@@ -1073,7 +1074,7 @@ echo "export const unused = 1;" >platform/web/src/unused.ts
 expect_reject "module boundary (backend imports browser source)" "backend-does-not-import-browser" \
   pnpm lint:deps
 
-# ── 6. Shell lint, documented commands, format, types ────────────────────────
+# ── 6. Shell lint, documented commands, Chrome pin, format, types ────────────
 # shellcheck disable=SC2016 # the literal, unquoted $1 is the planted violation
 printf '#!/usr/bin/env bash\necho $1\n' >scripts/unquoted.sh
 expect_reject "shellcheck (unquoted expansion)" "SC2086" pnpm lint:shell
@@ -1112,6 +1113,30 @@ rm platform/src/gateway/README.md
 expect_reject "documented commands (missing module README)" "platform/src/gateway/README.md is missing" \
   pnpm lint:agents
 restore
+
+# The pin is read at run time, so this script never spells it.
+pin="$(node --input-type=module -e \
+  'process.stdout.write((await import("./scripts/probe-browser-runtime.mjs")).CHROME_VERSION)')"
+printf '# CfT %s\n' "$pin" >>scripts/probe-first-run.sh
+expect_reject "Chrome pin (copy outside the source)" "scripts/probe-first-run.sh:" pnpm lint:chrome-pin
+PIN="$pin" node --input-type=module <<'NODE'
+import { readFileSync, writeFileSync } from 'node:fs';
+const path = 'platform/AGENTS.md';
+writeFileSync(path, readFileSync(path, 'utf8').replaceAll(process.env.PIN, '1.0.1000.1'));
+NODE
+expect_reject "Chrome pin (stale listed document)" "platform/AGENTS.md  does not name the pinned Chrome" \
+  pnpm lint:chrome-pin
+PIN="$pin" node --input-type=module <<'NODE'
+import { appendFileSync } from 'node:fs';
+const escaped = process.env.PIN.replaceAll('.', '\\.');
+appendFileSync('scripts/probe-dsh-api-cdp.mjs', `export const OLD = /^(?:HeadlessChrome|Chrome)\\/${escaped}$/;\n`);
+NODE
+expect_reject "Chrome pin (regex-escaped copy)" "scripts/probe-dsh-api-cdp.mjs:" pnpm lint:chrome-pin
+printf 'Chrome %s\n' "$pin" >scripts/pin-note.txt
+expect_reject "Chrome pin (new untracked file)" "scripts/pin-note.txt:1" pnpm lint:chrome-pin
+rm images/browser-verification/Dockerfile
+expect_reject "Chrome pin (listed document deleted)" \
+  "images/browser-verification/Dockerfile  is listed as a pin document but is missing" pnpm lint:chrome-pin
 
 echo "export   const   spaced=1" >platform/src/spaced.ts
 expect_reject "format (unformatted file)" "platform/src/spaced.ts" pnpm fmt:check

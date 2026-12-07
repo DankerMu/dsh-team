@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   awaitRegisteredDrivers,
+  CHROME_VERSION,
   chromeDigest,
   readReceipt,
   rescueChrome,
@@ -21,8 +22,6 @@ import { prepareVerificationImage } from './verification-image.mjs';
 import { runDockerCommand, selectDockerExecution } from './docker-command.mjs';
 import { MODEL_SELECTION_MESSAGES, selectModelAgents } from './model-agents.mjs';
 
-/** The pinned CfT headless-shell version; the parent-side VPS lane derives its toolchain from it. */
-export const CHROME_VERSION = '156.0.8078.80';
 const CHROME_REQUIRED = `CHROME_BIN must select pinned CfT ${CHROME_VERSION} chrome-headless-shell`;
 const root = fileURLToPath(new URL('../', import.meta.url));
 // Vitest runs directly under this Node, so signals reach it and its own exit becomes the result.
@@ -394,7 +393,7 @@ function trapSignals() {
   }
 }
 
-// CHROME_VERSION stays importable: importing must not provision, trap signals or set an exit code.
+// Importing must not provision, trap signals or set an exit code.
 if (import.meta.main) {
   trapSignals();
   try {

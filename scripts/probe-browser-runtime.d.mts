@@ -1,3 +1,4 @@
+export declare const CHROME_VERSION: string;
 export type BrowserRuntime =
   | { readonly kind: 'native'; readonly bin: string }
   | {

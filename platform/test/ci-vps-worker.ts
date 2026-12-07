@@ -4,7 +4,12 @@ import { lstat, mkdir, readFile, readdir, rename, rm, writeFile, cp } from 'node
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { readReceipt, rescueChrome, writeReceipt } from '../../scripts/probe-browser-runtime.mjs';
+import {
+  CHROME_VERSION,
+  readReceipt,
+  rescueChrome,
+  writeReceipt,
+} from '../../scripts/probe-browser-runtime.mjs';
 import { retireAcquisition, stopOwnedUnit } from '../../scripts/ci-vps-units.mjs';
 import { dockerProxyEnvironment } from '../../scripts/docker-proxy-environment.mjs';
 import { runDockerCommand, selectDockerExecution } from '../../scripts/docker-command.mjs';
@@ -257,7 +262,7 @@ process.exit(r.status??1);`;
       ...environment,
       CHROME_BIN: join(
         homedir(),
-        '.local/share/dsh-team/toolchain/chrome-156.0.8078.80/chrome-headless-shell-linux64/chrome-headless-shell',
+        `.local/share/dsh-team/toolchain/chrome-${CHROME_VERSION}/chrome-headless-shell-linux64/chrome-headless-shell`,
       ),
       DSH_TEAM_CI_RESOURCE_JOURNAL: join(root, 'resources.jsonl'),
       DSH_TEAM_CI_INVOCATION: id,
