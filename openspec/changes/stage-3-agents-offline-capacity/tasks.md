@@ -1082,7 +1082,7 @@ Build shape (7.3):
   Must preserve (7.3)：
   - 四个现有预设的行字节、摘要和版本；`skills/shared`、`skills/office-proofreader`、`skills/office-minutes` 的字节。
   - 纪要判定的断言码、返回值、`office-minutes.json` 的形状和失败时的 `construction`；纪要夹具的等待标签和截图名。
-  - 三个脚本哈希：`f464cb83…`、`1d0ec78c…`（7.2 R），以及 `2c3df978…`（本块 R）。
+  - 三个脚本哈希：`f464cb83…`、`1d0ec78c…`（7.2 R），以及 `2c3df978…`（本块 B1）。
   - `MODEL_SELECTION_MESSAGES`。
 
 Required evidence (7.3):
@@ -1093,8 +1093,8 @@ Required evidence (7.3):
     - `builtDocx` 只看第一次调用：纪要的「a native failure before」通过样例失败；
     - `builtDocx` 不比回执的 sha256：「a receipt of other bytes」失败；
     - 运行器不执行 `seeds`：纪要驱动测试的脚本序列失败；
-    - 运行器写死 `startOfficeTask` 的名称：纪要驱动测试的参数断言失败。
-    - 写死批准标记、证据文件名不取 `id` 这两条在 R 里杀不死（写死的正是纪要的值），归 C 的 ⑤。
+    - 运行器把 `turn.id` 当名称传给 `startOfficeTask`：纪要驱动测试的参数断言失败。
+    - 写死批准标记、名称写死 `会议纪要`、证据文件名不取 `id` 这三条在 R 里杀不死（写死的正是纪要的值），归 C 的 ⑤。
 - ② B1：`pnpm test:integration platform/test/office-report.integration.test.ts platform/test/office-minutes.integration.test.ts` 通过。测试先于实现提交，以导入失败为红。
   - 新用例钉住 `minutesRecordWriteScript('/data/work/会议记录.txt')` 的 sha256 `2c3df978…`（保持证据）；变异：`textWriteScript` 改一个字符，该用例失败。
   - 文本检查（材料自证事实表）：
@@ -1147,7 +1147,7 @@ Required evidence (7.3):
   - `EXCLUDED_TOOLS` 的新行为空；
   - `RETAINED_TOOLS` 的新行缺 `build_docx`；
   - `REPORT_TURN` 的批准标记改为 `热线`、名称写错、材料顺序对调、某份路径写错、`code` 写错；
-  - 运行器写死批准标记 `会议`，或证据文件名写死 `office-minutes.json`：报告驱动测试期望 `['工作']` 和 `office-report.json`，失败；
+  - 运行器写死批准标记 `会议`、名称写死 `会议纪要`，或证据文件名写死 `office-minutes.json`：报告驱动测试期望 `['工作']`、`startOfficeTask` 收到 `工作总结与报告` 和 `office-report.json`，失败；
   - `SKILL.md` 写进 `18.6%`；
   - 插件行缺 `skill-office`，或多一行 `tool-bash`。
 - ⑥ giap-vps：R、B1、B2、C 各由受信父会话在冻结的 head 上跑 `pnpm lane:vps <label> <sha> <branch>` 和 `pnpm lane:vps:post <pr> <label>`，理由同 7.1 ⑥。
@@ -1165,10 +1165,10 @@ Required evidence (7.3):
     - `office-report.json` 里三项事实都出现，Skill 加载含 `report-structure`，三份材料的 sha256 等于上面的值，恰好新增一个 `.docx`，且有 `build_docx` 回执与之对应；
     - `browser-health.json` 计数为 0，`deployment-isolation` 被跳过，资源清理完成。
   - 预算：每个经审查的最终 SHA 一次；本 issue 另外至多 2 次，只用于非代码原因的失败，每用一次在 PR 里记一次。#793 跨所有 SHA 总计至多 3 次（1 + 2）；用完后停下回到用户。
-    - 改了人设或 Skill 的新 SHA 用 `refs/heads/codex/issue-793-report-2`。
+    - 改了人设或 Skill 的新 SHA 依次用 `refs/heads/codex/issue-793-report-2`、`-3`。
     - 同一 SHA 的非代码原因重试用 `--rerun=<run-id>`，需新的授权。
   - 模型漏写事实或整份照抄，属于人设或 Skill 的缺陷：改了就是新的 SHA，重新审查后再运行，不放宽判定。
-  - 决定 1（挂 `office-docx`）的风险：真实运行以 `-workspace` 失败且多出的是非 `.docx` 文件（脚本、json 等），或加载 `office-docx` 之后以 `-construction` 失败，算人设缺陷，只给一次人设修正（新 SHA，用 `-2` 的 ref）。再次出现就停下回到用户：这是决定 1 的后果，不靠继续改人设消化。
+  - 决定 1（挂 `office-docx`）的风险：真实运行以 `-workspace` 失败且多出的是非 `.docx` 文件（脚本、json 等），或以 `-docx` 失败（没有 bash 时，最可能的是用 `write` 把纯文本写到 `.docx` 路径），或加载 `office-docx` 之后以 `-construction` 失败，算人设缺陷，只给一次人设修正（新 SHA，用 `-2` 的 ref）。再次出现就停下回到用户：这是决定 1 的后果，不靠继续改人设消化。`construction` 里有 `ok` 为假的项时按 ⑧ 第一条停下，不算本条。
     - 失败时的证据 JSON 只有失败码和 `construction`，不含 Skill 加载和文件名，所以诊断靠 `office-report-failure.png`。
   - R、B1、B2 不运行。R 之后不重跑 `--agents=office-minutes`，已定（parent, 2026-12-07）：纪要驱动测试的脚本序列和其余断言不变，B1 的哈希用例证明写记录的脚本逐字不变（同 7.2 R 对校对的决定）。
 - ⑧ 停下回到用户的情况（不猜测、不放宽，不给预设加 `tool-bash`）：
@@ -1187,7 +1187,7 @@ Required evidence (7.3):
   | C   | `cordis.patch.yml` 约 44；`SKILL.md` 约 42；`agents.json` 约 9；`agents.test.js` 约 9；表约 6，判定测试约 35；登记约 8；Docker 表约 4；`REPORT_TURN` 约 14；驱动测试约 90；文本检查约 5；插件 README 约 22；`platform/test/README.md` 约 2 | 约 290 | 约 365–390 |
   - git 没把运行器识别为重命名时，`--diff-filter=ACMRT` 不计被删的旧文件，R 只多出新文件超出改动的部分（约 50 行），仍不到 400。
   - C 离 400 最近。超出时停下报告，备用拆法（由父会话决定）：
-    - C 拆为 C1（预设、Skill、清单、各表、`agents.test.js`、Docker 行、插件 README，只跑车道）和 C2（`REPORT_TURN`、登记、驱动测试、`platform/test/README.md`，`Closes #793`，跑真实模型）。
+    - C 拆为 C1（预设、Skill、清单、各表、`agents.test.js`、Docker 行、插件 README、扩展到 `cordis.patch.yml` 和 `SKILL.md` 的文本检查（`SKILL.md` 在 C1 新建），只跑车道）和 C2（`REPORT_TURN`、登记、驱动测试、`platform/test/README.md`，`Closes #793`，跑真实模型）。
   - 本块所在的 docs-only PR：docs-only 豁免只免 Docker 证据，行数仍按 400 行计，本块不到 400。
 
 Non-goals (7.3):
