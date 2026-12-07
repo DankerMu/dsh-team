@@ -11,6 +11,7 @@ import {
   type ManagedPolicyRuntimeObservation,
   type ManagedPolicyRuntimeExpectation,
 } from './managed-policy-oracle.ts';
+import { OFFICE_AGENTS } from './managed-policy-bundle-read.ts';
 
 const EXPECTED: Omit<ManagedPolicyRuntimeExpectation, 'presetIds'> = {
   intranetAddress: 'http://127.0.0.1:9/v1',
@@ -125,6 +126,10 @@ it('requires each office preset Skills and forbids its excluded tools by preset 
     'office-writer': ['office-docx', 'official-writing'],
   });
   expect(EXCLUDED_TOOLS).toEqual({ 'office-general': ['build_docx'], 'office-writer': [] });
+  // A manifest-derived officeNames keyed off the ids would leave every office check vacuous.
+  const ids = Object.keys(OFFICE_SKILLS).sort();
+  for (const table of [OFFICE_AGENTS.officeNames, OFFICE_AGENTS.officeVersions, EXCLUDED_TOOLS])
+    expect(Object.keys(table).sort()).toEqual(ids);
 });
 
 it('accepts the lease-scope office tools observed on DSH 0.2.1 without subagent', () => {
@@ -310,6 +315,11 @@ it('accepts an office preset reporting exactly its OFFICE_SKILLS row in any orde
 it.each([
   ['office-writer reporting only office-docx', 'office-writer', ['office-docx']],
   ['a named id without an OFFICE_SKILLS row', 'office-extra', ['office-docx', 'official-writing']],
+  [
+    'office-writer reporting a Skill beyond its row',
+    'office-writer',
+    ['office-docx', 'official-writing', 'proofreading'],
+  ],
 ])('rejects %s', (_name, id, names) => {
   expect(() => {
     assertManagedPolicyRuntime(officeSkills(id, names), namedOffice(id));
