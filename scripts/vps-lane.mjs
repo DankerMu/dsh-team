@@ -4,6 +4,8 @@
 // staging directory, runs install/build, custody `pnpm test:docker`, then `pnpm test:deploy`,
 // fences the host before and after, and records everything in .run/vps-lane/<label>/.
 // It never removes, stops or cancels anything remotely; a transport failure is never a verdict.
+// SIGINT, SIGTERM or SIGHUP stops the lane: before the remote start it clears the run, after it
+// marks the run failed; a repeat more than REPEAT_MS later keeps its default action.
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import {
@@ -17,9 +19,10 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
+import { constants } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { setTimeout as delay } from 'node:timers/promises';
+import { setImmediate as immediate, setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { buildImages, ROLES } from './vps-lane-build.mjs';
 import { postLane } from './vps-lane-post.mjs';
@@ -91,6 +94,25 @@ const FENCE_MS = 3_600_000;
 const TRANSFER_MS = 10_800_000;
 const TRANSFER_OVERRIDE = 'DSH_TEAM_LANE_TRANSFER_MS';
 const UNIT_DONE = new Set(['dead', 'exited', 'failed']);
+const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+// Under pnpm a terminal Ctrl-C arrives twice: through the process group and forwarded by pnpm a
+// few ms later. A repeat within this window is the same interrupt.
+const REPEAT_MS = 1000;
+// Aborted, with the signal's name as reason, by the first of SIGNALS; nothing else touches it.
+const interruption = new AbortController();
+const interrupt = interruption.signal;
+let interruptedAt = 0;
+
+/** The first signal aborts; one more than REPEAT_MS later restores its default action. */
+function onSignal(name) {
+  if (!interrupt.aborted) {
+    interruptedAt = Date.now();
+    interruption.abort(name);
+  } else if (Date.now() - interruptedAt > REPEAT_MS) {
+    for (const signal of SIGNALS) process.off(signal, onSignal);
+    process.kill(process.pid, name);
+  }
+}
 
 const log = (message) =>
   process.stdout.write(`${new Date().toISOString().slice(11, 19)} ${message}\n`);
@@ -114,6 +136,18 @@ function override(name) {
   return Number(value);
 }
 const queryMs = () => override(QUERY_OVERRIDE) ?? SSH_MS;
+
+// Whether a signal arrived; one sent during a spawnSync is dispatched only by the event loop's
+// poll phase, which always runs between a timer and the next immediate.
+async function interrupted() {
+  await delay(0);
+  await immediate();
+  return interrupt.aborted;
+}
+/** Stops before the next remote step once a signal arrived, even one sent during a spawnSync. */
+async function checkpoint() {
+  if (await interrupted()) throw interrupt.reason;
+}
 
 function readPins(root, sha) {
   const show = (path) =>
@@ -200,14 +234,17 @@ function admit(args) {
 }
 
 const save = (lane) => writeSummary(lane.dir, lane.summary);
-const wait = (lane, seconds) => delay(lane.interval ?? seconds * 1000);
-const ssh = (command, options = {}) =>
-  spawnSync('ssh', [...SSH, HOST, command], {
+const wait = (lane, seconds) =>
+  delay(lane.interval ?? seconds * 1000, undefined, { signal: interrupt });
+const ssh = (command, options = {}) => {
+  interrupt.throwIfAborted();
+  return spawnSync('ssh', [...SSH, HOST, command], {
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
     timeout: queryMs(),
     ...options,
   });
+};
 const remote = (lane, operation, ...args) =>
   [q(lane.node), q(`${lane.remoteRoot}/vps-lane-remote.mjs`), operation, ...args.map(q)].join(' ');
 
@@ -309,6 +346,7 @@ async function preUpload(lane) {
     build: lane.build,
     tags: Object.fromEntries(ROLES.map((role) => [role, `dsh-team-test-${run}:${role}`])),
     labels: { 'dsh-team.test-run': run, 'dsh-team.source-sha': lane.sha },
+    signal: interrupt,
   });
   lane.summary.images = images;
   capture('git', ['bundle', 'create', join(lane.build, 'source.bundle'), lane.branch], {
@@ -335,6 +373,7 @@ async function send(lane) {
   for (let made = 0; ; made += 1) {
     const next = scpAttempt({ made, deadline, now: Date.now() });
     if (next.stop) throw stop('upload', `${reason} (${next.stop})`);
+    await checkpoint();
     const sent = spawnSync(
       'scp',
       ['-q', ...SSH, ...UPLOADS, 'hashes.json', `${HOST}:${lane.remoteRoot}/`],
@@ -349,6 +388,7 @@ async function send(lane) {
 }
 
 async function upload(lane) {
+  await checkpoint();
   const staging = `${lane.home}/.local/share/dsh-team/verify`;
   lane.remoteRoot = `${staging}/${lane.label}-${randomBytes(4).toString('hex')}`;
   lane.summary.remoteRoot = lane.remoteRoot;
@@ -358,6 +398,7 @@ async function upload(lane) {
   if (made.status !== 0) throw stop('upload', tail(made.stderr) || 'staging directory not created');
   log(`upload to ${HOST}:${lane.remoteRoot}`);
   await send(lane);
+  await checkpoint();
   const prepared = ssh(remote(lane, 'prepare', lane.remoteRoot, lane.sha), { timeout: PREPARE_MS });
   if (prepared.status !== 0)
     throw stop('prepare', tail(prepared.stderr) || `exit ${String(prepared.status)}`);
@@ -376,6 +417,7 @@ function fetchText(lane, name) {
 async function runUnit(lane, kind, steps) {
   const name = `dsh-team-lane-${lane.label}-${kind}-${randomBytes(3).toString('hex')}`;
   log(`remote ${steps.join('+')} in user unit ${name}`);
+  await checkpoint();
   const started = ssh(remote(lane, 'unit', lane.remoteRoot, lane.sha, name, ...steps));
   // A transport failure may follow a started unit; its deterministic name is polled either way.
   if (started.status !== 0 && !transport(started))
@@ -421,6 +463,7 @@ async function installAndBuild(lane) {
 
 async function launchCustody(lane) {
   log('start custody pnpm test:docker with one observing SSH');
+  await checkpoint();
   const deadline = Date.now() + LAUNCH_MS;
   const child = spawn('ssh', [...SSH, HOST, remote(lane, 'launch', lane.remoteRoot, lane.sha)], {
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -439,6 +482,8 @@ async function launchCustody(lane) {
     });
     child.once('close', () => resolve(undefined));
     child.once('close', () => clearTimeout(timer));
+    // Interrupted: stop waiting; the observer is closed as usual and custody keeps running.
+    interrupt.addEventListener('abort', () => resolve(undefined), { once: true });
   });
   return { child, start, deadline, stderr: () => tail(stderr) };
 }
@@ -452,7 +497,9 @@ async function recordedStart(lane, observer) {
   const { child } = observer;
   // After a transport loss the remote helper may still be inside custody start: let its bound pass.
   if (child.exitCode === null || child.exitCode === 255)
-    await delay(lane.interval ?? Math.max(0, observer.deadline - Date.now()));
+    await delay(lane.interval ?? Math.max(0, observer.deadline - Date.now()), undefined, {
+      signal: interrupt,
+    });
   const text = await poll(lane, 'custody-start.json read', () => {
     const result = ssh(`cat ${q(`${lane.remoteRoot}/custody-start.json`)}`);
     if (result.status === 0) return { value: result.stdout };
@@ -499,6 +546,7 @@ function custodyStatus(lane, invocation) {
 async function fetchStdout(lane, invocation) {
   const file = join(lane.dir, 'custody-stdout.log');
   const fetched = await poll(lane, 'custody stdout fetch', () => {
+    interrupt.throwIfAborted();
     const output = openSync(file, 'w', 0o600);
     const result = spawnSync(
       'ssh',
@@ -611,7 +659,22 @@ function complete(lane) {
   return failed.length ? 1 : 0;
 }
 
+/** The refusal for an interrupted run, exit 128 plus the signal number, and its failure record. */
+function interruptedRun(lane) {
+  const signal = interrupt.reason;
+  const what = lane.remoteStarted
+    ? `after the remote start; summary marked failed, nothing remote stopped (staging ${lane.remoteRoot})`
+    : `before upload; this run's images and build directory removed, label ${lane.label} is free`;
+  const refusal = new LaneRefusal(
+    `interrupted by ${signal} ${what}`,
+    128 + constants.signals[signal],
+  );
+  const reason = `${signal}; remote units and custody keep running`;
+  return Object.assign(refusal, { step: 'interrupted', reason });
+}
+
 async function runLane(args) {
+  for (const name of SIGNALS) process.on(name, onSignal);
   const lane = admit(args);
   try {
     await preUpload(lane);
@@ -622,17 +685,20 @@ async function runLane(args) {
     }
     await installAndBuild(lane);
     if (await custody(lane)) await deployAndFence(lane);
+    await checkpoint();
     return complete(lane);
   } catch (error) {
+    // A signal decides, whatever failed after it: a child it stopped, or the abort itself.
+    const fault = (await interrupted()) ? interruptedRun(lane) : error;
     if (!lane.remoteStarted) {
       rmSync(lane.dir, { recursive: true, force: true });
-      throw error;
+      throw fault;
     }
     lane.summary.state = 'failed';
-    lane.summary.failure = { step: error.step ?? 'lane', reason: error.reason ?? error.message };
+    lane.summary.failure = { step: fault.step ?? 'lane', reason: fault.reason ?? fault.message };
     save(lane);
     writeFileSync(join(lane.dir, 'summary.txt'), summaryText(lane.summary));
-    throw error;
+    throw fault;
   }
 }
 

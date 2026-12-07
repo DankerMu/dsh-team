@@ -111,6 +111,8 @@ Evidence files in the gitignored `.run/vps-lane/<label>/`:
 
 Label reuse: a failure before the first remote write (pins, toolchain, owned resources, build, disk) removes the whole run directory, so the same label can start again. From the remote staging `mkdir` on, the directory and its `summary.json` stay. Any existing run directory, whether live, completed or failed after upload, refuses the label; use a new one.
 
+Interruption: the first SIGINT, SIGTERM or SIGHUP stops the lane at its next wait, SSH call or remote start; one that arrives during an SSH or scp call takes effect when that call returns, at once when the same Ctrl-C also stopped it. Before the remote staging `mkdir`, the lane stops its image builds, waits for them to exit, removes this run's tags and run directory and exits 128 plus the signal number (`interrupted by SIGINT before upload; …, label <label> is free`). From that `mkdir` on, the summary is marked `failed` with step `interrupted`, nothing remote is stopped (units and custody keep running in the named staging) and the label stays spent. A repeat within 1 s, such as the copy pnpm forwards after the terminal's Ctrl-C, is the same interrupt; a second signal more than 1 s later takes its default action and skips this cleanup. BuildKit may still finish exporting a build whose client was killed, leaving a local image labelled `dsh-team.test-run=<run>`; the operator removes it with `docker image rm`.
+
 Pass criteria. `lane:vps` exits 0, and `lane:vps:post` publishes, only when all of the following hold. Post recomputes them from the raw facts in `summary.json` and never trusts a stored verdict.
 
 - `lane-state`: the run reached `completed`.

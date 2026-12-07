@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { expect, it } from 'vitest';
 import { ROLES } from '../../scripts/vps-lane-build.mjs';
 import { diskRefusal, scpAttempt, stepReason } from '../../scripts/vps-lane-record.mjs';
@@ -9,10 +10,12 @@ import {
   CASE_MS,
   dockerCalls,
   expectNoRemoteMutation,
+  interrupt,
   isLocalImageCall,
   ownImages,
   pnpmCalls,
   run,
+  sshCommands,
   summary,
   tools,
   useLanes,
@@ -354,6 +357,157 @@ it(
       /^lane:vps: saved layer unreadable: platform blob sha256:[a-f0-9]{64}: \S/,
     );
     expectNothingLeft(lane, 'cut');
+  },
+  CASE_MS,
+);
+
+const held = (lane: World, name: string) => existsSync(join(lane.state, name));
+// A held fake build outlives its lane by at most its 20 s hold; CASE_MS leaves room for it.
+const SETTLE_MS = 30_000;
+/** Polls `ready` every 20 ms, failing after SETTLE_MS; a terminated held build ends this way. */
+async function until(ready: () => boolean) {
+  for (let waited = 0; !ready(); waited += 20) {
+    if (waited > SETTLE_MS) throw new Error('condition not reached');
+    await delay(20);
+  }
+}
+const before = (signal: string, label: string) =>
+  `lane:vps: interrupted by ${signal} before upload; this run's images and build directory removed, label ${label} is free\n`;
+
+it(
+  'a SIGINT during the build stops every build child before removing its tags, then the run',
+  async () => {
+    const lane = await fixture();
+    await lane.scenario((scenario) => {
+      scenario.buildHold = { role: 'user', linger: 2 };
+    });
+
+    const result = await interrupt(lane, 'stopped', {
+      signal: 'SIGINT',
+      when: () => held(lane, 'build-held') && ownImages(lane).length === 2,
+    });
+    await until(() => !held(lane, 'build-terminated') || held(lane, 'build-closed'));
+
+    expect(result.stderr).toBe(before('SIGINT', 'stopped'));
+    expect(result.status).toBe(130);
+    expect(held(lane, 'build-terminated')).toBe(true);
+    expectNothingLeft(lane, 'stopped');
+  },
+  CASE_MS,
+);
+
+it(
+  'a SIGINT pnpm forwards right after the process-group Ctrl-C is the same interrupt',
+  async () => {
+    const lane = await fixture();
+    await lane.scenario((scenario) => {
+      scenario.buildHold = { role: 'user', linger: 2 };
+    });
+    const signal = 'SIGINT';
+
+    const result = await interrupt(
+      lane,
+      'doubled',
+      { signal, group: true, when: () => held(lane, 'build-held') && ownImages(lane).length === 2 },
+      { signal, when: () => true },
+    );
+
+    expect(result.stderr).toBe(before('SIGINT', 'doubled'));
+    expect(result.status).toBe(130);
+    expectNothingLeft(lane, 'doubled');
+  },
+  CASE_MS,
+);
+
+// The lane's window in which a repeated signal is the same interrupt, plus a margin.
+const REPEAT_MS = 1000 + 200;
+
+it(
+  'a second SIGINT more than 1 s after the first keeps its default action and ends the lane',
+  async () => {
+    const lane = await fixture();
+    await lane.scenario((scenario) => {
+      scenario.buildHold = { role: 'user', linger: 20 };
+    });
+    const signal = 'SIGINT';
+    // When the first signal was sent; the second waits for the window to pass.
+    let first = Infinity;
+    const building = () => held(lane, 'build-held') && ownImages(lane).length === 2;
+
+    const result = await interrupt(
+      lane,
+      'twice',
+      { signal, when: () => building() && (first = Date.now()) > 0 },
+      { signal, when: () => held(lane, 'build-terminated') && Date.now() - first > REPEAT_MS },
+    );
+    await writeFile(join(lane.state, 'build-release'), '');
+    await until(() => !held(lane, 'build-terminated') || held(lane, 'build-closed'));
+
+    expect(result.signal).toBe('SIGINT');
+    expect(summary(lane, 'twice').state).toBe('running');
+  },
+  CASE_MS,
+);
+
+it.each([
+  ['SIGHUP to the process group kills', 'printf', 'SIGHUP', true, 129],
+  ['SIGINT to the lane alone outlasts', 'df -Pk', 'SIGINT', false, 130],
+  ['SIGTERM to the lane alone outlasts', 'printf', 'SIGTERM', false, 143],
+] as const)(
+  'a %s a remote query before the upload and removes the run',
+  async (_name, query, signal, group, status) => {
+    const lane = await fixture();
+    await writeFile(join(lane.state, 'ssh-delay'), `${group ? '20' : '5'} ${query}`);
+
+    const result = await interrupt(lane, 'query', {
+      signal,
+      group,
+      when: () => !held(lane, 'ssh-delay'),
+    });
+
+    expect(result.stderr).toBe(before(signal, 'query'));
+    expect(result.status).toBe(status);
+    expectNothingLeft(lane, 'query');
+  },
+  CASE_MS,
+);
+
+it.each([
+  ['the staging mkdir', 'ssh-delay', '5 umask 077', ' prepare ', 0, '1'],
+  ['the upload', 'scp-delay', '5', ' prepare ', 1, '1'],
+  ['the step record read', 'ssh-delay', '5 steps.jsonl', ' launch ', 1, '1'],
+  // A long poll interval: only an abortable wait lets the lane notice the signal.
+  ['a running unit', '', '', ' launch ', 1, '600000'],
+] as const)(
+  'a SIGINT during %s after the remote start marks the run failed and stops nothing remote',
+  async (_name, holdFile, holdText, absent, scps, interval) => {
+    const lane = await fixture({ interval });
+    if (holdFile) await writeFile(join(lane.state, holdFile), holdText);
+    await lane.scenario((scenario) => {
+      scenario.hang = holdFile ? {} : { install: 8 };
+    });
+
+    const result = await interrupt(lane, 'late', {
+      signal: 'SIGINT',
+      when: (stdout) =>
+        holdFile
+          ? !held(lane, holdFile)
+          : stdout.includes(' in user unit ') && held(lane, 'hanging'),
+    });
+    const recorded = summary(lane, 'late');
+
+    expect(result.stderr).toBe(
+      `lane:vps: interrupted by SIGINT after the remote start; summary marked failed, nothing remote stopped (staging ${recorded.remoteRoot})\n`,
+    );
+    expect(result.status).toBe(130);
+    expect(recorded.state).toBe('failed');
+    expect(recorded.failure).toEqual({
+      step: 'interrupted',
+      reason: 'SIGINT; remote units and custody keep running',
+    });
+    expect(sshCommands(lane).filter((command) => command.includes(absent))).toEqual([]);
+    expect(tools(lane, 'scp')).toHaveLength(scps);
+    expectNoRemoteMutation(lane);
   },
   CASE_MS,
 );
