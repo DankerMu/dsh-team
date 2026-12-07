@@ -128,8 +128,8 @@ Pass criteria. `lane:vps` exits 0, and `lane:vps:post` publishes, only when all 
 Owned leftovers block every later lane until the operator clears them; the user accepted this (2026-12-06), and the lane never removes them. To clear a refusal:
 
 1. Read the names from the refusal, or from `ownedInventory` in the remote `host-before.json` of a prepare refusal.
-2. Make sure no live run owns them: an active `dsh-team-*` unit or a running custody invocation (`pnpm --silent verify:docker status <invocation>`) is waited for, not removed.
-3. Remove what is left by its exact name (`docker rm`, `docker volume rm`, `docker network rm`, `docker image rm`) on the host, then start the lane again, under a new label after a prepare refusal.
+2. Make sure no live run owns them: an active `dsh-team-*` unit or a running custody invocation (`pnpm --silent verify:docker status <invocation>`) is waited for, not removed. A unit whose run is abandoned (its lane or invocation has ended and it never exits) is stopped by its exact name with `systemctl --user stop <unit>`.
+3. Remove what is left by its exact name, or for `labelledImages` by the listed image ID (`docker rm`, `docker volume rm`, `docker network rm`, `docker image rm`) on the host, then start the lane again, under a new label after a prepare refusal.
 
 Post refuses, naming the failed criterion, before any write. It also refuses, before any write, a PR head other than the summary head, a `gh` identity the evidence gate (`platform/test/docker-evidence.ts`) would not accept, or a body without exactly one `## Runtime evidence` followed by one `## Risk`. The writes then run in order:
 

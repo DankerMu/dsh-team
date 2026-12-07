@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { ownedLeftovers } from '../../scripts/vps-lane-remote.mjs';
@@ -68,6 +69,26 @@ it(
     expect(pnpmCalls(lane, 'install')).toBe(false);
     expect(existsSync(lane.runDir('leftover'))).toBe(false);
     expect(existsSync(join(lane.remote, '.local/share/dsh-team/verify'))).toBe(false);
+    expectNoRemoteMutation(lane);
+  },
+  CASE_MS,
+);
+
+it(
+  'refuses the run when the remote owned-resource listing fails, never reading it as empty',
+  async () => {
+    const lane = await fixture();
+    await writeFile(join(lane.state, 'ssh-fail'), "100000 'docker' 'volume' 'ls'");
+
+    const result = await run(lane, 'unlisted');
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toBe(
+      'lane:vps: remote owned-resource check failed: ssh: connect to host giap-vps port 22: Operation timed out\n',
+    );
+    expect(dockerCalls(lane).filter(isLocalImageCall)).toEqual([]);
+    expect(tools(lane, 'scp')).toEqual([]);
+    expect(existsSync(lane.runDir('unlisted'))).toBe(false);
     expectNoRemoteMutation(lane);
   },
   CASE_MS,
