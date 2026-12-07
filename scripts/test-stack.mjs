@@ -1,9 +1,9 @@
 /** Local full-stack verification entry: prerequisites before any resource, exact-owned retirement. */
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { arch, homedir, platform, tmpdir } from 'node:os';
-import { extname, join } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
 import { createDockerCommands } from '../platform/test/docker-command.ts';
@@ -19,6 +19,7 @@ import {
   DOCUMENT_SERVER_IMAGE,
   STACK_CONFIG_RELATIVE_PATH,
   assessStackPrerequisites,
+  probeFonts,
 } from './test-stack-prerequisites.mjs';
 import { groupSettlesAfterClose } from './trusted-docker-record.mjs';
 
@@ -87,23 +88,6 @@ function probePython() {
 function probeChromium() {
   try {
     return existsSync(chromium.executablePath());
-  } catch {
-    return false;
-  }
-}
-
-const FONT_EXTENSIONS = new Set(['.ttf', '.otf', '.ttc', '.otc']);
-
-/**
- * The operator font directory the delivered compose binds read-only, holding a regular font file
- * in it or a subdirectory; never created here.
- * @param {string} path
- */
-export function probeFonts(path) {
-  try {
-    return readdirSync(path, { recursive: true, withFileTypes: true }).some(
-      (entry) => entry.isFile() && FONT_EXTENSIONS.has(extname(entry.name).toLowerCase()),
-    );
   } catch {
     return false;
   }

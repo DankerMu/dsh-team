@@ -1,4 +1,4 @@
-// Local image build shared by the parent-side VPS lane and the offline package: the three
+// Local image build shared by the parent-side VPS lane and the offline package: the caller's
 // linux/amd64 images from `git archive <sha>`, tagged and labelled as the caller says, saved to
 // OCI archives and checked. Docker runs with the extracted source as cwd and relative paths only.
 import { spawn, spawnSync } from 'node:child_process';
@@ -69,10 +69,10 @@ function exited(child) {
   });
 }
 
-async function buildAll({ source, build, tags, labels }) {
+async function buildAll({ source, build, roles, tags, labels }) {
   const args = buildArguments(source);
   const codes = await Promise.all(
-    ROLES.map((role) => {
+    roles.map((role) => {
       const log = openSync(join(build, `build-${role}.log`), 'w', 0o600);
       const child = spawn(
         'docker',
@@ -93,7 +93,7 @@ async function buildAll({ source, build, tags, labels }) {
       return exited(child);
     }),
   );
-  const failed = ROLES.filter((_role, index) => codes[index] !== 0);
+  const failed = roles.filter((_role, index) => codes[index] !== 0);
   if (failed.length) {
     const tail = readFileSync(join(build, `build-${failed[0]}.log`), 'utf8').slice(-2000);
     throw new LaneRefusal(`image build failed: ${failed.join(', ')}\n${tail}`);
@@ -128,15 +128,16 @@ function checkLayerModes(build, archive, wanted) {
 }
 
 /** Removes only the caller's tags; a tag a failed build never created is already absent. */
-function removeImages(tags) {
-  for (const role of ROLES) spawnSync('docker', ['image', 'rm', tags[role]], { stdio: 'ignore' });
+function removeImages(roles, tags) {
+  for (const role of roles) spawnSync('docker', ['image', 'rm', tags[role]], { stdio: 'ignore' });
 }
 
 /**
- * Builds the three images as `tags[role]` with `labels` (in insertion order), saves them to
- * `<build>/<role>-image.tar` and checks them, then removes those tags on every path. `build` must
- * not exist; it becomes a 0700 directory. The caller sets umask 022 first: extracted source modes
- * follow it. Returns each image's ID and archive sha256.
+ * The keys of `tags` decide which roles are built, in `ROLES` order. Builds each as `tags[role]`
+ * with `labels` (in insertion order), saves it to `<build>/<role>-image.tar` and checks it, then
+ * removes those tags on every path. `build` must not exist; it becomes a 0700 directory. The caller
+ * sets umask 022 first: extracted source modes follow it. Returns each image's ID and archive
+ * sha256.
  */
 export async function buildImages({ root, sha, build, tags, labels }) {
   mkdirSync(build, { mode: 0o700 });
@@ -148,16 +149,21 @@ export async function buildImages({ root, sha, build, tags, labels }) {
   const source = join(build, 'source');
   mkdirSync(source);
   capture('tar', ['-xf', '../source.tar'], { cwd: source });
-  await browserContext(source, join(build, 'browser-context'));
-  for (const base of [source, join(build, 'browser-context')]) {
+  const contexts = [source];
+  const roles = ROLES.filter((role) => Object.hasOwn(tags, role));
+  if (roles.includes('browser')) {
+    await browserContext(source, join(build, 'browser-context'));
+    contexts.push(join(build, 'browser-context'));
+  }
+  for (const base of contexts) {
     const path = unreadable(base);
     if (path)
       throw new LaneRefusal(`build input not world-readable: ${relative(build, join(base, path))}`);
   }
   try {
-    await buildAll({ source, build, tags, labels });
+    await buildAll({ source, build, roles, tags, labels });
     const images = {};
-    for (const role of ROLES) {
+    for (const role of roles) {
       const tag = tags[role];
       const identity = capture('docker', [
         'image',
@@ -175,9 +181,9 @@ export async function buildImages({ root, sha, build, tags, labels }) {
       images[role] = { id, sha256: await sha256File(join(build, `${role}-image.tar`)) };
     }
     for (const [role, wanted] of Object.entries(LAYER_MODES))
-      checkLayerModes(build, `${role}-image.tar`, wanted);
+      if (roles.includes(role)) checkLayerModes(build, `${role}-image.tar`, wanted);
     return images;
   } finally {
-    removeImages(tags);
+    removeImages(roles, tags);
   }
 }

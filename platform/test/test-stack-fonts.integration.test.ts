@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
-import { probeFonts } from '../../scripts/test-stack.mjs';
+import { probeFonts } from '../../scripts/test-stack-prerequisites.mjs';
 
 // The real font prerequisite of `pnpm test:stack` (§51-g); test-stack.integration.test.ts injects it.
 const nested = (name: string) => async (fonts: string) => {

@@ -140,6 +140,18 @@ Boundaries:
 - The docker-proxy fields are read on the host through `docker-proxy-environment.mjs` into the unit and custody environments, never into argv, logs or the summary.
 - The lane never uses `--no-verify`, admin bypass or a skipped check. It does not change custody, CI workflows or `pnpm verify:docker-evidence`.
 
+## Offline package
+
+`pnpm offline:pack <sha>` writes the offline install package of a reviewed commit to the gitignored `.run/offline-pack/dsh-team-<sha12>/` (contract: task 28.2 of `openspec/changes/stage-3-agents-offline-capacity/tasks.md`).
+
+Prerequisites: local Docker Buildx for linux/amd64, network access to pull the Document Server, the licensed fonts in `assets/fonts/`, and disk for three image archives. The local `onlyoffice/documentserver:9.4.0` must already exist and carry the pinned index digest `PIN` in `scripts/offline-pack.mjs` (baseline §4).
+
+- Before any write, pull or build it refuses: other than one argument, or anything but a 40-character lowercase sha; a sha that is no commit; `assets/fonts/` without a font file (the `pnpm test:stack` check) or with an entry that is neither a directory nor a regular file; an existing package or `.work` directory; an existing local `dsh-team-platform:<sha12>` or `dsh-team-user:<sha12>`; a missing local `onlyoffice/documentserver:9.4.0`, or one without `PIN`.
+- The source files listed in its `FILES` come from `git archive <sha>`, never the working tree; the fonts come from the running checkout. The script and `FILES` are those of the running checkout, so `<sha>` must contain every listed file.
+- It pulls `onlyoffice/documentserver@<PIN>` for linux/amd64 and saves the local tag, then builds the platform and user images tagged `dsh-team-platform:<sha12>` and `dsh-team-user:<sha12>` with the shared lane build. Each archive must hold one image manifest (attestations aside), tagged exactly as `images.json` records, for linux/amd64.
+- It writes `images.json` and `manifest.sha256` from the archives and files, sets the modes (directories and `deploy/*.sh` 0755, the rest 0644) and runs the package's own `deploy/import.sh --verify-only` before moving it into place.
+- The only local tags it removes are its own two package tags; it never creates, removes or retags a Document Server tag. Any failure after the claim removes the `.work` directory, and no package directory appears.
+
 ## DSH browser runtime, images and verification-host prerequisites
 
 The DSH browser lane (`pnpm test:docker`, `pnpm test:model`, `pnpm probe:dsh-api`, `pnpm probe:first-run`) requires trusted Linux amd64, a nonroot driver and the local default Docker daemon with ordinary UID mapping and support for `com.docker.network.bridge.gateway_mode_ipv4=isolated`. Rootless/userns Docker, remote Docker contexts and unqualified Docker Desktop namespace/Unix-socket sharing are unsupported, not reasons to fall back. `CHROME_BIN` must select the executable inside the complete pinned CfT `chrome-headless-shell-linux64` distribution (version: `CHROME_VERSION` in `scripts/probe-browser-runtime.mjs`), not an arbitrary browser or PATH lookup. Root commands provision and qualify `images/browser-verification` once per invocation, outside navigation budgets, capture immutable image/Chrome identities, and provide Debian open-licensed CJK fonts without host font/library mounts or production-image changes.

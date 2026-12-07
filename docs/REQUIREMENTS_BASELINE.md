@@ -68,7 +68,7 @@ RAGFlow 密钥不适用 D7：任务书 9.4 是固定要求，密钥留在平台�
 | DSH | `@deepseek-ai/dsh@0.2.1-rc.2`（npm 发行版，不以 `resource/deepseek-harness` 的源码为准；阶段 1 交付于 0.2.0-rc.2，D24） |
 | 侧栏插件 | `dsh-better-sidebar@0.28.0`，带一个构建期补丁（见分析 3.5；0.28.0 的 `HOST_OWNED_EXTS` 仍包含 docx/xlsx/pptx） |
 | Office 插件 | `dsh-sidebar-onlyoffice@0.2.0`，带一个构建期补丁：文件令牌密钥改为每实例随机值，替换源码中的公开常量（防止借 Document Server 跨用户取文件） |
-| Document Server | `onlyoffice/documentserver:9.4.0` |
+| Document Server | `onlyoffice/documentserver:9.4.0`；离线包按它在 Docker Hub 上的 OCI index 摘要 `sha256:e3da62a847b9a5d51a11f73cfea1d9c13c3be3809614490d4edddcf01dcf919b` 拉取 amd64 内容（`scripts/offline-pack.mjs` 的 `PIN`） |
 | RAGFlow 接口 | v1.0.0-rc2 的 `/api/v1`（2026-10-28 修订；分析 3.4 的实测基于 v1.0.0-rc1，阶段 2 在本机通道上按 rc2 复核） |
 
 升级任何一项都要重跑对应的验证。
