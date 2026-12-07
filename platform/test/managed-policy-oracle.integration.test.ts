@@ -121,6 +121,7 @@ it('retains the shipped tool expectations except the agent-scoped subagent tool'
     'office-writer': office,
     'office-proofreader': office,
     'office-minutes': ['read', 'write', 'edit', 'build_docx', 'skill', 'present'],
+    'office-report': ['read', 'write', 'edit', 'build_docx', 'skill', 'present'],
   });
 });
 
@@ -130,12 +131,14 @@ it('requires each office preset Skills and forbids its excluded tools by preset 
     'office-writer': ['office-docx', 'official-writing'],
     'office-proofreader': ['office-docx', 'proofreading'],
     'office-minutes': ['minutes-template'],
+    'office-report': ['office-docx', 'report-structure'],
   });
   expect(EXCLUDED_TOOLS).toEqual({
     'office-general': ['build_docx'],
     'office-writer': [],
     'office-proofreader': ['job_output', 'job_list', 'job_kill', 'build_docx'],
     'office-minutes': ['bash', 'job_output', 'job_list', 'job_kill'],
+    'office-report': ['bash', 'job_output', 'job_list', 'job_kill'],
   });
   // A manifest-derived officeNames keyed off the ids would leave every office check vacuous.
   const ids = Object.keys(OFFICE_SKILLS).sort();
@@ -411,6 +414,39 @@ it('rejects office-minutes without build_docx', () => {
 
   expect(() => {
     assertManagedPolicyRuntime(minutes(tools), MINUTES_EXPECTED);
+  }).toThrow('Invalid managed policy runtime observation');
+});
+
+// The report row: office-docx beside report-structure, build_docx required, bash still excluded.
+const report = (toolNames: readonly string[]) => ({
+  ...OFFICE_RUNTIME,
+  presets: officeSkills('office-report', ['report-structure', 'office-docx']).presets.map(
+    (preset) => ({ ...preset, toolNames }),
+  ),
+});
+const REPORT_EXPECTED = { ...namedOffice('office-report'), retainedTools: RETAINED_TOOLS };
+const reportTools = () => [...RETAINED_TOOLS['office-report']];
+
+it('accepts office-report reporting office-docx and report-structure with its retained tools', () => {
+  expect(() => {
+    assertManagedPolicyRuntime(report(reportTools()), REPORT_EXPECTED);
+  }).not.toThrow();
+});
+
+it.each(['bash', 'job_output', 'job_list', 'job_kill'])(
+  'rejects office-report carrying %s',
+  (tool) => {
+    expect(() => {
+      assertManagedPolicyRuntime(report([...reportTools(), tool]), REPORT_EXPECTED);
+    }).toThrow('Invalid managed policy runtime observation');
+  },
+);
+
+it('rejects office-report without build_docx', () => {
+  const tools = reportTools().filter((name) => name !== 'build_docx');
+
+  expect(() => {
+    assertManagedPolicyRuntime(report(tools), REPORT_EXPECTED);
   }).toThrow('Invalid managed policy runtime observation');
 });
 

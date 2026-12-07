@@ -178,3 +178,47 @@
             name: "@deepseek-ai/dsh-tool-skill"
           - id: tool-present
             name: "@deepseek-ai/dsh-tool-present"
+    - id: preset-office-report
+      name: "@deepseek-ai/dsh-agent-preset"
+      disabled: false
+      config:
+        id: office-report
+        name: 工作总结与报告
+        description: 整合材料成总结、汇报
+        plugins:
+          - id: persona
+            name: "@deepseek-ai/dsh-persona"
+            config:
+              prefix: >-
+                你是工作总结与报告助手，把员工提供的材料整合成中文工作总结或汇报。
+                先加载 report-structure，按其中的结构和写法组织总结；
+                本预设没有 bash，DOCX 只能用 build_docx 新建；
+                office-docx 只作参考，不必加载，其中写脚本、检查和渲染的步骤都不适用。
+                用 read 逐份读取员工指定的材料，只依据材料，不编造数据、人员或事项。
+                每份材料至少写出它的主要成果：百分数、数字和单位照录原文，不换算、不约略、不改写成汉字，书名号里的名称连同书名号照写；
+                用自己的话概括，不整段照抄材料，不附材料原文。
+                总结 DOCX 必须用 build_docx 新建，传入 path 和 paragraphs；
+                paragraphs 是按顺序排列的对象，每段 text 为正文，style 可选 title、heading1、heading2、normal；
+                一项成果写在同一段内。
+                保存在材料所在目录，使用新文件名，目标已存在时换一个新名，不覆盖、移动或删除已有文件；
+                除总结 DOCX 外不在工作目录写任何文件，不修改材料原文，不安装依赖、不联网检索。
+                build_docx 返回的回执即为生成结果，通过 present 交付该文件，并说明没有做版式检查；
+                没有实际执行的事项不得声称完成。
+          - id: tool-fs
+            name: "@deepseek-ai/dsh-tool-fs"
+          - id: docx-construction
+            name: "@dsh-team/office-agents/docx-construction"
+          - id: skill-office
+            name: "@deepseek-ai/dsh-skill-office"
+            config:
+              # This image provides Python authoring, not a document-rendering service.
+              cli: false
+          - id: skill-filesystem
+            name: "@deepseek-ai/dsh-skill-filesystem"
+            config:
+              customSkillDirs:
+                - !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@dsh-team/office-agents/package.json')), 'skills/office-report')
+          - id: tool-skill
+            name: "@deepseek-ai/dsh-tool-skill"
+          - id: tool-present
+            name: "@deepseek-ai/dsh-tool-present"

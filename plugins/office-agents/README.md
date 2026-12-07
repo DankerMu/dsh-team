@@ -6,7 +6,8 @@ capabilities, delegates writing and checks results; writer drafts Chinese
 notices, requests, explanations and materials; proofreader lists wording,
 structure, format and internal-consistency problems without changing the
 original; minutes turns a meeting's text record into minutes with topics,
-conclusions, owners and action items. Existing built-in presets remain
+conclusions, owners and action items; report combines the employee's materials
+into a work summary or briefing. Existing built-in presets remain
 available; explicitly selected presets and existing user volumes are preserved.
 
 ## Presets
@@ -17,6 +18,7 @@ available; explicitly selected presets and existing user volumes are preserved.
 | `office-writer`      | 公文与材料写作 | file operations, shell, native job controls, `build_docx`, skill loading, file delivery | `office-docx`, `official-writing` | `skills/shared`             |
 | `office-proofreader` | 材料校对       | file operations, shell, skill loading, file delivery                                    | `office-docx`, `proofreading`     | `skills/office-proofreader` |
 | `office-minutes`     | 会议纪要       | file operations, `build_docx`, skill loading, file delivery                             | `minutes-template`                | `skills/office-minutes`     |
+| `office-report`      | 工作总结与报告 | file operations, `build_docx`, skill loading, file delivery                             | `office-docx`, `report-structure` | `skills/office-report`      |
 
 General's `subagent` uses the native spawn provider. No preset declares web
 search/fetch. Runtime schemas—not a second hand-maintained tool catalog—are the
@@ -27,6 +29,8 @@ Each preset whose Skills list `office-docx` mounts that released skill with
 Office CLI rendering disabled, using the image's Python/python-docx; every preset
 mounts the bundle Skills of its row. Minutes has no bash tool, so it neither mounts
 `office-docx` nor reopens its DOCX: the `build_docx` receipt is its result.
+Report mounts `office-docx` but has no bash tool, so that skill is reference
+only and its DOCX is written through `build_docx`.
 Ordinary user/project skill discovery remains available. No document renderer
 or RAGFlow integration is introduced.
 
@@ -212,12 +216,13 @@ Linux amd64 Docker and `CHROME_BIN` browser runtime. The real-provider credentia
 is supplied through `DMXAPI_KEY` in the trusted verification environment, never
 through a browser, command argument or committed file.
 
-| Preset                           | Acceptance task                                                                        | Command                              | Required result                                                                                                                                                                                                                                                                                                                                                                |
-| -------------------------------- | -------------------------------------------------------------------------------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `office-writer` / 公文与材料写作 | 17.3: manually select writer and request a notice                                      | `pnpm test:model office-writer`      | The actual requested DOCX opens with python-docx and contains the task's title, recipient, matter, sign-off and date; native evidence binds the selected writer to the completed turn.                                                                                                                                                                                         |
-| `office-general` / 综合办公      | 17.4: submit the same natural-language task to general                                 | `pnpm test:model office-writer`      | A genuine native writer child performs successful structured `build_docx` construction for the requested target, correlated with its Session/turn/call and pre-parent-resumption artifact; the final DOCX opens and contains all five task fields. Copying an already completed DOCX alone fails.                                                                              |
-| `office-proofreader` / 材料校对  | 7.1: manually select 材料校对, proofread `待校对.docx`, then ask for an annotated copy | `pnpm test:model office-proofreader` | Round 1: every `/data/work` file and its sha256 are unchanged; the turn's `assistant/message` text contains the five planted originals; native history has one successful `proofreading` load. Round 2: exactly one new openable `.docx` whose bytes differ from the original and whose non-empty paragraphs contain every original paragraph in order; other files unchanged. |
-| `office-minutes` / 会议纪要      | 7.2: manually select 会议纪要 and turn `会议记录.txt` into minutes                     | `pnpm test:model office-minutes`     | One turn adds exactly one `.docx` to `/data/work` and changes nothing else; it opens with python-docx as uid 1001 and matches a successful `build_docx` receipt's path and sha256; each of the four action items has a paragraph naming no other item whose first attendee after 责任人 is its owner; native history has a successful `minutes-template` load.                 |
+| Preset                           | Acceptance task                                                                        | Command                              | Required result                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| -------------------------------- | -------------------------------------------------------------------------------------- | ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `office-writer` / 公文与材料写作 | 17.3: manually select writer and request a notice                                      | `pnpm test:model office-writer`      | The actual requested DOCX opens with python-docx and contains the task's title, recipient, matter, sign-off and date; native evidence binds the selected writer to the completed turn.                                                                                                                                                                                                                                                 |
+| `office-general` / 综合办公      | 17.4: submit the same natural-language task to general                                 | `pnpm test:model office-writer`      | A genuine native writer child performs successful structured `build_docx` construction for the requested target, correlated with its Session/turn/call and pre-parent-resumption artifact; the final DOCX opens and contains all five task fields. Copying an already completed DOCX alone fails.                                                                                                                                      |
+| `office-proofreader` / 材料校对  | 7.1: manually select 材料校对, proofread `待校对.docx`, then ask for an annotated copy | `pnpm test:model office-proofreader` | Round 1: every `/data/work` file and its sha256 are unchanged; the turn's `assistant/message` text contains the five planted originals; native history has one successful `proofreading` load. Round 2: exactly one new openable `.docx` whose bytes differ from the original and whose non-empty paragraphs contain every original paragraph in order; other files unchanged.                                                         |
+| `office-minutes` / 会议纪要      | 7.2: manually select 会议纪要 and turn `会议记录.txt` into minutes                     | `pnpm test:model office-minutes`     | One turn adds exactly one `.docx` to `/data/work` and changes nothing else; it opens with python-docx as uid 1001 and matches a successful `build_docx` receipt's path and sha256; each of the four action items has a paragraph naming no other item whose first attendee after 责任人 is its owner; native history has a successful `minutes-template` load.                                                                         |
+| `office-report` / 工作总结与报告 | 7.3: manually select 工作总结与报告 and summarize three materials                      | `pnpm test:model office-report`      | One turn adds exactly one `.docx` to `/data/work` and changes nothing else, the three materials keeping their bytes; it opens with python-docx as uid 1001 and matches a successful `build_docx` receipt's path and sha256; each material's key fact appears within one non-empty paragraph; no material is copied whole (each has a line absent from the joined paragraphs); native history has a successful `report-structure` load. |
 
 The writer and general rows use one Agent selection: `pnpm test:model office-writer` runs, in
 the same real-provider lifecycle of `platform/test/managed-model.model.test.ts`,
@@ -241,8 +246,8 @@ env -u DMXAPI_KEY pnpm test:model
 
 Real runs retain sanitized native facts, artifact checks and screenshots under
 `.run/issue82/model-<runId>/`, including `office-docx.json`,
-`office-delegation.json`, `office-proofreader.json`, `office-minutes.json` and
-`browser-health.json`.
+`office-delegation.json`, `office-proofreader.json`, `office-minutes.json`,
+`office-report.json` and `browser-health.json`.
 Successful acceptance needs every selected scenario result, zero browser errors and owned-resource cleanup—not
 merely the existence of an evidence directory. Trusted CI additionally requires
 the approved source-SHA invocation channel and independent retirement; do not
@@ -250,8 +255,8 @@ rerun model acceptance without that authorization.
 
 ## Structured DOCX construction
 
-`@dsh-team/office-agents/docx-construction` mounts in the writer and minutes
-presets only, including manually selected writer Sessions. `build_docx` accepts only
+`@dsh-team/office-agents/docx-construction` mounts in the writer, minutes and
+report presets only, including manually selected writer Sessions. `build_docx` accepts only
 `{path, paragraphs: [{text, style?}]}`; styles are `title`, `heading1`,
 `heading2` and `normal` (omitted style means normal). Unknown root/paragraph
 properties, completed-document bytes, source-document passthrough and model
@@ -265,7 +270,7 @@ Relative paths resolve against the calling Session's cwd. Parent directories
 must exist. Traversal, outside destinations, symlinks, directories and all
 existing destinations fail explicitly; this operation is create-only.
 Existing-document editing remains available through ordinary tools and the
-released `office-docx` skill in the presets that mount it (not minutes). Do not delete user materials to bypass a
+released `office-docx` skill in the presets that mount it with bash (not minutes or report). Do not delete user materials to bypass a
 create-only rejection.
 
 The dependency-free plugin validates input and performs read-only path
