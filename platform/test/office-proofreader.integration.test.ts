@@ -100,6 +100,7 @@ const after = (...entries: { path: string; kind: string }[]) => ({ after: files(
 const CHANGED = { ...ORIGINAL, sha256: 'c'.repeat(64) };
 it.each([
   ['the writer preset', 'preset', records(review(undefined, 'office-writer'))],
+  ['two selections', 'preset', records([review()[0] ?? {}, ...review()])],
   ['a cancelled turn', 'turn', records(review(said(ANSWER + REST, 'cancelled')))],
   ['another prompt', 'turn', records(review(turn(1, COPY_PROMPT, ANSWER + REST)))],
   ['one error unnamed', 'findings', records(review(said(ANSWER + REST.replace('布署', ''))))],
@@ -112,6 +113,7 @@ it.each([
   ['no original', 'original', { before: files(), after: files() }],
   ['an original directory', 'original', { before: files({ path: ORIGINAL.path, kind: 'dir' }) }],
   ['a new script', 'workspace', after(ORIGINAL, { ...COPY, path: 'read.py' })],
+  ['a deleted original', 'workspace', after()],
   ['a changed original', 'workspace', after(CHANGED)],
 ])('rejects a first round with %s', (_name, code, change) => {
   expect(() => proofreadReview({ ...REVIEW, ...change })).toThrow(`office-proofreader-${code}`);
@@ -148,6 +150,7 @@ it('accepts a second round adding one annotated DOCX that keeps every original p
 });
 
 const swapped = [0, 1, 3, 2, 4, 5, 6].map((index) => PROOF_PARAGRAPHS[index]);
+const SAME = { ...COPY, sha256: ORIGINAL.sha256 };
 const copy = (change: object) => ({ copy: { ...PARSED, ...change } });
 it.each([
   ['the writer preset', 'turn', records(both('office-writer'))],
@@ -155,13 +158,15 @@ it.each([
   ['one round only', 'turn', records(review())],
   ['no new file', 'workspace', after(ORIGINAL)],
   ['two new files', 'workspace', after(ORIGINAL, COPY, { ...COPY, path: 'x.docx' })],
+  ['a moved original', 'workspace', after(COPY)],
   ['a new file that is not DOCX', 'workspace', after(ORIGINAL, { ...COPY, path: '批注.txt' })],
   ['a new directory', 'workspace', after(ORIGINAL, { path: COPY.path, kind: 'dir' })],
   ['a changed original', 'workspace', after(CHANGED, COPY)],
   ['an unreadable copy', 'copy', { copy: { status: 'unreadable', path: PARSED.path, uid: 1001 } }],
   ['a copy of another path', 'copy', copy({ path: '/data/work/x.docx' })],
   ['a copy read as root', 'copy', copy({ uid: 0 })],
-  ['the original bytes', 'copy', copy({ sha256: ORIGINAL.sha256 })],
+  ['the original bytes', 'copy', { ...copy({ sha256: SAME.sha256 }), ...after(ORIGINAL, SAME) }],
+  ['a reading of other bytes', 'copy', copy({ sha256: 'd'.repeat(64) })],
   ['an empty document', 'copy', copy({ paragraphs: [] })],
   ['only empty paragraphs', 'copy', copy({ paragraphs: ['', ' '] })],
   ['a missing paragraph', 'copy', copy({ paragraphs: PROOF_PARAGRAPHS.slice(1) })],

@@ -126,10 +126,8 @@ export function proofreadCopy(input: ProofRound & { copyPrompt: string; copy: un
   );
   assert(record(input.copy).status === 'parsed', 'office-proofreader-copy');
   const copy = docxEvidence(input.copy);
-  assert(
-    copy.path === `/data/work/${entry.path}` && copy.uid === 1001 && copy.sha256 !== sha256,
-    'office-proofreader-copy',
-  );
+  assert(copy.path === `/data/work/${entry.path}` && copy.uid === 1001, 'office-proofreader-copy');
+  assert(copy.sha256 === entry.sha256 && copy.sha256 !== sha256, 'office-proofreader-copy');
   let kept = 0;
   for (const text of copy.paragraphs.filter((paragraph) => paragraph.trim() !== ''))
     if (text === PROOF_PARAGRAPHS[kept]) kept += 1;

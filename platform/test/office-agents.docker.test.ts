@@ -68,8 +68,8 @@ it('binds fresh Sessions to both healthy office presets with general as the nati
         const { container_id: id } = record(
           database.prepare('SELECT container_id FROM instances WHERE user_id=?').get(employee.id),
         );
-        const exec = async (script: string) =>
-          record(JSON.parse(await gateway.exec(String(id), script)));
+        if (typeof id !== 'string') throw new Error('Missing proofreading instance');
+        const exec = async (script: string) => record(JSON.parse(await gateway.exec(id, script)));
         const files = async () =>
           fileSetEvidence(
             await exec(officeReadScript(READ_FILE_SET, '/data/work', 'office-files-observer')),
