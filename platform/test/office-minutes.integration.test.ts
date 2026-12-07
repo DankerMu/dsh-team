@@ -331,6 +331,7 @@ it('drives one minutes turn and keeps only the verdict in office-minutes.json', 
   expect(vi.mocked(boundSession).mock.calls.map(([, , preset]) => preset)).toEqual([
     'office-minutes',
   ]);
+  expect(MINUTES_TURN.seeds.map((seed) => seed.code)).toEqual(['office-minutes-record']);
   expect(replies).toEqual([]);
   expect(report).toEqual(minutesReview(ROUND));
 });
