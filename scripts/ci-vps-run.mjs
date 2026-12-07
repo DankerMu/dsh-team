@@ -3,15 +3,27 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, rename, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { MODEL_AGENT_ID } from './model-agents.mjs';
 
-const [sha, ref, rerun] = process.argv.slice(2);
+const [sha, ref, ...options] = process.argv.slice(2);
+let rerun;
+let agents;
+let known = options.length <= 2;
+for (const option of options) {
+  if (rerun === undefined && /^--rerun=[1-9][0-9]*$/.test(option)) rerun = option;
+  else if (agents === undefined && option.startsWith('--agents='))
+    agents = option.slice('--agents='.length).split(',');
+  else known = false;
+}
 if (
+  !known ||
   !/^[a-f0-9]{40}$/.test(sha ?? '') ||
   !/^refs\/heads\/(?:main|codex\/[a-zA-Z0-9/_-]+)$/.test(ref ?? '') ||
-  (rerun !== undefined && !/^--rerun=[1-9][0-9]*$/.test(rerun)) ||
-  process.argv.length > 6
+  (agents !== undefined && !agents.every((id) => MODEL_AGENT_ID.test(id)))
 )
-  throw new Error('Usage: pnpm ci:model <reviewed-full-sha> <full-branch-ref> [--rerun=<run-id>]');
+  throw new Error(
+    'Usage: pnpm ci:model <reviewed-full-sha> <full-branch-ref> [--rerun=<run-id>] [--agents=<id>[,<id>…]]',
+  );
 const rootResult = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' });
 const source = spawnSync('git', ['show', `${sha}:scripts/ci-vps-owner.mjs`], {
   encoding: 'utf8',
@@ -19,11 +31,30 @@ const source = spawnSync('git', ['show', `${sha}:scripts/ci-vps-owner.mjs`], {
 });
 if (rootResult.status !== 0 || source.status !== 0)
   throw new Error('Reviewed operator source unavailable');
+// Only an owner identical to this client binds --agents; an older owner ignores the field.
+const selection = [];
+if (agents !== undefined) {
+  if ((await readFile(new URL('./ci-vps-owner.mjs', import.meta.url), 'utf8')) !== source.stdout)
+    throw new Error(
+      'Reviewed operator source differs from this checkout; --agents needs a checkout of the reviewed SHA',
+    );
+  for (const [file, path] of [
+    ['model-agents.mjs', 'scripts/model-agents.mjs'],
+    ['agents.json', 'plugins/office-agents/agents.json'],
+  ]) {
+    const reviewed = spawnSync('git', ['show', `${sha}:${path}`], {
+      encoding: 'utf8',
+      maxBuffer: 1_048_576,
+    });
+    if (reviewed.status !== 0) throw new Error('Reviewed Agent selection unavailable');
+    selection.push([file, reviewed.stdout]);
+  }
+}
 const repositoryRoot = rootResult.stdout.trim();
 const invocation = randomUUID();
 const local = resolve(repositoryRoot, '.run/ci-model', invocation);
 await mkdir(local, { recursive: true, mode: 0o700 });
-const request = { invocation, sha, ref, rerun, repositoryRoot };
+const request = { invocation, sha, ref, rerun, repositoryRoot, agents };
 const requestFile = join(local, 'request.json');
 const ownerFile = join(local, 'owner.mjs');
 await writeFile(requestFile, JSON.stringify(request), { mode: 0o600, flag: 'wx' });
@@ -37,6 +68,8 @@ await writeFile(join(local, 'probe-browser-receipt.mjs'), receiptSource.stdout, 
   mode: 0o600,
   flag: 'wx',
 });
+for (const [file, text] of selection)
+  await writeFile(join(local, file), text, { mode: 0o600, flag: 'wx' });
 const log = await open(join(local, 'operator.log'), 'wx+', 0o600);
 const env = {};
 for (const name of [

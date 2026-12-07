@@ -12,6 +12,7 @@ import {
 } from '../../scripts/probe-browser-runtime.mjs';
 import { retireAcquisition, stopOwnedUnit } from '../../scripts/ci-vps-units.mjs';
 import { dockerProxyEnvironment } from '../../scripts/docker-proxy-environment.mjs';
+import { MODEL_AGENT_ID } from '../../scripts/model-agents.mjs';
 import { runDockerCommand, selectDockerExecution } from '../../scripts/docker-command.mjs';
 import { admitVpsIdentity } from './ci-vps-identity.ts';
 import type { VpsApproval } from './ci-vps-identity.ts';
@@ -77,7 +78,17 @@ async function privateJson(file: string): Promise<Record<string, unknown>> {
   return value as Record<string, unknown>;
 }
 
-async function approval(): Promise<VpsApproval> {
+/** null runs every case; otherwise a nonempty list of grammar-valid Agent ids. */
+function approvedAgents(agents: unknown): agents is readonly string[] | null {
+  return (
+    agents === null ||
+    (Array.isArray(agents) &&
+      agents.length > 0 &&
+      agents.every((id) => typeof id === 'string' && MODEL_AGENT_ID.test(id)))
+  );
+}
+
+async function approval(): Promise<VpsApproval & { readonly agents: readonly string[] | null }> {
   const directory = await lstat(root);
   if (
     !directory.isDirectory() ||
@@ -99,6 +110,7 @@ async function approval(): Promise<VpsApproval> {
   ])
     if (typeof value[field] !== 'string' || value[field].length === 0)
       throw new Error('Invalid approval');
+  if (!approvedAgents(value.agents)) throw new Error('Invalid approval');
   if (
     value.repository !== 'DankerMu/dsh-team' ||
     typeof value.sha !== 'string' ||
@@ -108,7 +120,7 @@ async function approval(): Promise<VpsApproval> {
   if (typeof value.expiresAt !== 'number' || !Number.isSafeInteger(value.expiresAt))
     throw new Error('Invalid expiry');
   // Every required field is checked above; approval is operator-owned, never an SSH input.
-  return value as unknown as VpsApproval;
+  return value as unknown as VpsApproval & { readonly agents: readonly string[] | null };
 }
 
 type Phase = 'admission' | 'checkout' | 'install' | 'build' | 'driver';
@@ -253,7 +265,7 @@ async function execute() {
 const env={}; for(const name of ['PATH','HOME','TMPDIR','CHROME_BIN','DSH_TEAM_CI_RESOURCE_JOURNAL','DSH_TEAM_CI_INVOCATION','DSH_TEAM_VERIFICATION_IMAGES']) env[name]=process.env[name];
 process.loadEnvFile(${JSON.stringify(join(homedir(), '.config/dsh-team/env'))});
 const key=process.env.DMXAPI_KEY; if(key) env.DMXAPI_KEY=key;
-const r=spawnSync('pnpm',['test:model'],{env,encoding:'utf8',maxBuffer:16777216});
+const r=spawnSync('pnpm',['test:model',...${JSON.stringify(approved.agents ?? [])}],{env,encoding:'utf8',maxBuffer:16777216});
 for(const [stream,text] of [[process.stdout,r.stdout],[process.stderr,r.stderr]]) stream.write(key?(text??'').replaceAll(key,'[REDACTED]'):(text??''));
 process.exit(r.status??1);`;
   const result = spawnSync(process.execPath, ['-e', driver], {
@@ -340,7 +352,7 @@ async function serve() {
   if (final.vpsCleanupComplete !== true || final.exitCode !== 0)
     throw new Error('Execution or cleanup failed');
   process.stdout.write(
-    `${JSON.stringify({ ...identity, sha: approved.sha, command: 'pnpm test:model', exitCode: 0, vpsCleanupComplete: true })}\n`,
+    `${JSON.stringify({ ...identity, sha: approved.sha, command: ['pnpm test:model', ...(approved.agents ?? [])].join(' '), exitCode: 0, vpsCleanupComplete: true })}\n`,
   );
 }
 
