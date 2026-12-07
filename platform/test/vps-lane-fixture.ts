@@ -358,14 +358,12 @@ ${log}
 files=(); while [ $# -gt 0 ]; do case $1 in -o) shift 2;; -*) shift;; *) files+=("$1"); shift;; esac; done
 dest=\${files[\${#files[@]}-1]}; unset 'files[\${#files[@]}-1]'
 [ "\${dest%%:*}" = giap-vps ] || exit 255
-# scp-sleep: each call first sleeps, detached from its pipes, then appends a line to scp-slept.
-if [ -f "${state}/scp-sleep" ]; then
-  sleep "$(cat "${state}/scp-sleep")" < /dev/null > /dev/null 2>&1; echo >> "${state}/scp-slept"
-fi
 if [ -f "${state}/scp-fail" ]; then
   read -r count < "${state}/scp-fail"
   if [ "$count" -gt 0 ]; then echo "$((count - 1))" > "${state}/scp-fail"; echo 'lost connection' >&2; exit 1; fi
 fi
+# scp-hang: a call past the scp-fail count blocks until killed.
+[ -f "${state}/scp-hang" ] && exec sleep 600 < /dev/null > /dev/null 2>&1
 cp "\${files[@]}" "\${dest#giap-vps:}" || exit 1
 if [ -f "${state}/scp-tamper" ]; then printf x >> "\${dest#giap-vps:}/$(cat "${state}/scp-tamper")"; fi
 touch "${state}/uploaded"

@@ -1,8 +1,8 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
-import { diskRefusal } from '../../scripts/vps-lane-record.mjs';
+import { diskRefusal, scpAttempt, stepReason } from '../../scripts/vps-lane-record.mjs';
 import { ownedLeftovers } from '../../scripts/vps-lane-remote.mjs';
 import {
   CASE_MS,
@@ -12,7 +12,6 @@ import {
   ownImages,
   pnpmCalls,
   run,
-  sshCommands,
   summary,
   tools,
   useLanes,
@@ -160,26 +159,38 @@ it('refuses staging that would leave less than max(10 GiB, 15%) free, at the exa
 });
 
 it(
-  'refuses a remote disk too low for this run after the build, before any remote write',
+  "refuses a remote disk short of twice this run's upload, after the build, before any remote write",
   async () => {
     const lane = await fixture();
     const verify = join(lane.remote, '.local/share/dsh-team/verify');
     await mkdir(join(verify, 'old-run-1234abcd'), { recursive: true });
+    expect((await run(lane, 'sized')).status).toBe(0);
+    // The upload of a passed run: every hashed file plus hashes.json; equal-length labels match it.
+    const root = summary(lane, 'sized').remoteRoot;
+    const hashes = JSON.parse(readFileSync(join(root, 'hashes.json'), 'utf8')) as object;
+    const names = [...Object.keys(hashes), 'hashes.json'];
+    const upload = names.reduce((sum, name) => sum + statSync(join(root, name)).size, 0);
+    // 512 bytes short of the 10 GiB floor plus twice the upload: once the upload, or twice it
+    // without the image archives, would fit.
     await lane.scenario((scenario) => {
-      scenario.disk = { sizeKiB: 80 * KIB_PER_GIB, availableKiB: 6 * KIB_PER_GIB };
+      const extra = Math.floor((2 * upload - 512) / 1024);
+      scenario.disk = { sizeKiB: 20 * KIB_PER_GIB, availableKiB: 10 * KIB_PER_GIB + extra };
     });
 
-    const result = await run(lane, 'full');
+    const result = await run(lane, 'short');
 
     expect(result.status).toBe(1);
-    expect(result.stderr).toBe(
-      'lane:vps: remote disk too low: ~/.local/share/dsh-team has 6.0 GiB free of 80.0 GiB; this run needs 0.0 GiB of staging and must leave 12.0 GiB (15%) free; staging directories (never removed by the lane): old-run-1234abcd\n',
+    expect(result.stderr).toMatch(
+      /^lane:vps: remote disk too low: ~\/\.local\/share\/dsh-team has 10\.0 GiB free of 20\.0 GiB; this run needs 0\.0 GiB of staging and must leave 10\.0 GiB \(10 GiB floor\) free; staging directories \(never removed by the lane\): old-run-1234abcd, sized-[a-f0-9]{8}\n$/,
     );
-    expect(dockerCalls(lane).filter(isLocalImageCall)).not.toEqual([]);
+    expect(tools(lane, 'df').map(({ args }) => args)).toEqual([
+      ['-Pk', '.local/share/dsh-team'],
+      ['-Pk', '.local/share/dsh-team'],
+    ]);
     expect(ownImages(lane)).toEqual([]);
-    expect(tools(lane, 'scp')).toEqual([]);
-    expect(existsSync(lane.runDir('full'))).toBe(false);
-    expect(readdirSync(verify)).toEqual(['old-run-1234abcd']);
+    expect(tools(lane, 'scp')).toHaveLength(1);
+    expect(existsSync(lane.runDir('short'))).toBe(false);
+    expect(readdirSync(verify)).toHaveLength(2);
     expectNoRemoteMutation(lane);
   },
   CASE_MS,
@@ -228,6 +239,9 @@ it(
     ]);
     expect(failed).toEqual(['deploy-exit']);
     expect(deploy?.exit).toBeNull();
+    expect(readFileSync(join(lane.runDir('expired'), 'summary.txt'), 'utf8')).toContain(
+      'steps install=0 build=0 test:deploy=SIGTERM\n',
+    );
     expect(steps.filter(({ step }) => step === 'test:deploy')).toEqual([
       expect.objectContaining({ exit: null, signal: 'SIGTERM' }),
     ]);
@@ -256,16 +270,37 @@ it(
   CASE_MS,
 );
 
-it(
-  'uploads with the shared SSH options and retries one failed scp',
-  async () => {
-    const lane = await fixture();
-    await writeFile(join(lane.state, 'scp-fail'), '1');
+it("names only SIGTERM as the unit bound's stop", () => {
+  const stopped = { exit: null, signal: 'SIGTERM' };
+  expect(stepReason('test:deploy', stopped)).toBe('signal SIGTERM (unit bound 3600 s)');
+  expect(stepReason('build', { exit: null, signal: 'SIGKILL' })).toBe('signal SIGKILL');
+  expect(stepReason('build', { exit: 1, signal: null })).toBe('exit 1');
+  expect(stepReason('build', undefined)).toBe('no exit record');
+});
 
-    const result = await run(lane, 'retried');
+it('allows three scp attempts, each bounded by what is left of the one deadline', () => {
+  expect(scpAttempt({ made: 0, deadline: 5000, now: 0 })).toEqual({ timeout: 5000 });
+  expect(scpAttempt({ made: 2, deadline: 5000, now: 4999 })).toEqual({ timeout: 1 });
+  expect(scpAttempt({ made: 3, deadline: 5000, now: 0 })).toEqual({ stop: '3 attempts' });
+  expect(scpAttempt({ made: 1, deadline: 5000, now: 5000 })).toEqual({ stop: '1 attempt' });
+});
+
+it(
+  'uploads with the shared SSH options, retries a failed scp and cuts a hung one at the deadline',
+  async () => {
+    // The first scp fails at once; the second blocks until the 5 s transfer deadline kills it.
+    const lane = await fixture({ transferMs: '5000' });
+    await writeFile(join(lane.state, 'scp-fail'), '1');
+    await writeFile(join(lane.state, 'scp-hang'), '');
+
+    const result = await run(lane, 'deadline');
     const calls = tools(lane, 'scp');
 
-    expect(result.status).toBe(0);
+    expect(result.status).toBe(1);
+    expect(summary(lane, 'deadline').failure).toEqual({
+      step: 'upload',
+      reason: 'spawnSync scp ETIMEDOUT (2 attempts)',
+    });
     expect(calls).toHaveLength(2);
     for (const { args } of calls) {
       expect(args.slice(0, 7)).toEqual([
@@ -275,46 +310,7 @@ it(
       expect(args.filter((arg) => arg.startsWith('BatchMode'))).toHaveLength(1);
     }
     expect(result.stdout).toContain('upload failed (1/3), retrying: lost connection\n');
-  },
-  CASE_MS,
-);
-
-it(
-  'stops uploading after three failed scp attempts',
-  async () => {
-    const lane = await fixture();
-    await writeFile(join(lane.state, 'scp-fail'), '100');
-
-    const result = await run(lane, 'unsent');
-
-    expect(result.status).toBe(1);
-    expect(summary(lane, 'unsent').failure).toEqual({
-      step: 'upload',
-      reason: 'lost connection (3 attempts)',
-    });
-    expect(tools(lane, 'scp')).toHaveLength(3);
-    expect(sshCommands(lane).some((command) => command.includes(' prepare '))).toBe(false);
-  },
-  CASE_MS,
-);
-
-it(
-  'gives every scp attempt only what is left of the one transfer deadline',
-  async () => {
-    // Each attempt sleeps 4 s, then fails: the second is cut at the 6 s deadline before its sleep ends.
-    const lane = await fixture({ transferMs: '6000' });
-    await writeFile(join(lane.state, 'scp-sleep'), '4');
-    await writeFile(join(lane.state, 'scp-fail'), '100');
-
-    const result = await run(lane, 'deadline');
-
-    expect(result.status).toBe(1);
-    expect(summary(lane, 'deadline').failure).toEqual({
-      step: 'upload',
-      reason: 'spawnSync scp ETIMEDOUT (2 attempts)',
-    });
-    expect(tools(lane, 'scp')).toHaveLength(2);
-    expect(readFileSync(join(lane.state, 'scp-slept'), 'utf8')).toBe('\n');
+    expect(result.stdout).not.toContain('upload failed (2/3)');
   },
   CASE_MS,
 );

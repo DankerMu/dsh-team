@@ -33,7 +33,10 @@ import {
   LaneRefusal,
   repositoryRoot,
   runDirectory,
+  SCP_ATTEMPTS,
+  scpAttempt,
   SHA,
+  stepReason,
   summaryText,
   vitestCounts,
   writeSummary,
@@ -44,7 +47,6 @@ import {
   refuseLeftovers,
   shellQuote as q,
   sha256File,
-  unitBound,
 } from './vps-lane-remote.mjs';
 
 const USAGE = 'usage: pnpm lane:vps <label> <sha> <branch>';
@@ -88,7 +90,6 @@ const FENCE_MS = 3_600_000;
 // replaces it (tests only).
 const TRANSFER_MS = 10_800_000;
 const TRANSFER_OVERRIDE = 'DSH_TEAM_LANE_TRANSFER_MS';
-const SCP_ATTEMPTS = 3;
 const UNIT_DONE = new Set(['dead', 'exited', 'failed']);
 
 const log = (message) =>
@@ -330,18 +331,19 @@ async function preUpload(lane) {
 /** scp to the staging root: any failure is retried, SCP_ATTEMPTS in all, within one deadline. */
 async function send(lane) {
   const deadline = Date.now() + (override(TRANSFER_OVERRIDE) ?? TRANSFER_MS);
-  for (let attempt = 1; ; attempt += 1) {
+  let reason = '';
+  for (let made = 0; ; made += 1) {
+    const next = scpAttempt({ made, deadline, now: Date.now() });
+    if (next.stop) throw stop('upload', `${reason} (${next.stop})`);
     const sent = spawnSync(
       'scp',
       ['-q', ...SSH, ...UPLOADS, 'hashes.json', `${HOST}:${lane.remoteRoot}/`],
-      // A zero timeout is no bound: an attempt after an overrun wait gets one millisecond.
-      { cwd: lane.build, encoding: 'utf8', timeout: Math.max(1, deadline - Date.now()) },
+      { cwd: lane.build, encoding: 'utf8', timeout: next.timeout },
     );
     if (sent.status === 0) return;
-    const reason = tail(sent.stderr) || sent.error?.message || `scp exit ${String(sent.status)}`;
-    if (attempt >= SCP_ATTEMPTS || Date.now() >= deadline)
-      throw stop('upload', `${reason} (${String(attempt)} attempt${attempt > 1 ? 's' : ''})`);
-    log(`upload failed (${String(attempt)}/${String(SCP_ATTEMPTS)}), retrying: ${reason}`);
+    reason = tail(sent.stderr) || sent.error?.message || `scp exit ${String(sent.status)}`;
+    if (scpAttempt({ made: made + 1, deadline, now: Date.now() }).stop) continue;
+    log(`upload failed (${String(made + 1)}/${String(SCP_ATTEMPTS)}), retrying: ${reason}`);
     await wait(lane, RETRY_S);
   }
 }
@@ -412,9 +414,7 @@ async function installAndBuild(lane) {
   if (reason) throw stop('install', reason);
   for (const step of ['install', 'build']) {
     const row = rows.find((candidate) => candidate.step === step);
-    if (row?.exit === 0) continue;
-    const bound = `signal ${String(row?.signal)} (unit bound ${String(unitBound([step]))} s)`;
-    throw stop(step, row ? (row.signal ? bound : `exit ${String(row.exit)}`) : 'no exit record');
+    if (row?.exit !== 0) throw stop(step, stepReason(step, row));
   }
   save(lane);
 }
