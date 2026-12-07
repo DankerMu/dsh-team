@@ -18,6 +18,15 @@
       "disableable": true,
       "skillDirs": ["skills/shared"],
       "digest": "20c429087be18388b299bf9485bab7e479f857c8f35a20b74bd9c84c23c28835"
+    },
+    {
+      "id": "office-proofreader",
+      "name": "材料校对",
+      "description": "检查用词、结构、格式和内部数据一致性，逐条列出问题，不改原文",
+      "version": "1.0.0",
+      "disableable": true,
+      "skillDirs": ["skills/office-proofreader"],
+      "digest": "9a982c8cac07750260d6b18f0c0f9c62b0ae05c22e05863617e14e776fc0080d"
     }
   ]
 }

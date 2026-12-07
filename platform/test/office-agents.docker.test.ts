@@ -9,7 +9,7 @@ import { PROOF_PARAGRAPHS, proofDocxWriteScript } from './office-proofreader-cas
 import { docxEvidence } from './office-writer-oracle.ts';
 import { runUserImage } from './user-image-fixture.ts';
 
-it('binds fresh Sessions to both healthy office presets with general as the native default', async () => {
+it('binds fresh Sessions to every healthy office preset with general as the native default', async () => {
   await runUserImage(
     'container-start',
     () => undefined,
@@ -41,6 +41,7 @@ it('binds fresh Sessions to both healthy office presets with general as the nati
         for (const [id, name, skills] of [
           ['office-general', '综合办公', ['office-docx', 'official-writing']],
           ['office-writer', '公文与材料写作', ['office-docx', 'official-writing']],
+          ['office-proofreader', '材料校对', ['office-docx', 'proofreading']],
         ] as const) {
           const office = presets.find((preset) => preset.id === id);
           expect(office).toMatchObject({ id, name, isDefault: id === 'office-general' });
@@ -92,7 +93,7 @@ it('binds fresh Sessions to both healthy office presets with general as the nati
           changed: [],
         });
         process.stdout.write(
-          `Office presets verified: run=${lifecycle.runId} default=office-general writer=bound skills=available\n`,
+          `Office presets verified: run=${lifecycle.runId} default=office-general specialists=bound skills=available\n`,
         );
         return JSON.stringify({ presets });
       } finally {

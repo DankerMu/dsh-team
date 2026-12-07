@@ -1,5 +1,11 @@
 import { createHash } from 'node:crypto';
-import { expect, it } from 'vitest';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, it, vi } from 'vitest';
+import type { CdpPage } from '../../scripts/probe-dsh-api-cdp.mjs';
+import { clickAllowOnce, typeComposer } from '../../scripts/probe-dsh-api-ui.mjs';
+import { officeSnapshot } from './office-agent-model-fixture.mjs';
 import { officeDocxReadScript } from './office-docx-fixture.ts';
 import {
   COPY_PROMPT,
@@ -9,6 +15,26 @@ import {
   proofreadReview,
   REVIEW_PROMPT,
 } from './office-proofreader-case.ts';
+import { runOfficeProofreaderScenario } from './office-proofreader-model-fixture.mjs';
+
+// The browser and native-history seams of the model fixture; its file reads and verdicts stay real.
+vi.mock('../../scripts/probe-dsh-api-ui.mjs', () => ({
+  SEND_BTN: 'send',
+  captureSettledScreenshot: vi.fn(),
+  clickAllowOnce: vi.fn(),
+  clickSelector: vi.fn(),
+  typeComposer: vi.fn(),
+  waitTurnIdle: vi.fn(),
+  waitFor: async (poll: () => Promise<unknown>) => {
+    for (let tries = 0; tries < 3; tries += 1) if (await poll()) return;
+    throw new Error('office-test-wait');
+  },
+}));
+vi.mock('./office-agent-model-fixture.mjs', () => ({
+  boundSession: vi.fn(() => ({ sessionId: 'session' })),
+  officeSnapshot: vi.fn(),
+  startOfficeTask: vi.fn(),
+}));
 
 it('keeps the DOCX observer script byte-identical to the one the writer model cases proved', () => {
   const script = officeDocxReadScript('/data/work/待校对.docx');
@@ -19,8 +45,14 @@ it('keeps the DOCX observer script byte-identical to the one the writer model ca
   );
 });
 
-it('plants each error exactly once in the document and never in a prompt', () => {
+const bundle = (path: string) =>
+  readFileSync(new URL(`../../plugins/office-agents/${path}`, import.meta.url), 'utf8');
+
+it('plants each error exactly once in the document and never in a prompt, persona or Skill', () => {
   const text = PROOF_PARAGRAPHS.join('\n');
+  // The whole patch holds the persona; a folded line break would read as a space, not a match.
+  const shipped =
+    bundle('cordis.patch.yml') + bundle('skills/office-proofreader/proofreading/SKILL.md');
 
   const counts = PLANTED.map((planted) => text.split(planted).length - 1);
 
@@ -28,7 +60,7 @@ it('plants each error exactly once in the document and never in a prompt', () =>
   for (const planted of PLANTED) {
     expect(planted.normalize('NFKC')).toBe(planted);
     expect(planted).not.toMatch(/[\s*`]/u);
-    expect(`${REVIEW_PROMPT}${COPY_PROMPT}`).not.toContain(planted);
+    expect(`${REVIEW_PROMPT}${COPY_PROMPT}${shipped}`).not.toContain(planted);
   }
 });
 
@@ -173,4 +205,44 @@ it.each([
   ['paragraphs out of order', 'copy', copy({ paragraphs: swapped })],
 ])('rejects a second round with %s', (_name, code, change) => {
   expect(() => proofreadCopy({ ...COPIED, ...change })).toThrow(`office-proofreader-${code}`);
+});
+
+// The mocked .mjs exports are untyped (allowJs without checkJs); each is a vi.fn() above.
+const secondArguments = (mock: unknown) =>
+  vi.mocked(mock as (...args: unknown[]) => unknown).mock.calls.map((call) => call[1]);
+
+it('drives a review round, then a copy round, and keeps both verdicts in office-proofreader.json', async () => {
+  const evidence = mkdtempSync(join(tmpdir(), 'dsh-team-proofreader-'));
+  const replies = [{ status: 'written' }, files(ORIGINAL), files(ORIGINAL)];
+  replies.push(files(ORIGINAL, COPY), PARSED);
+  vi.mocked(officeSnapshot)
+    .mockResolvedValueOnce(records(review()))
+    .mockResolvedValueOnce(records(both()));
+  // The browser seam is mocked, so no CDP method is ever called on this page.
+  const page = {} as CdpPage;
+  try {
+    await runOfficeProofreaderScenario({
+      page,
+      rpc: () => Promise.resolve({ items: [] }),
+      exec: () => Promise.resolve(JSON.stringify(replies.shift())),
+      evidence,
+    });
+
+    const report: unknown = JSON.parse(
+      readFileSync(join(evidence, 'office-proofreader.json'), 'utf8'),
+    );
+    expect(secondArguments(typeComposer)).toEqual([REVIEW_PROMPT, COPY_PROMPT]);
+    expect(secondArguments(clickAllowOnce)).toEqual(['待校对', '待校对']);
+    expect(replies).toEqual([]);
+    expect(report).toEqual({
+      review: {
+        findings: Object.fromEntries(PLANTED.map((planted) => [planted, true])),
+        skills: ['proofreading'],
+        original: ORIGINAL.sha256,
+      },
+      copy: { copy: COPY.path, sha256: COPY.sha256, original: ORIGINAL.sha256 },
+    });
+  } finally {
+    rmSync(evidence, { recursive: true, force: true });
+  }
 });

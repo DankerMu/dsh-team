@@ -1,5 +1,6 @@
 import type { CdpPage } from '../../scripts/probe-dsh-api-cdp.mjs';
 import type { ModelObserver } from './model-observer-fixture.ts';
+import { runOfficeProofreaderScenario } from './office-proofreader-model-fixture.mjs';
 import { runOfficeWriterScenario } from './office-writer-model-fixture.mjs';
 
 /** What the shared real-model provisioning hands every Agent case. */
@@ -32,4 +33,5 @@ const delegated: Runner = ({ page, rpc, exec, evidence, officeObserver }) =>
 export const RUNNERS: Readonly<Record<string, Runner>> = {
   'office-writer/manual': manual,
   'office-writer/delegated': delegated,
+  'office-proofreader/manual': runOfficeProofreaderScenario,
 };
