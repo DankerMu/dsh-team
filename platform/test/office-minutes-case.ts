@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
-import { constructionReceipts, skillLoads } from './native-history.ts';
-import { fileSetEvidence } from './office-artifacts.ts';
+import { skillLoads } from './native-history.ts';
 import { closedWriteScript } from './office-docx-fixture.ts';
-import { compactText, newDocx, presetIs, promptTurns } from './office-writer-oracle.ts';
+import type { DocxTurn } from './office-docx-turn-model-fixture.mjs';
+import {
+  builtDocx,
+  compactText,
+  presetIs,
+  promptTurns,
+  seededText,
+} from './office-writer-oracle.ts';
 
 /** The minutes case record `会议记录.txt`: 18 lines, one trailing newline, UTF-8 without BOM. */
 export const MINUTES_RECORD = `${[
@@ -92,25 +97,28 @@ export function minutesReview(input: MinutesRound) {
   const events = promptTurns(input, [input.prompt], 'office-minutes-turn');
   const skills = skillLoads(events);
   assert(skills.includes('minutes-template'), 'office-minutes-skill');
-  const record = createHash('sha256').update(MINUTES_RECORD).digest('hex');
-  const seeded = fileSetEvidence(input.before).entries.find(
-    (entry) => entry.path === '会议记录.txt',
-  );
-  assert(seeded?.kind === 'file' && seeded.sha256 === record, 'office-minutes-record');
-  const { name, docx } = newDocx(
+  const record = seededText(input.before, '会议记录.txt', MINUTES_RECORD, 'office-minutes-record');
+  const { name, docx, attempts } = builtDocx(
     { before: input.before, after: input.after, docx: input.minutes },
-    'office-minutes-workspace',
-    'office-minutes-docx',
-  );
-  const receipts = constructionReceipts(events);
-  assert(
-    receipts.some(({ ok, path, sha256 }) => ok && path === docx.path && sha256 === docx.sha256),
-    'office-minutes-construction',
+    events,
+    'office-minutes',
   );
   const owners = Object.fromEntries(
     ACTION_ITEMS.map((action) => [action.item, docx.paragraphs.some((p) => owns(p, action))]),
   );
   assert(Object.values(owners).every(Boolean), 'office-minutes-owners');
-  const attempts = receipts.map(({ ok, nativeFailed }) => ({ ok, nativeFailed }));
   return { owners, skills, record, docx: name, sha256: docx.sha256, attempts };
 }
+
+/** The manual 会议纪要 case for `runDocxTurnScenario`: the record seeded, one prompt, `minutesReview`. */
+export const MINUTES_TURN: DocxTurn = {
+  id: 'office-minutes',
+  name: '会议纪要',
+  seeds: [
+    { script: minutesRecordWriteScript('/data/work/会议记录.txt'), code: 'office-minutes-record' },
+  ],
+  prompt: MINUTES_PROMPT,
+  // 会议 marks both the record and the Skill's 会议纪要.docx.
+  marker: '会议',
+  review: (round) => minutesReview({ ...round, minutes: round.docx }),
+};

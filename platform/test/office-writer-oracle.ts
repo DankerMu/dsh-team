@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { record } from './container-start-docker-fixture.ts';
+import { constructionReceipts } from './native-history.ts';
 import { diffFileSets, fileSetEvidence } from './office-artifacts.ts';
 
 interface OfficeNotice {
@@ -184,6 +186,33 @@ export function newDocx(
   assert(docx.path === `/data/work/${entry.path}` && docx.uid === 1001, docxCode);
   assert(docx.sha256 === entry.sha256, docxCode);
   return { name: entry.path, docx };
+}
+
+/** The seeded `path` read beforehand as a regular file holding exactly `text`; returns its sha256. */
+export function seededText(before: unknown, path: string, text: string, code: string) {
+  const sha256 = createHash('sha256').update(text).digest('hex');
+  const seeded = fileSetEvidence(before).entries.find((entry) => entry.path === path);
+  assert(seeded?.kind === 'file' && seeded.sha256 === sha256, code);
+  return sha256;
+}
+
+/**
+ * The one new DOCX, backed by a successful `build_docx` receipt of its path and sha256 among the
+ * turn's `events`; `attempts` keeps the ok/nativeFailed class of every `build_docx` result.
+ */
+export function builtDocx(
+  input: { before: unknown; after: unknown; docx: unknown },
+  events: readonly Record<string, unknown>[],
+  prefix: string,
+) {
+  const { name, docx } = newDocx(input, `${prefix}-workspace`, `${prefix}-docx`);
+  const receipts = constructionReceipts(events);
+  assert(
+    receipts.some(({ ok, path, sha256 }) => ok && path === docx.path && sha256 === docx.sha256),
+    `${prefix}-construction`,
+  );
+  const attempts = receipts.map(({ ok, nativeFailed }) => ({ ok, nativeFailed }));
+  return { name, docx, attempts };
 }
 
 function childLineage(delegation: OfficeDelegation, events: Record<string, unknown>[]) {
