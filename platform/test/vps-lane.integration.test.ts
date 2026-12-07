@@ -696,6 +696,8 @@ it.each<[string, (recorded: Record<string, unknown>) => void, string]>([
   CASE_MS,
 );
 
+const SOCKET_MISSING =
+  'failed to connect to the docker API at unix:///var/run/docker.sock; check if the path is correct and if the daemon is running: dial unix /var/run/docker.sock: connect: no such file or directory';
 const failedStatus = (head: string) => ({
   ...passed(head),
   state: 'failed',
@@ -717,6 +719,16 @@ it.each<[string, (scenario: Scenario, head: string) => void, string]>([
   [
     'a deploy target still present',
     (s) => (s.hostAfter.present = ['dsh-team-volume-1']),
+    'fence-registered-targets',
+  ],
+  [
+    'a plugin-not-found inspect answer',
+    (s) => (s.hostAfter.inspectErrors = { 'dsh-team-case-1': 'Error: plugin "x" not found' }),
+    'fence-registered-targets',
+  ],
+  [
+    'a missing daemon socket on inspect',
+    (s) => (s.hostAfter.inspectErrors = { 'dsh-team-case-1': SOCKET_MISSING }),
     'fence-registered-targets',
   ],
   [

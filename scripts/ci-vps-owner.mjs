@@ -268,6 +268,7 @@ async function prepare() {
     'platform/test/docker-cleanup.ts',
     'platform/test/child-input.ts',
     'platform/test/docker-command.ts',
+    'scripts/docker-absence.mjs',
     'scripts/probe-browser-runtime.mjs',
     'scripts/byte-listener.mjs',
     'scripts/probe-browser-native.mjs',

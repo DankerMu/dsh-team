@@ -93,10 +93,10 @@ Prerequisites: the `giap-vps` SSH alias (the only host), local Docker Buildx for
 
 The run, in order:
 
-1. Checks that `<branch>` is at `<sha>`, then claims `.run/vps-lane/<label>/` with a non-recursive `mkdir`.
+1. Checks that `<branch>` is at `<sha>`, then claims `.run/vps-lane/<label>/` with a non-recursive `mkdir`. Before building it lists the host's owned resources over SSH, read-only, as the fence's `fence-owned-leftovers` does; any found refuses the run by name (`host has owned resources before the run: …`), since the after fence would fail.
 2. Builds the platform, user and browser images from `git archive <sha>` under umask 022, tagged and labelled with a fresh run ID. The browser context holds exactly the files its Dockerfile copies `--from=browser-runtime`. A context file missing from `scripts/`, a build input not readable by others, or a saved layer with the wrong mode is refused before upload. The modes checked are the platform migrations directory and its `1-initial.sql`, the platform's catalog and the browser probe. Every path removes this run's own local image tags.
-3. Uploads a `git bundle` of `<branch>`, the three OCI archives, `lane.json` and the helpers `vps-lane-remote.mjs`, `docker-proxy-environment.mjs` and `trusted-docker-output.mjs`, plus a sha256 for each, to a fresh staging directory `~/.local/share/dsh-team/verify/<label>-<random>`. The helpers are lane tooling taken from the running lane checkout, not from `<sha>`.
-4. Remote prepare re-hashes every upload and refuses a mismatch. It checks out `<sha>` from the bundle, extracts private OCI layouts, writes the owned 0600 `images.json` (`roles.user|platform|browser`) and records the before host snapshot.
+3. Uploads a `git bundle` of `<branch>`, the three OCI archives, `lane.json` and the helpers `vps-lane-remote.mjs`, `docker-absence.mjs`, `docker-proxy-environment.mjs` and `trusted-docker-output.mjs`, plus a sha256 for each, to a fresh staging directory `~/.local/share/dsh-team/verify/<label>-<random>`. The helpers are lane tooling taken from the running lane checkout, not from `<sha>`.
+4. Remote prepare first records the before host snapshot (`host-before.json`) and refuses owned resources there the same way, before unpacking anything. It then re-hashes every upload and refuses a mismatch, checks out `<sha>` from the bundle, extracts private OCI layouts and writes the owned 0600 `images.json` (`roles.user|platform|browser`).
 5. Runs `pnpm install --frozen-lockfile` and `pnpm build` in a transient systemd user unit (`--collect`, `sg docker`). Each step log has the proxy values redacted, as custody redacts its own output. A transport failure on the unit start is not a refusal: the lane polls the unit by its name. A unit that never registered also reads as `dead`, so after an unconfirmed start a terminal state with no `steps.jsonl` row for that unit's steps is UNKNOWN: it fails the prep steps, and for the deploy unit (step 7) takes no after snapshot.
 6. Starts custody `pnpm --silent verify:docker start <sha>` with `DSH_TEAM_VERIFICATION_IMAGES` set to that `images.json`, holding one observing SSH session open. It then polls `status` until a non-running state and fetches `logs <invocation> stdout`. If the observing SSH ends without the ready line over a transport failure, the lane waits out the start bound and reads the helper's `custody-start.json`: a recorded invocation is followed as usual and the summary marks `custody.observer` as `lost`; only a remote answer that none was recorded is a `custody-start` failure.
 7. Unless custody stayed unknown, runs `pnpm test:deploy` in a second user unit and records the after host snapshot. If that unit's state stays UNKNOWN, no after snapshot is taken and the run is not a pass.
@@ -109,7 +109,7 @@ Evidence files in the gitignored `.run/vps-lane/<label>/`:
 - `custody-status.json` and `custody-stdout.log`, from custody's `status` and `logs`.
 - `test-deploy.log`, plus `host-before.json` and `host-after.json`.
 
-Label reuse: a failure before the first remote write (pins, toolchain, build) removes the whole run directory, so the same label can start again. From the remote staging `mkdir` on, the directory and its `summary.json` stay. Any existing run directory, whether live, completed or failed after upload, refuses the label; use a new one.
+Label reuse: a failure before the first remote write (pins, toolchain, owned resources, build) removes the whole run directory, so the same label can start again. From the remote staging `mkdir` on, the directory and its `summary.json` stay. Any existing run directory, whether live, completed or failed after upload, refuses the label; use a new one.
 
 Pass criteria. `lane:vps` exits 0, and `lane:vps:post` publishes, only when all of the following hold. Post recomputes them from the raw facts in `summary.json` and never trusts a stored verdict.
 
@@ -119,11 +119,17 @@ Pass criteria. `lane:vps` exits 0, and `lane:vps:post` publishes, only when all 
 - `custody-cleanup`: custody cleanup is `confirmed`.
 - `custody-stdout`: the fetched stdout's sha256 equals the status `output.stdout.sha256`.
 - `deploy-exit`: `pnpm test:deploy` exited 0.
-- `fence-registered-targets`: every target in custody's `resources.jsonl` and in the deploy journal is absent (custody's journal must exist).
+- `fence-registered-targets`: every target in custody's `resources.jsonl` and in the deploy journal is absent (custody's journal must exist). Absent means `isAbsentResource` (`scripts/docker-absence.mjs`): exit 1 with Docker's exact no-such answer for that container, image (untagged as `<name>:latest`), volume or network. Any other answer, or another kind, is an `inspect-error` entry in `host-after.json` with the last 200 characters of its stderr.
 - `fence-owned-leftovers`: no `dsh-team`/`dsh-browser` container, volume, network or image, no `dsh-team.test-run` labelled image, and no active `dsh-team-*` user unit remain.
 - `fence-daemon-pid`: the Docker daemon PID is unchanged.
 - `fence-docker0`: `docker0` is unchanged.
 - `fence-foreign-containers`: the foreign containers are unchanged.
+
+Owned leftovers block every later lane until the operator clears them; the user accepted this (2026-12-06), and the lane never removes them. To clear a refusal:
+
+1. Read the names from the refusal, or from `ownedInventory` in the remote `host-before.json` of a prepare refusal.
+2. Make sure no live run owns them: an active `dsh-team-*` unit or a running custody invocation (`pnpm --silent verify:docker status <invocation>`) is waited for, not removed.
+3. Remove what is left by its exact name (`docker rm`, `docker volume rm`, `docker network rm`, `docker image rm`) on the host, then start the lane again, under a new label after a prepare refusal.
 
 Post refuses, naming the failed criterion, before any write. It also refuses, before any write, a PR head other than the summary head, a `gh` identity the evidence gate (`platform/test/docker-evidence.ts`) would not accept, or a body without exactly one `## Runtime evidence` followed by one `## Risk`. The writes then run in order:
 

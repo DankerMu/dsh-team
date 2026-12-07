@@ -19,7 +19,9 @@ const [state, tool, ...args] = process.argv.slice(2);
 appendFileSync(join(state, 'calls.log'), `${[tool, ...args].join('\x1f')}\n`);
 const scenario = JSON.parse(readFileSync(join(state, 'scenario.json'), 'utf8'));
 const host = () =>
-  existsSync(join(state, 'custody-started')) ? scenario.hostAfter : scenario.hostBefore;
+  existsSync(join(state, 'custody-started'))
+    ? scenario.hostAfter
+    : (existsSync(join(state, 'uploaded')) && scenario.hostUploaded) || scenario.hostBefore;
 const out = (text) => process.stdout.write(text);
 const fail = (message, code = 1) => {
   process.stderr.write(`${message}\n`);
@@ -101,10 +103,12 @@ function remoteDocker() {
     const container = view.containers.find((c) => c.id === args.at(-1));
     return container ? out(`${container.detail}\n`) : fail('Error: No such object');
   }
+  // Docker names an untagged image's absence as <name>:latest.
+  const absent = args[0] === 'image' && !args[2].includes(':') ? `${args[2]}:latest` : args[2];
   if (args[1] === 'inspect')
     return view.present.includes(args[2])
       ? out('[{}]\n')
-      : fail(`Error: No such ${args[0]}: ${args[2]}`);
+      : fail(view.inspectErrors?.[args[2]] ?? `Error: No such ${args[0]}: ${absent}`);
   return fail(`fake docker: unexpected ${args.join(' ')}`, 97);
 }
 

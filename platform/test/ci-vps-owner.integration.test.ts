@@ -282,8 +282,10 @@ it.each([
     const result = await runOwnerScenario('valid-execution-failure', undefined, agents);
 
     expect(result.approval).toMatchObject({ agents: bound });
-    // The worker imports the selection grammar from the trusted archive.
-    expect(result.archive).toEqual(expect.arrayContaining(['scripts/model-agents.mjs']));
+    // The worker imports the selection grammar and the absence check from the trusted archive.
+    expect(result.archive).toEqual(
+      expect.arrayContaining(['scripts/model-agents.mjs', 'scripts/docker-absence.mjs']),
+    );
   },
   OWNER_CASE_TIMEOUT,
 );

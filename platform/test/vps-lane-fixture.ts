@@ -38,6 +38,8 @@ interface Host {
   labelledImages: string[];
   activeUnits: string[];
   present: string[];
+  /** `docker <kind> inspect <name>` stderr, exit 1, by name. */
+  inspectErrors?: Record<string, string>;
 }
 
 interface GhRun {
@@ -67,6 +69,8 @@ export interface Scenario {
   oci: Record<string, string>;
   hostBefore: Host;
   hostAfter: Host;
+  /** The host view from the upload until custody start; hostBefore when absent. */
+  hostUploaded?: Host;
   targets: { kind: string; name: string }[];
   deployTargets: { kind: string; name: string }[];
   statuses: unknown[];
@@ -350,6 +354,7 @@ dest=\${files[\${#files[@]}-1]}; unset 'files[\${#files[@]}-1]'
 [ "\${dest%%:*}" = giap-vps ] || exit 255
 cp "\${files[@]}" "\${dest#giap-vps:}" || exit 1
 if [ -f "${state}/scp-tamper" ]; then printf x >> "\${dest#giap-vps:}/$(cat "${state}/scp-tamper")"; fi
+touch "${state}/uploaded"
 `;
   const sg = `#!/bin/bash\n${log}\n[ "$1" = docker ] && [ "$2" = -c ] || exit 2\nexec /bin/bash -c "$3"\n`;
   const systemdRun = `#!/bin/bash
