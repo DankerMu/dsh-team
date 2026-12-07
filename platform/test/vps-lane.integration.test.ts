@@ -307,6 +307,12 @@ it(
     const { oci } = JSON.parse(readFileSync(join(lane.state, 'scenario.json'), 'utf8')) as Scenario;
     for (const role of ROLES)
       expect(readFileSync(join(build, `${role}-image.tar`))).toEqual(readFileSync(oci[role] ?? ''));
+    // The layer-mode check leaves no extraction behind.
+    expect(readdirSync(build).sort()).toEqual(
+      ['browser-context', 'source', 'source.tar']
+        .concat(ROLES.flatMap((role) => [`${role}-image.tar`, `build-${role}.log`]))
+        .sort(),
+    );
     expect(ownImages(lane)).toEqual([]);
   },
   CASE_MS,

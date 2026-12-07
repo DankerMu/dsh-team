@@ -2,7 +2,17 @@
 // linux/amd64 images from `git archive <sha>`, tagged and labelled as the caller says, saved to
 // OCI archives and checked. Docker runs with the extracted source as cwd and relative paths only.
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync } from 'node:fs';
+import {
+  closeSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readSync,
+  rmSync,
+} from 'node:fs';
 import { copyFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { capture, LaneRefusal } from './vps-lane-record.mjs';
@@ -100,20 +110,25 @@ async function buildAll({ source, build, roles, tags, labels }) {
   }
 }
 
+/** True for a blob whose first non-blank byte is `{`: an index, manifest or config, not a layer. */
+function jsonBlob(path) {
+  const head = Buffer.alloc(64);
+  const file = openSync(path, 'r');
+  const read = readSync(file, head);
+  closeSync(file);
+  return head.toString('latin1', 0, read).trimStart().startsWith('{');
+}
+
 /** Every saved layer entry for `path` must carry `want`; later layers cannot hide a bad one. */
-function checkLayerModes(build, archive, wanted) {
-  const blobs = capture('tar', ['-tf', archive], { cwd: build })
-    .split('\n')
-    .filter((name) => /^blobs\/sha256\/[a-f0-9]{64}$/.test(name));
+function checkLayerModes(oci, role, wanted) {
   const found = new Map(wanted.map(([path]) => [path, new Set()]));
-  for (const blob of blobs) {
-    const listing = capture(
-      'sh',
-      ['-c', 'tar -xOf "$1" "$2" | { tar -tvf - 2>/dev/null || true; }', 'sh', archive, blob],
-      {
-        cwd: build,
-      },
-    );
+  for (const hex of readdirSync(join(oci, 'blobs/sha256'))) {
+    const blob = `blobs/sha256/${hex}`;
+    if (jsonBlob(join(oci, blob))) continue;
+    const listing = capture('tar', ['-tvf', blob], {
+      cwd: oci,
+      what: `saved layer unreadable: ${role} blob sha256:${hex}`,
+    });
     for (const line of listing.split('\n')) {
       const fields = line.trim().split(/\s+/);
       found.get(fields.at(-1) ?? '')?.add(fields[0]);
@@ -180,8 +195,18 @@ export async function buildImages({ root, sha, build, tags, labels }) {
       });
       images[role] = { id, sha256: await sha256File(join(build, `${role}-image.tar`)) };
     }
-    for (const [role, wanted] of Object.entries(LAYER_MODES))
-      if (roles.includes(role)) checkLayerModes(build, `${role}-image.tar`, wanted);
+    for (const [role, wanted] of Object.entries(LAYER_MODES)) {
+      if (!roles.includes(role)) continue;
+      // One extraction per archive; each layer is listed as a file, so any tar detects compression.
+      const extracted = join(build, `${role}-oci`);
+      mkdirSync(extracted);
+      try {
+        capture('tar', ['-xf', `${role}-image.tar`, '-C', `${role}-oci`], { cwd: build });
+        checkLayerModes(extracted, role, wanted);
+      } finally {
+        rmSync(extracted, { recursive: true, force: true });
+      }
+    }
     return images;
   } finally {
     removeImages(roles, tags);

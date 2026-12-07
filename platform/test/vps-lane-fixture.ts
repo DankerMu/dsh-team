@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
 import { afterEach, expect } from 'vitest';
 import { TAGS } from './deploy-package-fixture.ts';
 import type { Digests } from './deploy-package-fixture.ts';
@@ -105,6 +106,8 @@ export interface LaneOptions {
   files?: Record<string, string | Buffer>;
   /** Extra committed symbolic links: path to link target. */
   links?: Record<string, string>;
+  /** Gzip every saved layer; `truncated` keeps only the first half of each. */
+  gzipLayers?: ArchiveShape['gzip'];
 }
 
 /** An offline package archive: `manifest.json` tags `tag`; `name` annotates the image manifest. */
@@ -116,6 +119,8 @@ export interface ArchiveShape {
   attestation?: boolean;
   /** A second image manifest. */
   twoImages?: boolean;
+  /** Layer compression; `truncated` gzips and keeps only the first half. */
+  gzip?: 'whole' | 'truncated' | undefined;
 }
 
 export const STDOUT =
@@ -178,7 +183,7 @@ async function put(path: string, content: string | Buffer, mode = 0o644) {
 const digest = (bytes: Buffer | string) =>
   `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
 
-/** A docker-save style OCI archive with one uncompressed layer holding `files`. */
+/** A docker-save style OCI archive with one layer holding `files`, uncompressed unless `gzip`. */
 async function ociArchive(directory: string, files: [string, number][], shape: ArchiveShape = {}) {
   const layer = join(directory, 'layer');
   for (const [path, mode] of files) {
@@ -195,15 +200,19 @@ async function ociArchive(directory: string, files: [string, number][], shape: A
     await put(join(blobs, id.slice(7)), bytes);
     return { id, size: Buffer.byteLength(bytes) };
   };
-  const layerBlob = await blob(readFileSync(join(directory, 'layer.tar')));
-  const rootfs = { type: 'layers', diff_ids: [layerBlob.id] };
+  const tar = readFileSync(join(directory, 'layer.tar'));
+  const packed = shape.gzip ? gzipSync(tar) : tar;
+  const kept = shape.gzip === 'truncated' ? packed.length / 2 : packed.length;
+  const layerBlob = await blob(packed.subarray(0, kept));
+  const layerType = `application/vnd.oci.image.layer.v1.tar${shape.gzip ? '+gzip' : ''}`;
+  const rootfs = { type: 'layers', diff_ids: [digest(tar)] };
   const architecture = shape.architecture ?? 'amd64';
   const config = await blob(JSON.stringify({ architecture, os: 'linux', rootfs }));
   const manifest = await blob(
     JSON.stringify({
       schemaVersion: 2,
       config: { mediaType: 'application/vnd.oci.image.config.v1+json', digest: config.id },
-      layers: [{ mediaType: 'application/vnd.oci.image.layer.v1.tar', digest: layerBlob.id }],
+      layers: [{ mediaType: layerType, digest: layerBlob.id }],
     }),
   );
   const index = {
@@ -262,11 +271,11 @@ const layers = (migrationMode: number): Record<string, [string, number][]> => ({
   browser: [['opt/dsh-team/probe-browser-runtime.mjs', 0o644]],
 });
 
-async function images(directory: string, migrationMode: number) {
+async function images(directory: string, migrationMode: number, gzip: ArchiveShape['gzip']) {
   const archives: Record<string, string> = {};
   for (const [role, files] of Object.entries(layers(migrationMode))) {
     await mkdir(join(directory, role), { recursive: true });
-    archives[role] = (await ociArchive(join(directory, role), files)).archive;
+    archives[role] = (await ociArchive(join(directory, role), files, { gzip })).archive;
   }
   return archives;
 }
@@ -368,6 +377,8 @@ cp "\${files[@]}" "\${dest#giap-vps:}" || exit 1
 if [ -f "${state}/scp-tamper" ]; then printf x >> "\${dest#giap-vps:}/$(cat "${state}/scp-tamper")"; fi
 touch "${state}/uploaded"
 `;
+  // Records every tar call, local or remote, then runs the system tar.
+  const tar = `#!/bin/bash\n${log}\nPATH=/usr/bin:/bin exec tar "$@"\n`;
   const sg = `#!/bin/bash\n${log}\n[ "$1" = docker ] && [ "$2" = -c ] || exit 2\nexec /bin/bash -c "$3"\n`;
   const systemdRun = `#!/bin/bash
 ${log}
@@ -383,7 +394,7 @@ expire=; [ -n "$bound" ] && [ -f "${state}/unit-expire" ] && [[ $unit == *"$(cat
   fi
   wait "$pid"; echo dead > "${state}/units/$unit" ) < /dev/null > /dev/null 2>&1 &
 `;
-  return { ssh, scp, sg, 'systemd-run': systemdRun };
+  return { ssh, scp, sg, 'systemd-run': systemdRun, tar };
 }
 
 export interface Lane {
@@ -464,7 +475,7 @@ async function setUpLane(root: string, options: LaneOptions): Promise<Lane> {
   for (const [tool, body] of Object.entries(bashFakes(state, bin, remote)))
     await put(join(bin, tool), body, 0o755);
   const scenario: Scenario = {
-    oci: await images(join(fake, 'oci'), options.migrationMode ?? 0o644),
+    oci: await images(join(fake, 'oci'), options.migrationMode ?? 0o644, options.gzipLayers),
     hostBefore: host(),
     hostAfter: host(),
     targets: [

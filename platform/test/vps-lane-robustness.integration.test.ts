@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
+import { ROLES } from '../../scripts/vps-lane-build.mjs';
 import { diskRefusal, scpAttempt, stepReason } from '../../scripts/vps-lane-record.mjs';
 import { ownedLeftovers } from '../../scripts/vps-lane-remote.mjs';
 import {
@@ -311,6 +312,48 @@ it(
     }
     expect(result.stdout).toContain('upload failed (1/3), retrying: lost connection\n');
     expect(result.stdout).not.toContain('upload failed (2/3)');
+  },
+  CASE_MS,
+);
+
+type World = Awaited<ReturnType<typeof fixture>>;
+
+/** Nothing of a refused or interrupted run is left: run directory, image tags, upload, staging. */
+function expectNothingLeft(lane: World, label: string) {
+  expect(existsSync(lane.runDir(label))).toBe(false);
+  expect(ownImages(lane)).toEqual([]);
+  expect(tools(lane, 'scp')).toEqual([]);
+  expect(existsSync(join(lane.remote, '.local/share/dsh-team/verify'))).toBe(false);
+}
+
+it(
+  'checks gzip layers from one extraction of each saved archive',
+  async () => {
+    const lane = await fixture({ gzipLayers: 'whole' });
+
+    const result = await run(lane, 'gzip');
+    const reads = (role: string) =>
+      tools(lane, 'tar').filter(({ args }) => args.includes(`${role}-image.tar`)).length;
+
+    expect(result.stderr).toBe('');
+    expect(result.status).toBe(0);
+    expect(ROLES.map(reads)).toEqual([1, 0, 1]);
+  },
+  CASE_MS,
+);
+
+it(
+  'refuses a saved layer tar cannot list, naming its role and blob, before any upload',
+  async () => {
+    const lane = await fixture({ gzipLayers: 'truncated' });
+
+    const result = await run(lane, 'cut');
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toMatch(
+      /^lane:vps: saved layer unreadable: platform blob sha256:[a-f0-9]{64}: \S/,
+    );
+    expectNothingLeft(lane, 'cut');
   },
   CASE_MS,
 );
