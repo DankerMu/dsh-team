@@ -4,6 +4,8 @@ import {
   assertRuntimeRejected,
   parseManagedPolicyRuntime,
   controlEmployeePolicyFailure,
+  EXCLUDED_TOOLS,
+  OFFICE_SKILLS,
   RETAINED_TOOLS,
   controlExposesEmployeePolicy,
   type ManagedPolicyRuntimeObservation,
@@ -115,6 +117,14 @@ it('retains the shipped tool expectations except the agent-scoped subagent tool'
     'office-general': office,
     'office-writer': office,
   });
+});
+
+it('requires each office preset Skills and forbids its excluded tools by preset id', () => {
+  expect(OFFICE_SKILLS).toEqual({
+    'office-general': ['office-docx', 'official-writing'],
+    'office-writer': ['office-docx', 'official-writing'],
+  });
+  expect(EXCLUDED_TOOLS).toEqual({ 'office-general': ['build_docx'], 'office-writer': [] });
 });
 
 it('accepts the lease-scope office tools observed on DSH 0.2.1 without subagent', () => {
@@ -266,6 +276,69 @@ it('judges each office preset against its own id in officeVersions', () => {
   }).not.toThrow();
   expect(() => {
     assertManagedPolicyRuntime(observation('1.2.0', '1.1.0'), expected);
+  }).toThrow('Invalid managed policy runtime observation');
+});
+
+const officeSkills = (id: string, names: readonly string[]) => ({
+  ...OFFICE_RUNTIME,
+  presets: [
+    {
+      ...OFFICE_RUNTIME.presets[0],
+      id,
+      office: {
+        ...OFFICE_METADATA,
+        skills: names.map((name) => ({ name, bodySha256: 'b'.repeat(64) })),
+      },
+    },
+  ],
+});
+const namedOffice = (id: string) => ({
+  ...OFFICE_EXPECTED,
+  presetIds: [id],
+  officeNames: { [id]: OFFICE_METADATA.name },
+});
+
+it('accepts an office preset reporting exactly its OFFICE_SKILLS row in any order', () => {
+  expect(() => {
+    assertManagedPolicyRuntime(
+      officeSkills('office-writer', ['official-writing', 'office-docx']),
+      namedOffice('office-writer'),
+    );
+  }).not.toThrow();
+});
+
+it.each([
+  ['office-writer reporting only office-docx', 'office-writer', ['office-docx']],
+  ['a named id without an OFFICE_SKILLS row', 'office-extra', ['office-docx', 'official-writing']],
+])('rejects %s', (_name, id, names) => {
+  expect(() => {
+    assertManagedPolicyRuntime(officeSkills(id, names), namedOffice(id));
+  }).toThrow('Invalid managed policy runtime observation');
+});
+
+// EXCLUDED_TOOLS binds every observed preset, whether or not officeNames names it.
+const generalTools = (toolNames: readonly string[]) => ({
+  ...OFFICE_RUNTIME,
+  presets: [
+    {
+      id: 'office-general',
+      description: '综合办公职责',
+      toolNames,
+      office: { ...OFFICE_METADATA, name: '综合办公' },
+    },
+  ],
+});
+it.each([
+  ['names it', { 'office-general': '综合办公' }],
+  ['is empty', {}],
+])('rejects office-general carrying build_docx when officeNames %s', (_name, officeNames) => {
+  const expected = { ...EXPECTED, presetIds: ['office-general'], officeNames };
+  const tools = RETAINED_TOOLS['office-general'];
+  expect(() => {
+    assertManagedPolicyRuntime(generalTools(tools), expected);
+  }).not.toThrow();
+  expect(() => {
+    assertManagedPolicyRuntime(generalTools([...tools, 'build_docx']), expected);
   }).toThrow('Invalid managed policy runtime observation');
 });
 
