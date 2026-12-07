@@ -46,7 +46,7 @@ function mappedShell(command) {
 }
 if (name === 'git') {
   if (args[0] === 'rev-parse') output(sha + '\n');
-  else if (args[0] === 'archive') output('fixture archive boundary');
+  else if (args[0] === 'archive') {writeFileSync(join(root,'archive.json'),JSON.stringify(args));output('fixture archive boundary');}
   else if (args[0] !== 'push') process.exit(91);
 } else if (name === 'ssh-keygen') {
   const path = args[args.indexOf('-f') + 1];
@@ -311,6 +311,7 @@ export async function runOwnerScenario(mode: OwnerScenario, hostFinal?: string, 
       exit,
       result: await optionalJson(join(local, 'result.json')),
       approval: await optionalJson(join(root, 'approval.json')),
+      archive: await optionalJson(join(root, 'archive.json')),
       hostFinal: await optionalJson(join(root, 'host', invocation, 'final.json')),
       localFinal: await optionalJson(join(local, 'vps-final.json')),
       observation: await optionalJson(join(local, 'host-observation.json')),

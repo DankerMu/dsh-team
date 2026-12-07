@@ -282,6 +282,8 @@ it.each([
     const result = await runOwnerScenario('valid-execution-failure', undefined, agents);
 
     expect(result.approval).toMatchObject({ agents: bound });
+    // The worker imports the selection grammar from the trusted archive.
+    expect(result.archive).toEqual(expect.arrayContaining(['scripts/model-agents.mjs']));
   },
   OWNER_CASE_TIMEOUT,
 );

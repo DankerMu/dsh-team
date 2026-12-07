@@ -371,13 +371,16 @@ it(
   WORKER_CASE_TIMEOUT,
 );
 
-it(
-  'runs only the capability-bound Agent selection despite inherited and env-file canaries',
-  async () => {
-    const result = await runWorkerScenario('driver-success', { agents: ['office-writer'] });
+it.each([
+  [['office-writer'], ['test:model', 'office-writer']],
+  [null, ['test:model']],
+])(
+  'runs only the capability-bound Agent selection %j despite inherited and env-file canaries',
+  async (agents, args) => {
+    const result = await runWorkerScenario('driver-success', { agents });
 
-    expect(driverCalls(result).map(({ args, agents }) => ({ args, agents }))).toEqual([
-      { args: ['test:model', 'office-writer'], agents: undefined },
+    expect(driverCalls(result).map((call) => ({ args: call.args, agents: call.agents }))).toEqual([
+      { args, agents: undefined },
     ]);
     expect(result.execution?.value).toEqual({ exitCode: 0, phase: 'driver' });
   },
