@@ -443,8 +443,8 @@ Review focus (6.1–6.2): 每条拒绝是否都在 owner 的第一条外部命�
 Suggested fixture level: compact - 每个预设是 bundle 内的新增数据，Skill 在自己的目录里，不改共享入口；用例走第 5–6 组已有的车道
 Minimal mergeable slice: 7.1 单独合入（一个预设、一条手动用例、它的观察器检查，只跑 `office-proofreader`）；7.2–7.4 各自独立
 
-Risk packs (7.1): fixture level expanded（issue 建议 compact；升级理由：第一个专业 Agent 会碰到今天按「两个办公预设」写死的六处，其中一处在关键路径 `images/dsh-user/` 下；手动用例第一次有两轮、文件集合和 Skill 加载判定）。selected - 测试证据（观察器八项检查、工具边界和用例判定都要先在集成项目里有通过与失败样例）、Canonicality（选预设的界面步骤、读取器的容器外壳各只有一份；办公预设的 Skill 表和禁用工具表各有固定的追加点）、关键路径（`images/dsh-user/catalog-check-agents.test.mjs` 是测试文件、不进镜像，但在 AGENTS.md Critical Paths 的路径下，需人工白盒审查，按用户决定 1 推迟到 Epic #780 统一签收；A 的 PR 描述写明触及关键路径，并写「人工白盒审查推迟到 Epic #780，目前未通过」）、花费（真实模型预算）、Documentation（`plugins/office-agents/README.md`、`platform/test/README.md`）；not selected - 平台运行时代码、Public API、Schema、Config、数据迁移（已有卷不会得到新预设，见 Non-goals）、`images/dsh-user/` 的 Dockerfile 和清单、`.github/workflows/`。
-Governing invariant (7.1): 新实例里 `office-proofreader`（材料校对，版本 `1.0.0`）是健康、非默认的原生预设，只挂 `skills/office-proofreader`。它实际生效的工具含文件读写、bash、Skill 加载和交付，不含后台任务、`build_docx`、联网搜索和网页抓取。观察器报告它的名称、版本、启用状态、人设哈希，报告的 Skill 为 `office-docx`、`proofreading`，判定逐项核对（观察器只读点名的 Skill；挂载恰为 `skills/office-proofreader` 由 `agents.test.js:201-214` 静态证明）。手动选它校对 `待校对.docx`：第一轮结束时，`/data/work` 的文件集合和每个文件的 sha256 与事前相同；回答（只计该回合 `assistant/message` 的文字）含 5 处预埋原文；原生记录有一次成功的 `proofreading` 加载。第二轮结束时，恰好多出一个可打开、字节与原稿不同的 `.docx`，其余文件不变。`office-general`、`office-writer` 的预设行、摘要、版本和行为不变。
+Risk packs (7.1): fixture level expanded（issue 建议 compact；升级理由：第一个专业 Agent 会碰到今天按「两个办公预设」写死的六处，其中一处在关键路径 `images/dsh-user/` 下；手动用例第一次有两轮、文件集合和 Skill 加载判定）。selected - 测试证据（观察器八项检查、工具边界和用例判定都要先在集成项目里有通过与失败样例）、Canonicality（选预设的界面步骤、读取器的容器外壳各只有一份；办公预设的 Skill 表和禁用工具表各有固定的追加点）、关键路径（`images/dsh-user/catalog-check-agents.test.mjs` 是测试文件、不进镜像，但在 AGENTS.md Critical Paths 的路径下，需人工白盒审查，推迟到 Epic #780「需要项目方处理的事项」里的关键路径白盒审查条目统一签收（该条目的 `images/dsh-user/` 一行由父会话加上 #791 的 A）；A 的 PR 描述写明触及关键路径，并写「人工白盒审查推迟到 Epic #780，目前未通过」）、花费（真实模型预算）、Documentation（`plugins/office-agents/README.md`、`platform/test/README.md`）；not selected - 平台运行时代码、Public API、Schema、Config、数据迁移（已有卷不会得到新预设，见 Non-goals）、`images/dsh-user/` 的 Dockerfile 和清单、`.github/workflows/`。
+Governing invariant (7.1): 新实例里 `office-proofreader`（材料校对，版本 `1.0.0`）是健康、非默认的原生预设，只挂 `skills/office-proofreader`。它实际生效的工具含文件读写、bash、Skill 加载和交付，不含后台任务、`build_docx`、联网搜索和网页抓取。观察器报告它的名称、版本、启用状态、人设哈希，报告的 Skill 为 `office-docx`、`proofreading`，判定逐项核对（观察器只读点名的 Skill；挂载恰为 `skills/office-proofreader` 由 `agents.test.js:201-214` 静态证明）。手动选它校对 `待校对.docx`：第一轮结束时，`/data/work` 的文件集合和每个文件的 sha256 与事前相同；回答（只计该回合 `assistant/message` 的文字）含 5 处预埋原文；原生记录有一次成功的 `proofreading` 加载。第二轮结束时，恰好多出一个可打开、字节与原稿不同的 `.docx`，它的非空段落按顺序含原稿的每一段，其余文件不变。`office-general`、`office-writer` 的预设行、摘要、版本和行为不变。
 Build shape (7.1):
 
 - 现状：下面六处按两个办公预设写死，第三个预设一加入就失败。
@@ -468,7 +468,7 @@ Build shape (7.1):
   - B「校对用例判定」，`Part of #791`：回答文字读取、读取器外壳、`待校对.docx` 的生成和判定函数，带集成测试和一条 Docker 用例。同 5.1，此时还没有模型调用方。
   - C「材料校对 Agent」，`Closes #791`：预设、Skill、清单、README，三张表各加一行，用例登记和模型夹具。
 
-  A 可以改 `images/dsh-user/catalog-check-agents.test.mjs`（已定，parent, 2026-12-07）：这是 issue「不改 `images/dsh-user/`」的唯一例外，只改测试文件、不改镜像；它在关键路径下，需人工白盒审查，按用户决定 1 推迟到 Epic #780 统一签收；A 的 PR 描述写明触及关键路径，并写「人工白盒审查推迟到 Epic #780，目前未通过」。
+  A 可以改 `images/dsh-user/catalog-check-agents.test.mjs`（已定，parent, 2026-12-07）：这是 issue「不改 `images/dsh-user/`」的唯一例外，只改测试文件、不改镜像；它在关键路径下，需人工白盒审查，推迟到 Epic #780「需要项目方处理的事项」里的关键路径白盒审查条目统一签收（该条目的 `images/dsh-user/` 一行由父会话加上 #791 的 A）；A 的 PR 描述写明触及关键路径，并写「人工白盒审查推迟到 Epic #780，目前未通过」。
 
 - A：
   - `catalog-check-agents.test.mjs`：顶部读仓库的 `plugins/office-agents/agents.json`，得到 `IDS`。`differ` 的默认 `presets` 改为 `IDS.join(',')`；倒序行改用 `[...IDS].reverse()`，去掉 `office-writer` 的行改用 `IDS.filter(…)`，多一个预设的行改用 `[...IDS, 'office-extra']` 作 `presets`，`:85` 同样改。其他行和 `catalog-check-fixture.mjs` 不改。这个文件不进镜像：Dockerfile 从 `images/dsh-user` 只 `COPY` `catalog-check.mjs`、`catalog.json`、`workspace.json`（`:59,143,181`），另以单文件 bind 挂载 `python-requirements.txt`、`patch-package.mjs`（`:26,110,112`），没有挂载整个目录的步骤。
@@ -498,7 +498,7 @@ Build shape (7.1):
     - `PROOF_PARAGRAPHS`，七段，逐字为：`关于开展年度安全检查的通知`；`各部门：`；`为落实安全生产责任，公司定于近期开展年度安全检查。请各部门按排专人负责本部门自查，自查报告于2027年4月31日前报送行政办公室。`；`检查中发现的问题要既时整改，整改情况纳入部门年度考核。`；`检查结果将在公司内部通报。请各部门认真布署，再接再励，确保全年安全生产无事故。`；`行政办公室`；`2026年12月1日`。
     - `PLANTED`，五处原文，逐字为：`按排`（形近错字，应为「安排」）、`4月31日`（不存在的日期）、`既时`（音近错字，应为「及时」）、`布署`（错字，应为「部署」）、`再接再励`（成语错字，应为「再接再厉」）。选取标准（7.2 起照用）：正确的行文和合理的改正建议都不会含这个串（所以不用「的的」，它在「目的的」里出现，模型也可以只说「『的』字重复」；不用「2月30日」，它是改正建议「12月30日」的子串）；模型指出这处错误时必须写出它。每处在文稿里恰好出现一次，不出现在两轮提示、人设和 `SKILL.md` 里，不含空白、`*` 和 `` ` ``。五处都只凭文稿本身就能判定，不需要外部核验。
     - 提示：第一轮 `请校对工作目录中的 /data/work/待校对.docx。`；第二轮 `另存一份带批注的副本。`（规格原文，`spec.md:151`）。
-    - `proofDocxWriteScript(path)`：在容器里以 uid1001 运行 `/usr/bin/python3 -I -c`，用镜像的 python-docx 新建文档，按序 `add_paragraph`，以 `open(path, 'xb')` 独占写出。外壳照 `office-docx.docker.test.ts:36-44`：node 脚本经 `spawnSync` 运行 Python，自己总以 0 退出，只打印封闭的状态 `{"status":"written"}`、`{"status":"exists"}`（`FileExistsError`）或 `{"status":"failed"}`（其他任何失败），调用方断言状态。理由：`docker exec` 非零退出会留下未结清的 custody 提交（`scripts/docker-command.mjs:15-42`，`trusted-docker-audit.mjs:262-263`，仓库规则见 `managed-policy-bundle-read.ts:117`），车道会以未确认结束。不提交二进制样例（5.1 的先例，tasks.md:234）：git 里的二进制无法审查，在镜像的真实库上生成才是读取方实际面对的字节。字节不要求跨运行稳定（zip 里有时间戳），判定只比同一次运行的前后 sha256。
+    - `proofDocxWriteScript(path)`：在容器里以 uid1001 运行 `/usr/bin/python3 -I -c`，用镜像的 python-docx 新建文档，按序 `add_paragraph`，以 `open(path, 'xb')` 独占写出。外壳照 `office-docx.docker.test.ts:36-44`：node 脚本经 `spawnSync` 运行 Python（`timeout` 10000，同 `office-docx.docker.test.ts`，低于 `gateway.exec` 的 15 秒，`instance-gateway-docker-fixture.ts:47`），自己总以 0 退出，只打印封闭的状态 `{"status":"written"}`、`{"status":"exists"}`（`FileExistsError`）或 `{"status":"failed"}`（其他任何失败），调用方断言状态。理由：`docker exec` 非零退出会留下未结清的 custody 提交（`scripts/docker-command.mjs:15-42`，`trusted-docker-audit.mjs:262-263`，仓库规则见 `managed-policy-bundle-read.ts:117`），车道会以未确认结束。不提交二进制样例（5.1 的先例，tasks.md:234）：git 里的二进制无法审查，在镜像的真实库上生成才是读取方实际面对的字节。字节不要求跨运行稳定（zip 里有时间戳），判定只比同一次运行的前后 sha256。
     - `proofreadReview(input)`。输入是 `officeSnapshot` 的 `records`、`cursor`、`hasMore`，第一轮提示，以及事前、事后两次文件集合读数。要求依次是：
       - `historyEvents` 完整，`selectedPreset` 为 `office-proofreader`；
       - 恰一个 `turn/start`、一条用户 `user/message` 且文字等于提示、一个 `completed` 的 `turn/end`；
@@ -517,7 +517,7 @@ Build shape (7.1):
       - 副本的非空段落按顺序含 `PROOF_PARAGRAPHS` 的每一段（可以夹着批注段落），所以空的 `Document().save()` 不算批注副本。
 
       断言码为 `office-proofreader-turn`、`-workspace`、`-copy`。
-  - `office-agents.docker.test.ts`：在现有的 `it` 里（新的 `it` 不能共用这个实例），预设循环之后加几步。容器 id 照 `managed-model.model.test.ts:107-115` 从 `instances` 表读，经 `gateway.exec` 执行。步骤：`proofDocxWriteScript` 写出 `/data/work/待校对.docx`；`officeDocxReadScript` 读回的非空段落逐字等于 `PROOF_PARAGRAPHS`；`officeReadScript(READ_FILE_SET, '/data/work', …)` 的读数经 `fileSetEvidence` 含 `待校对.docx`，它的 sha256 等于 `READ_DOCX` 报告的值；对同一路径再写一次报告 `exists`，sha256 不变；整个过程每次 `docker exec` 都以 0 退出。生成器和文件集合外壳因此都在真实模型运行之前得到证明。
+  - `office-agents.docker.test.ts`：在现有的 `it` 里（新的 `it` 不能共用这个实例），预设循环之后加几步。容器 id 照 `managed-model.model.test.ts:107-115` 从 `instances` 表读，经 `gateway.exec` 执行。步骤：`proofDocxWriteScript` 写出 `/data/work/待校对.docx`，报告 `written`；`officeDocxReadScript` 读回的非空段落逐字等于 `PROOF_PARAGRAPHS`；`officeReadScript(READ_FILE_SET, '/data/work', …)` 的读数经 `fileSetEvidence` 含 `待校对.docx`，它的 sha256 等于 `READ_DOCX` 报告的值；对同一路径再写一次报告 `exists`，sha256 不变；写 `/data/work/不存在的目录/x.docx` 报告 `failed`；整个过程每次 `docker exec` 都以 0 退出（含 `failed` 这一次）。生成器和文件集合外壳因此都在真实模型运行之前得到证明。
 - C：
   - `cordis.patch.yml` 在 writer 的行（`:60-102`）之后追加 `preset-office-proofreader`，形状照 writer 的行：
     - `config.id: office-proofreader`，`name: 材料校对`，`description: 检查用词、结构、格式和内部数据一致性，逐条列出问题，不改原文`（职责同分析第 4 节，`docs/DSH_Enterprise_Architecture_Analysis.md:267`）。
@@ -613,7 +613,7 @@ Required evidence (7.1):
   - C 运行恰好一次 `pnpm ci:model <C 的最终 SHA> refs/heads/codex/issue-791-model --agents=office-proofreader`（已定，parent, 2026-12-07）。期望：
     - Actions 的 `serve` 收据为 `"command":"pnpm test:model office-proofreader"`，`invocation.json` 的 `approval.agents` 为 `["office-proofreader"]`。
     - `.run/issue82/model-<runId>/result.json` 的 `selection` 为 `["office-proofreader"]`、`cases` 为 `["office-proofreader/manual"]`。
-    - `office-proofreader.json` 里五处都出现，Skill 加载含 `proofreading`，第一轮的工作区差异为空，第二轮恰一个新增的 `.docx`，sha256 与原稿不同。
+    - `office-proofreader.json` 里五处都出现，Skill 加载含 `proofreading`，第一轮的工作区差异为空，第二轮恰一个新增的 `.docx`，sha256 与原稿不同，非空段落按顺序含 `PROOF_PARAGRAPHS` 的每一段。
     - `browser-health.json` 计数为 0，`deployment-isolation` 被跳过，资源清理完成。
   - 预算：每个经审查的最终 SHA 一次；本 issue 另外至多 2 次，只用于非代码原因的失败。每用一次在 PR 里记一次。
   - 模型漏掉某处原文属于人设或 Skill 的缺陷：改了就是新的 SHA，重新审查后再运行，不放宽判定。
@@ -641,7 +641,7 @@ Non-goals (7.1):
 
 Review focus (7.1):
 
-- A：`images/dsh-user/catalog-check-agents.test.mjs` 是关键路径，需人工白盒审查，按用户决定 1 推迟到 Epic #780 统一签收；A 的 PR 描述写明触及关键路径，并写「人工白盒审查推迟到 Epic #780，目前未通过」；观察器和判定的 `OFFICE_SKILLS` 逐行相同；`EXCLUDED_TOOLS` 不受 `officeNames` 限制；`officeNames` 改为来自清单后，独立的名称字面量确实留在 Docker 表里；writer 夹具抽出前后步骤、标签和证据逐一对应。
+- A：`images/dsh-user/catalog-check-agents.test.mjs` 是关键路径，需人工白盒审查，推迟到 Epic #780「需要项目方处理的事项」里的关键路径白盒审查条目统一签收（该条目的 `images/dsh-user/` 一行由父会话加上 #791 的 A）；A 的 PR 描述写明触及关键路径，并写「人工白盒审查推迟到 Epic #780，目前未通过」；观察器和判定的 `OFFICE_SKILLS` 逐行相同；`EXCLUDED_TOOLS` 不受 `officeNames` 限制；`officeNames` 改为来自清单后，独立的名称字面量确实留在 Docker 表里；writer 夹具抽出前后步骤、标签和证据逐一对应。
 - B：归一化不会造出原文（`PLANTED` 不含被去掉的字符，NFKC 下不变）；写探针的每次 `docker exec` 都以 0 退出；回答只取该回合 `assistant/message` 的文字块；比较根目录是整个 `/data/work`；判定的返回值不含对话内容。
 - C：人设和 `SKILL.md` 不含任何 `PLANTED`；插件行恰为设计表所列；`customSkillDirs` 只改了末尾目录；版本 `1.0.0`，两个旧 Agent 的摘要未变；登记顺序跟清单顺序一致。
 
