@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { MODEL_SELECTION_MESSAGES } from '../../scripts/model-agents.mjs';
 import { runOwnerScenario } from './ci-vps-owner-fixture.ts';
 
 // The owned process fixture fails at10s; allow its forced failure-path settlement to finish.
@@ -268,6 +269,48 @@ it(
     ]);
     expect(retained.includes(result.canary)).toBe(false);
     expect(result.output.includes(result.canary)).toBe(false);
+  },
+  OWNER_CASE_TIMEOUT,
+);
+
+it.each([
+  [undefined, null],
+  [['office-writer'], ['office-writer']],
+])(
+  'binds the requested Agent selection %j into the issued capability',
+  async (agents, bound) => {
+    const result = await runOwnerScenario('valid-execution-failure', undefined, agents);
+
+    expect(result.approval).toMatchObject({ agents: bound });
+    // The worker imports the selection grammar from the trusted archive.
+    expect(result.archive).toEqual(expect.arrayContaining(['scripts/model-agents.mjs']));
+  },
+  OWNER_CASE_TIMEOUT,
+);
+
+const INVALID_REQUEST = 'Invalid operator request';
+
+it.each<[unknown, string]>([
+  [['office-unknown'], MODEL_SELECTION_MESSAGES.unknownAgent],
+  [['office-writer', 'office-writer'], MODEL_SELECTION_MESSAGES.duplicateAgent],
+  [['office-absent'], MODEL_SELECTION_MESSAGES.noAgentCase],
+  [['office_bad'], INVALID_REQUEST],
+  [[], INVALID_REQUEST],
+  ['office-writer', INVALID_REQUEST],
+  [[1], INVALID_REQUEST],
+  [null, INVALID_REQUEST],
+])(
+  'rejects the Agent selection %j before any external command',
+  async (agents, message) => {
+    const result = await runOwnerScenario('valid-execution-failure', undefined, agents);
+
+    expect(result.exit).toBe(1);
+    expect(result.output).toContain(message);
+    // prepare() always writes result.json in its finally; only a top-level rejection skips it.
+    expect(result.result).toBeUndefined();
+    expect(result.events).toEqual([]);
+    expect(result.approval).toBeUndefined();
+    expect(result.githubSecretAbsent).toBe(true);
   },
   OWNER_CASE_TIMEOUT,
 );

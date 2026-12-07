@@ -17,7 +17,7 @@ if (
   requestInfo.size > 4096
 )
   throw new Error('Untrusted operator request');
-const { sha, ref, rerun, invocation, repositoryRoot } = JSON.parse(
+const { sha, ref, rerun, invocation, repositoryRoot, agents } = JSON.parse(
   await readFile(requestFile, 'utf8'),
 );
 if (
@@ -30,6 +30,14 @@ if (
   throw new Error('Invalid operator request');
 const local = resolve(repositoryRoot, '.run/ci-model', invocation);
 if (dirname(requestFile) !== local) throw new Error('Operator request identity mismatch');
+if (agents !== undefined) {
+  if (!Array.isArray(agents) || !agents.length || !agents.every((id) => typeof id === 'string'))
+    throw new Error('Invalid operator request');
+  // The client staged this SHA's selection module and manifest beside this owner.
+  const { MODEL_AGENT_ID, selectModelAgents } = await import('./model-agents.mjs');
+  if (!agents.every((id) => MODEL_AGENT_ID.test(id))) throw new Error('Invalid operator request');
+  selectModelAgents(agents, join(local, 'agents.json'));
+}
 const remote = `/home/ubuntu/.local/share/dsh-team/ci/${invocation}`;
 const node = '/home/ubuntu/.local/share/dsh-team/toolchain/node-v24.13.1-linux-x64/bin/node';
 const worker = `${remote}/trusted/platform/test/ci-vps-worker.ts`;
@@ -247,6 +255,7 @@ async function prepare() {
     workflowRef: `${repository}/.github/workflows/model.yml@${ref}`,
     audience: `dsh-team-vps:${invocation}`,
     expiresAt: Math.floor(Date.now() / 1000) + 600,
+    agents: agents ?? null,
   };
   await writeFile(
     join(local, 'invocation.json'),
@@ -270,6 +279,7 @@ async function prepare() {
     'scripts/verification-submission-storage.mjs',
     'scripts/docker-command.mjs',
     'scripts/ci-vps-units.mjs',
+    'scripts/model-agents.mjs',
   ];
   const archive = spawnSync('git', ['archive', '--format=tar', sha, ...files], {
     maxBuffer: 4_194_304,

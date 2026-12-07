@@ -13,6 +13,9 @@ export const MODEL_AGENT_CASES = Object.freeze({
   ]),
 });
 
+/** Agent id grammar; `scripts/check-pr-range.sh` keeps the lint:pr copy of this pattern. */
+export const MODEL_AGENT_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
 /** Selection rejections; each message is the only copy of its literal in the repository. */
 export const MODEL_SELECTION_MESSAGES = Object.freeze({
   manifestUnreadable: 'office-agents manifest unreadable for real-model selection',
