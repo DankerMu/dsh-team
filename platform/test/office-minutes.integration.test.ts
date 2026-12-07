@@ -5,11 +5,14 @@ import { expect, it, vi } from 'vitest';
 import type { CdpPage } from '../../scripts/probe-dsh-api-cdp.mjs';
 import { clickAllowOnce, typeComposer } from '../../scripts/probe-dsh-api-ui.mjs';
 import { officeSnapshot } from './office-agent-model-fixture.mjs';
+import { READ_FILE_SET } from './office-artifacts.ts';
+import { officeDocxReadScript, officeReadScript } from './office-docx-fixture.ts';
 import {
   ACTION_ITEMS,
   ATTENDEES,
   MINUTES_PROMPT,
   MINUTES_RECORD,
+  minutesRecordWriteScript,
   minutesReview,
 } from './office-minutes-case.ts';
 import { runOfficeMinutesScenario } from './office-minutes-model-fixture.mjs';
@@ -270,11 +273,14 @@ it.each([
   expect(() => minutesReview({ ...ROUND, ...change })).toThrow(`office-minutes-${code}`);
 });
 
+// The whole /data/work file set, read before and after the turn.
+const FILE_SET = officeReadScript(READ_FILE_SET, '/data/work', 'office-files-observer');
 // The mocked .mjs exports are untyped (allowJs without checkJs); each is a vi.fn() above.
 const secondArguments = (mock: unknown) =>
   vi.mocked(mock as (...args: unknown[]) => unknown).mock.calls.map((call) => call[1]);
-// Runs the fixture on one turn's history; `exec` answers the shell reads in order.
+// Runs the fixture on one turn's history; `exec` answers the shell reads in order and keeps each.
 async function drive(turn: Record<string, unknown>, replies: unknown[]) {
+  const scripts: string[] = [];
   const evidence = mkdtempSync(join(tmpdir(), 'dsh-team-minutes-'));
   vi.mocked(officeSnapshot).mockResolvedValueOnce(turn);
   let failure: unknown;
@@ -283,13 +289,17 @@ async function drive(turn: Record<string, unknown>, replies: unknown[]) {
       // The browser seam is mocked, so no CDP method is ever called on this page.
       page: {} as CdpPage,
       rpc: () => Promise.resolve({ items: [] }),
-      exec: () => Promise.resolve(JSON.stringify(replies.shift())),
+      exec: (script: string) => {
+        scripts.push(script);
+        return Promise.resolve(JSON.stringify(replies.shift()));
+      },
       evidence,
     }).catch((error: unknown) => {
       failure = error;
     });
     return {
       failure,
+      scripts,
       report: JSON.parse(readFileSync(join(evidence, 'office-minutes.json'), 'utf8')) as unknown,
     };
   } finally {
@@ -300,9 +310,15 @@ async function drive(turn: Record<string, unknown>, replies: unknown[]) {
 it('drives one minutes turn and keeps only the verdict in office-minutes.json', async () => {
   const replies = [{ status: 'written' }, files(RECORD), files(RECORD, MINUTES), ROUND.minutes];
 
-  const { failure, report } = await drive(history(), replies);
+  const { failure, scripts, report } = await drive(history(), replies);
 
   expect(failure).toBeUndefined();
+  expect(scripts).toEqual([
+    minutesRecordWriteScript('/data/work/会议记录.txt'),
+    FILE_SET,
+    FILE_SET,
+    officeDocxReadScript(PATH),
+  ]);
   expect(secondArguments(typeComposer)).toEqual([MINUTES_PROMPT]);
   expect(secondArguments(clickAllowOnce)).toEqual(['会议']);
   expect(replies).toEqual([]);
@@ -312,9 +328,17 @@ it('drives one minutes turn and keeps only the verdict in office-minutes.json', 
 it('records the build_docx classification when a native failure leaves no minutes', async () => {
   const replies = [{ status: 'written' }, files(RECORD), files(RECORD)];
 
-  const { failure, report } = await drive(history({ builds: [build(1, NATIVE, {})] }), replies);
+  const { failure, scripts, report } = await drive(
+    history({ builds: [build(1, NATIVE, {})] }),
+    replies,
+  );
 
   expect(failure).toMatchObject({ message: 'office-minutes-workspace' });
+  expect(scripts).toEqual([
+    minutesRecordWriteScript('/data/work/会议记录.txt'),
+    FILE_SET,
+    FILE_SET,
+  ]);
   expect(replies).toEqual([]);
   expect(report).toEqual({
     failure: 'office-minutes-workspace',

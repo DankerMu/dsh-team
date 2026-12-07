@@ -25,7 +25,7 @@ govern execution.
 
 Each preset whose Skills list `office-docx` mounts that released skill with
 Office CLI rendering disabled, using the image's Python/python-docx; every preset
-mounts the bundle Skills of its row. Minutes has no shell, so it neither mounts
+mounts the bundle Skills of its row. Minutes has no bash tool, so it neither mounts
 `office-docx` nor reopens its DOCX: the `build_docx` receipt is its result.
 Ordinary user/project skill discovery remains available. No document renderer
 or RAGFlow integration is introduced.
@@ -265,7 +265,7 @@ Relative paths resolve against the calling Session's cwd. Parent directories
 must exist. Traversal, outside destinations, symlinks, directories and all
 existing destinations fail explicitly; this operation is create-only.
 Existing-document editing remains available through ordinary tools and the
-released `office-docx` skill. Do not delete user materials to bypass a
+released `office-docx` skill in the presets that mount it (not minutes). Do not delete user materials to bypass a
 create-only rejection.
 
 The dependency-free plugin validates input and performs read-only path
