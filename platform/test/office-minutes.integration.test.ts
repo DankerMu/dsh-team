@@ -193,7 +193,8 @@ it.each([
   [
     'only a failed build_docx',
     'construction',
-    history({ builds: [build(1, failed('Destination already exists'), {})] }),
+    // Its matching receipt-shaped meta leaves only isError to reject it.
+    history({ builds: [build(1, failed('Destination already exists'))] }),
   ],
   [
     'a receipt of other bytes',
