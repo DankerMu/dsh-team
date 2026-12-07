@@ -1206,14 +1206,16 @@ while up; do
     if s=$(docker exec --user 65534:65534 "$h" sh -ec "$read_tables" 2>> "$d/errors.txt"); then
       printf '%s\n' "$s" | awk '$1 == "F" || $1 == "A" { print; next } $4 == "01" { print "E", $2, $3 }'
     else echo X; fi
-    for n in $(docker network ls --format '{{.Name}}' 2>/dev/null | grep '^dsh-team-net-'); do
-      docker network inspect -f 'N {{.Name}} {{range .IPAM.Config}}{{.Subnet}}{{end}}' "$n" 2>/dev/null
-    done; } >> "$d/samples.txt"
+    if nets=$(docker network ls --format '{{.Name}}' 2>> "$d/errors.txt"); then
+      for n in $(printf '%s\n' "$nets" | grep '^dsh-team-net-'); do
+        docker network inspect -f 'N {{.Name}} {{range .IPAM.Config}}{{.Subnet}}{{end}}' "$n" 2>/dev/null
+      done
+    else echo X; fi; } >> "$d/samples.txt"
   sleep 1
 done
 ```
 
-- 失败的 exec 在该采样里写一行 `X`，错误文字进 `errors.txt`。P-c 把该采样记为失败，绝不当作 0。
+- exec 失败或 `docker network ls` 失败时，该采样里写一行 `X`，错误文字进 `errors.txt`。P-c 把该采样记为失败，绝不当作 0。
 - 网络在车道中途被删时的 `No such network` 竞态被丢弃，该网络在这个采样里没有 `N` 行。
 - 每个连接表文件先写存在标记：存在写 `F <文件>`，不存在写 `A <文件>`。所以持有者里没有 `/proc/net/tcp6` 不算失败。
 
@@ -1267,7 +1269,7 @@ flush(); console.log(out.join("\n"));' "$TMPDIR/busy-probe/samples.txt" > "$TMPD
 
 - 时间窗用截图的 mtime 定：`find reports/stack/<runId> -name '*.png' -exec stat -f '%m %N' {} + | sort -n`。
 - 网络身份按名称 `dsh-team-net-<用户标识>` 认，不按出现顺序认。最先出现的那个网络属于 `unconfiguredEmployeePanel` 启动的知识库用户（`platform-stack.stack.test.ts:324-332`），它在 W_open 之前就已停用；A 之后才启动（`:487,588`），可能拿到同一个 `/28`，但网络名不同。
-  - A：W_open 里每个采样都在场的那个网络，而且它在 W_open 结束后 240 秒内（officeIdle 的 `CONTROL_MS`）从采样里消失，也就是被空闲停止。
+  - A：W_open 里每个有效采样都在场的那个网络。
   - B：`office-editor/b/office-editor-docx-open.png` 的 mtime 那一刻在场、但不是 A 的那个网络。B 在隔离车道里停用，早于 W_open。
   - 符合 A 或 B 定义的网络不是恰好一个时，这次探测无法判定：回到父会话重跑，不算判据失败。
 - 时间窗：
@@ -1275,7 +1277,10 @@ flush(); console.log(out.join("\n"));' "$TMPDIR/busy-probe/samples.txt" > "$TMPD
   - W_both：A、B 同名编辑时两个编辑器同时开着的一段。从 `office-editor/office-editor-docx-open.png` 和 `office-editor/b/office-editor-docx-open.png` 两者 mtime 较晚的那个加 15 秒起，到两张 saved 截图 mtime 较早的那个为止。这一段验证同一个持有者的连接表按各自的 `/28` 分给两个实例。
   - W_closed：从 W_open 那张 saved 截图的 mtime 起，到 A 的网络从采样里消失为止（空闲停止）。
   - W_none：从 A 的网络第一次出现起，到旧格式预览车道的最后一张截图为止（`platform-stack.stack.test.ts:522`）。这段时间里有对话、知识库、归档和旧格式预览，工作台开着，但没有编辑器。之后 `commandReach`（`:530`）会从 A 访问 +4:80，Office 提示车道的截图要等编辑器落定才拍，所以这两段都不算进 W_none。
-- 判定。下面都取 c4+c6（c6 为 `-` 时按 0 计）。W_open、W_both、W_closed、W_none 里出现任何 `X` 采样，这次探测都无法判定，回到父会话重跑；窗外的 `X` 不管。
+- 判定。下面都取 c4+c6（c6 为 `-` 时按 0 计）。出现下面任一情况，这次探测都无法判定，回到父会话重跑：
+  - W_open、W_both、W_closed、W_none 里有任何 `X` 采样（窗外的 `X` 不管）。
+  - W_open 或 W_both 里有效采样少于 5 个。两张 saved 截图都在共用的 `meeting.saved()` 关口之后才拍（`office-editor-stack-fixture.ts:338-341`），W_both 可能很短甚至为空，判定 1 不能空真成立。
+  - W_open、W_none 里某个采样没有 A 的行，或 W_both 里某个采样缺 A 或 B 的行。这只算无法判定，不算网络已消失。W_closed 的终点按 A 的网络在连续有效采样里不再出现来认。
   1. W_open 里 A 的每个采样都至少为 1；W_both 里 A 和 B 的每个采样都各自至少为 1。
   2. W_closed 里，saved 截图之后 120 秒内出现 0；此后直到 A 的网络消失，一直为 0。实测的 S（saved 截图到第一个 0 的秒数）写进 PR，并写进 `BUSY_SETTLE_MS` 的注释。
   3. W_none 里，连续非零的采样不超过 10 秒（`design.md:353` 接受短暂下载连接造成的误报）。
@@ -1291,7 +1296,7 @@ Build shape (31.1):
   - 空闲判定的 Session 列表判据在 `orchestrator/task-state.ts`。`taskStateFromResponse`（`:13-32`）只在信封、`rpcId` 和每项布尔 `running` 都对时，才给出 `idle` 或 `busy`，其余都是 `unknown`。`readTaskState`（`:35-131`）按行里的 `host`、`port`、`cookie` 和配置里的 `authority`、`publicUrl` 向 DSH 发 `POST /api/session/list`；它自带 2 秒期限（`:52-55`）、1 MiB 上限（`:95`），任何异常都返回 `unknown`。
   - 空闲遍历只取 `running` 且账号为 active 的行（`idle.ts:100-102`），先过 `complete(row)`（`:44-59`）再调 `readTaskState`（`:262-269`）。两者都没从 `orchestrator/index.ts` 导出。
   - 平台与 DSH 实例的通信：平台进程用每行的 `upstream_host:upstream_port`（network 模式下是 base+2:3080）直连。平台容器接在每个实例网桥上（base+3），所以在平台容器里 `exec` 起来的进程也能连到。
-  - CLI：`cli.ts:16` 的 `USAGE`；`:115-121` 先认 `--help`，再认 `probe ragflow`；`runProbe`（`:72-103`）依次 `loadConfig`、`open`、`applyMigrations`，失败只写固定文字；入口兜底在 `:165-173`。今天没有 CLI 去问正在运行的服务：34.1 记录的用户决定（tasks.md:1513）让 36.1 的 `admin delete` 经一个仅本机的内部入口请服务执行，入口和它的认证由 36.1 设计，现在还不存在（#839）。
+  - CLI：`cli.ts:16` 的 `USAGE`；`:115-121` 先认 `--help`，再认 `probe ragflow`；`runProbe`（`:72-103`）依次 `loadConfig`、`open`、`applyMigrations`，失败只写固定文字；入口兜底在 `:165-173`。今天没有 CLI 去问正在运行的服务：34.1 记录的用户决定（tasks.md:1519）让 36.1 的 `admin delete` 经一个仅本机的内部入口请服务执行，入口和它的认证由 36.1 设计，现在还不存在（#839）。
   - 判断「平台在运行」今天只有 `pnpm dev:status`：它探测 `http://127.0.0.1:<port>/healthz`（`scripts/dev-server.sh:10,44`）。路由在 `health.ts:10-22`，答 `{status:'ok'}`。
   - 每个实例启动时的 Document Server 决定记在行上：`document_server_mode` 取 `bundled|external|unconfigured`，另有 `document_server_container_id`、`document_server_reason`（迁移 8；写入在 `start.ts:607-618`）。停止时清空（`stop.ts:223`）。迁移 8 之前就在运行的行为 `NULL`。外部或未配置时记录的 ID 为 `null`；`absent`、`identity-mismatch` 和 published-loopback 时 ID 也为 `null`，这些实例都没有编辑器（`document-server.ts:61-90`）。`recordedDocumentServer`（`:20-27`）校验记录的 ID，不合格就抛错。
   - Docker 客户端 `DockerClient` 只有 `json` 和只发 GET 的 `logs`（`client.ts:22-31,174-209`）。`logs` 解的帧格式就是 exec 输出的格式，`exchange`（`:86-149`）本来就支持方法和请求体。
@@ -1307,7 +1312,7 @@ Build shape (31.1):
 - 命令与输出：
   - 参数恰为 `['busy']` 时走这条路径；`['busy', …]` 是用法错误。不要求终端，不注册信号监听。
   - `USAGE` 改为 `Usage: admin create <email> | probe ragflow | busy`，`--help` 恰好输出这一行。33.1 和 32.1 用 `--help` 的输出里有没有单词 `busy` 来判断平台是否支持这个命令；36.1 以后加 `admin delete` 时，要保留 `busy` 这个词。
-  - 原因文字用 spec 场景里加了引号的中文（`spec.md:11-31`），32.1、33.1 原样转写进 `interrupted`。这一点与 40.1 用英文不同，40.1 的 spec 没有逐字文字（tasks.md:1616）。
+  - 原因文字用 spec 场景里加了引号的中文（`spec.md:11-31`），32.1、33.1 原样转写进 `interrupted`。这一点与 40.1 用英文不同，40.1 的 spec 没有逐字文字（tasks.md:1622）。
   - stdout 每行 `<users.id>\t<users.email>\t<原因>\n`。邮箱经 `normalizeEmail`，不含制表符和换行。行按 `users.email` 升序排；同一行内按 `回合运行中`、`编辑器打开`、`状态未知` 的顺序，`状态未知` 至多一条。全部判完后一次写出，不输出半截结果。
   - 退出码：0 表示全部空闲，此时 stdout 和 stderr 都为空，包括没有运行中实例的情况；1 加非空 stdout 表示有忙碌或未知；1 加空 stdout 表示无法确认（stderr 是上面两种文字之一或用法行）。
   - 这就是 32.1、33.1 的解析规则，它是全函数，每种结果都有归类：
@@ -1324,6 +1329,7 @@ Build shape (31.1):
     - `unconfigured`：没有编辑器。
     - `bundled` 且记录的 ID 为 `null`：没有编辑器。
     - `bundled` 且有 ID：读该 ID 的连接表。读取失败、`recordedDocumentServer` 抛错，或 `upstream_host` 不是 IPv4，都记为未知；匹配数大于 0 输出 `编辑器打开`。
+  - 回合和编辑器两项对每个 `running` 行各自独立判定：回合已为未知（例如行不完整）时，照样读编辑器。
   - 回合或编辑器任一为未知，输出一条 `状态未知`。
   - 期限：所有 DSH 请求和 Document Server 读取用 `Promise.all` 并发，共用一个 `AbortSignal.timeout(deps.deadlineMs)`（默认 `BUSY_DEADLINE_MS = 10_000`）；Docker 的 exec 创建和 `logs` 都必须传这个 `signal`；`readTaskState` 另有自己的 2 秒。命令最多约 12 秒自行结束。
 - Document Server 读取：
@@ -1347,7 +1353,7 @@ Build shape (31.1):
 Sibling surfaces (31.1):
 
 - `cli.test.ts`、`cli.integration.test.ts` 现有的帮助和参数用例：`toContain('admin create')`、`/usage/i` 仍然成立；`platform-image.docker.test.ts` 的帮助断言同样仍然成立。
-- 32.1（tasks.md:1468）、33.1（:1480）按上面的解析规则和帮助判断消费本命令，本 PR 不改它们的文字；36.1（:1555）共用帮助格式。
+- 32.1（tasks.md:1474）、33.1（:1486）按上面的解析规则和帮助判断消费本命令，本 PR 不改它们的文字；36.1（:1561）共用帮助格式。
 - 空闲遍历（`idle.ts`）和 `readTaskState` 的行为不变。
 - `vitest.config.ts` 的 stack 账本见 ⑥。
 - `docs/LOCAL_STACK.md:196`「Office 编辑写回」行补写 `busy` 证据。
@@ -1422,7 +1428,7 @@ Required evidence (31.1):
   - M9：有输出行时仍以 0 退出。
   - M10：忽略 `starting` 行。
   - M11：exec 输出为空或带 stderr 时当作零连接。
-  - M12：按持有者 ID 缓存匹配结果，而不是按各行自己的 `/28` 计数。由 ③ 的共享持有者归属用例和 ② 的编辑器打开用例杀掉。
+  - M12：按持有者 ID 缓存匹配结果，而不是按各行自己的 `/28` 计数。由 ③ 的共享持有者归属用例和 ② 的编辑器打开用例杀掉。② 能杀掉它，是因为判定表要求回合已为未知的 B 照样读编辑器。
   - M13：exec 创建或 `logs` 不传 `signal`。由 ③ 的期限用例杀掉：用例挂住，直到 Vitest 超时。
   - M14：跳过 `openExisting`，改成建库再 `applyMigrations`。由 ② 的没有数据库用例杀掉：会以 0 退出，而且留下文件。
 - ⑤ 绿：
