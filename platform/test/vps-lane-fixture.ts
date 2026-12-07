@@ -78,6 +78,10 @@ export interface Scenario {
   exits: Record<string, number>;
   output: Record<string, string>;
   errput?: Record<string, string>;
+  /** The remote `df -Pk` answer; ample when absent. */
+  disk?: { sizeKiB: number; availableKiB: number };
+  /** Seconds a pnpm step blocks after writing <state>/hanging. */
+  hang?: Record<string, number>;
 }
 
 export interface LaneOptions {
@@ -95,6 +99,8 @@ export interface LaneOptions {
   chromePin?: string | null;
   /** DSH_TEAM_LANE_QUERY_MS for the lane child. */
   queryMs?: string;
+  /** DSH_TEAM_LANE_TRANSFER_MS for the lane child. */
+  transferMs?: string;
   /** Extra committed files; `deploy/*.sh` are committed 100755. */
   files?: Record<string, string | Buffer>;
   /** Extra committed symbolic links: path to link target. */
@@ -352,6 +358,14 @@ ${log}
 files=(); while [ $# -gt 0 ]; do case $1 in -o) shift 2;; -*) shift;; *) files+=("$1"); shift;; esac; done
 dest=\${files[\${#files[@]}-1]}; unset 'files[\${#files[@]}-1]'
 [ "\${dest%%:*}" = giap-vps ] || exit 255
+# scp-sleep: each call first sleeps, detached from its pipes, then appends a line to scp-slept.
+if [ -f "${state}/scp-sleep" ]; then
+  sleep "$(cat "${state}/scp-sleep")" < /dev/null > /dev/null 2>&1; echo >> "${state}/scp-slept"
+fi
+if [ -f "${state}/scp-fail" ]; then
+  read -r count < "${state}/scp-fail"
+  if [ "$count" -gt 0 ]; then echo "$((count - 1))" > "${state}/scp-fail"; echo 'lost connection' >&2; exit 1; fi
+fi
 cp "\${files[@]}" "\${dest#giap-vps:}" || exit 1
 if [ -f "${state}/scp-tamper" ]; then printf x >> "\${dest#giap-vps:}/$(cat "${state}/scp-tamper")"; fi
 touch "${state}/uploaded"
@@ -359,9 +373,17 @@ touch "${state}/uploaded"
   const sg = `#!/bin/bash\n${log}\n[ "$1" = docker ] && [ "$2" = -c ] || exit 2\nexec /bin/bash -c "$3"\n`;
   const systemdRun = `#!/bin/bash
 ${log}
-unit=; while [ $# -gt 0 ]; do case $1 in --unit) unit=$2; shift 2;; -p) shift 2;; --) shift; break;; -*) shift;; *) break;; esac; done
+unit=; bound=; while [ $# -gt 0 ]; do case $1 in --unit) unit=$2; shift 2;; -p) [[ $2 == RuntimeMaxSec=* ]] && bound=1; shift 2;; --) shift; break;; -*) shift;; *) break;; esac; done
 mkdir -p "${state}/units"; echo running > "${state}/units/$unit"
-( "$@"; echo dead > "${state}/units/$unit" ) < /dev/null > /dev/null 2>&1 &
+# unit-expire <part>: a bounded unit whose name holds <part> is stopped as RuntimeMaxSec stops it,
+# SIGTERM to its whole process group, once a step hangs.
+expire=; [ -n "$bound" ] && [ -f "${state}/unit-expire" ] && [[ $unit == *"$(cat "${state}/unit-expire")"* ]] && expire=1
+( set -m; "$@" & pid=$!
+  if [ -n "$expire" ]; then
+    while kill -0 "$pid" 2> /dev/null && [ ! -f "${state}/hanging" ]; do sleep 0.05; done
+    kill -TERM -- -"$pid"
+  fi
+  wait "$pid"; echo dead > "${state}/units/$unit" ) < /dev/null > /dev/null 2>&1 &
 `;
   return { ssh, scp, sg, 'systemd-run': systemdRun };
 }
@@ -439,7 +461,7 @@ async function setUpLane(root: string, options: LaneOptions): Promise<Lane> {
   );
   await chmod(join(remote, '.config/dsh-team'), 0o700);
   await toolchain(remote, options, shim(state, 'pnpm'));
-  for (const tool of ['docker', 'gh', 'systemctl', 'ip'])
+  for (const tool of ['docker', 'gh', 'systemctl', 'ip', 'df'])
     await put(join(bin, tool), shim(state, tool), 0o755);
   for (const [tool, body] of Object.entries(bashFakes(state, bin, remote)))
     await put(join(bin, tool), body, 0o755);
@@ -518,6 +540,9 @@ async function setUpLane(root: string, options: LaneOptions): Promise<Lane> {
             LANG: 'C.UTF-8',
             DSH_TEAM_LANE_INTERVAL_MS: '1',
             ...(options.queryMs === undefined ? {} : { DSH_TEAM_LANE_QUERY_MS: options.queryMs }),
+            ...(options.transferMs === undefined
+              ? {}
+              : { DSH_TEAM_LANE_TRANSFER_MS: options.transferMs }),
           },
           stdio: ['ignore', 'pipe', 'pipe'],
           timeout: LANE_MS,
@@ -579,6 +604,7 @@ export const summary = (lane: Lane, label: string) =>
     failure: { step: string; reason: string } | null;
     custody: { state: string; invocation: string; observer?: string } | null;
     deploy: { exit: number | null; reason: string | null } | null;
+    steps: { step: string; exit: number | null; signal: string | null }[];
     images: Record<string, { id: string; sha256: string }>;
   };
 export const tools = (lane: Lane, tool: string) =>

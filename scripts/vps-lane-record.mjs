@@ -1,5 +1,6 @@
 // Shared record of the parent-side VPS lane: argument grammar, the run directory's summary.json,
-// the pass criteria both `lane:vps` and `lane:vps:post` evaluate, and the Runtime evidence text.
+// the pass criteria both `lane:vps` and `lane:vps:post` evaluate, the Runtime evidence text, and
+// the remote disk precheck.
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -9,6 +10,12 @@ export const LABEL = /^[a-z0-9][a-z0-9-]{0,39}$/;
 export const SHA = /^[a-f0-9]{40}$/;
 export const HOST = 'giap-vps';
 const DIGEST = /^[a-f0-9]{64}$/;
+const GIB = 1024 ** 3;
+// After this run's staging the host keeps max(FREE_FLOOR, FREE_SHARE of its capacity) free.
+const FREE_FLOOR = 10 * GIB;
+const FREE_SHARE = 0.15;
+const LISTED = 10;
+const gib = (bytes) => `${(bytes / GIB).toFixed(1)} GiB`;
 
 /** A refusal or stop the lane reports as one line; it never carries secret values. */
 export class LaneRefusal extends Error {
@@ -93,6 +100,25 @@ function custodyFailures(summary) {
   )
     failures.push('custody-stdout');
   return failures;
+}
+
+/**
+ * The refusal, or null, for `df -Pk ~/.local/share/dsh-team` output followed by the staging
+ * directory names. Staging needs twice the upload (the archives and their extracted layouts);
+ * output without a df row is a refusal too, never ample.
+ */
+export function diskRefusal(output, uploadBytes) {
+  const [, row = '', ...staging] = output.split('\n');
+  const columns = /^\S+\s+(\d+)\s+\d+\s+(\d+)\s+\d+%\s/.exec(row);
+  if (!columns) return 'remote disk check failed: unparseable df output';
+  const [size, free] = [Number(columns[1]) * 1024, Number(columns[2]) * 1024];
+  const need = 2 * uploadBytes;
+  const keep = Math.max(FREE_FLOOR, FREE_SHARE * size);
+  if (free - need >= keep) return null;
+  const names = staging.filter(Boolean);
+  const more = names.length > LISTED ? `, … (${String(names.length - LISTED)} more)` : '';
+  const listed = names.length ? `${names.slice(0, LISTED).join(', ')}${more}` : 'none';
+  return `remote disk too low: ~/.local/share/dsh-team has ${gib(free)} free of ${gib(size)}; this run needs ${gib(need)} of staging and must leave ${gib(keep)} (${keep === FREE_FLOOR ? '10 GiB floor' : '15%'}) free; staging directories (never removed by the lane): ${listed}`;
 }
 
 /** The final vitest counts in a log, ANSI colours removed; null when absent. */
