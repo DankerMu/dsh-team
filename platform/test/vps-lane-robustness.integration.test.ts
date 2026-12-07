@@ -301,9 +301,9 @@ it(
 it(
   'gives every scp attempt only what is left of the one transfer deadline',
   async () => {
-    // Each attempt sleeps 2 s, then fails: the second is cut at the 3 s deadline before its sleep ends.
-    const lane = await fixture({ transferMs: '3000' });
-    await writeFile(join(lane.state, 'scp-sleep'), '2');
+    // Each attempt sleeps 4 s, then fails: the second is cut at the 6 s deadline before its sleep ends.
+    const lane = await fixture({ transferMs: '6000' });
+    await writeFile(join(lane.state, 'scp-sleep'), '4');
     await writeFile(join(lane.state, 'scp-fail'), '100');
 
     const result = await run(lane, 'deadline');
