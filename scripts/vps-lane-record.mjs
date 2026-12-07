@@ -1,14 +1,22 @@
 // Shared record of the parent-side VPS lane: argument grammar, the run directory's summary.json,
-// the pass criteria both `lane:vps` and `lane:vps:post` evaluate, and the Runtime evidence text.
+// the pass criteria both `lane:vps` and `lane:vps:post` evaluate, the Runtime evidence text, the
+// remote disk precheck, the scp retry decision and a step's failure reason.
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fenceFailures } from './vps-lane-remote.mjs';
+import { fenceFailures, unitBound } from './vps-lane-remote.mjs';
 
 export const LABEL = /^[a-z0-9][a-z0-9-]{0,39}$/;
 export const SHA = /^[a-f0-9]{40}$/;
 export const HOST = 'giap-vps';
 const DIGEST = /^[a-f0-9]{64}$/;
+const GIB = 1024 ** 3;
+// After this run's staging the host keeps max(FREE_FLOOR, FREE_SHARE of its capacity) free.
+const FREE_FLOOR = 10 * GIB;
+const FREE_SHARE = 0.15;
+const LISTED = 10;
+const gib = (bytes) => `${(bytes / GIB).toFixed(1)} GiB`;
+export const SCP_ATTEMPTS = 3;
 
 /** A refusal or stop the lane reports as one line; it never carries secret values. */
 export class LaneRefusal extends Error {
@@ -95,6 +103,41 @@ function custodyFailures(summary) {
   return failures;
 }
 
+/**
+ * The refusal, or null, for `df -Pk ~/.local/share/dsh-team` output followed by the staging
+ * directory names. Staging needs twice the upload (the archives and their extracted layouts);
+ * output without a df row is a refusal too, never ample.
+ */
+export function diskRefusal(output, uploadBytes) {
+  const [, row = '', ...staging] = output.split('\n');
+  const columns = /^\S+\s+(\d+)\s+\d+\s+(\d+)\s+\d+%\s/.exec(row);
+  if (!columns) return 'remote disk check failed: unparseable df output';
+  const [size, free] = [Number(columns[1]) * 1024, Number(columns[2]) * 1024];
+  const need = 2 * uploadBytes;
+  const keep = Math.max(FREE_FLOOR, FREE_SHARE * size);
+  if (free - need >= keep) return null;
+  const names = staging.filter(Boolean);
+  const more = names.length > LISTED ? `, … (${String(names.length - LISTED)} more)` : '';
+  const listed = names.length ? `${names.slice(0, LISTED).join(', ')}${more}` : 'none';
+  return `remote disk too low: ~/.local/share/dsh-team has ${gib(free)} free of ${gib(size)}; this run needs ${gib(need)} of staging and must leave ${gib(keep)} (${keep === FREE_FLOOR ? '10 GiB floor' : '15%'}) free; staging directories (never removed by the lane): ${listed}`;
+}
+
+/**
+ * Before an scp attempt, after `made` failed ones: its timeout, what is left of the one transfer
+ * deadline, or the stop once SCP_ATTEMPTS were made or the deadline passed.
+ */
+export function scpAttempt({ made, deadline, now }) {
+  if (made < SCP_ATTEMPTS && now < deadline) return { timeout: deadline - now };
+  return { stop: `${String(made)} attempt${made === 1 ? '' : 's'}` };
+}
+
+/** Why a steps.jsonl row is no pass; only SIGTERM is the unit bound's stop (RuntimeMaxSec). */
+export function stepReason(step, row) {
+  if (!row) return 'no exit record';
+  if (row.signal === 'SIGTERM') return `signal SIGTERM (unit bound ${String(unitBound([step]))} s)`;
+  return row.signal ? `signal ${row.signal}` : `exit ${String(row.exit)}`;
+}
+
 /** The final vitest counts in a log, ANSI colours removed; null when absent. */
 export function vitestCounts(text) {
   // eslint-disable-next-line no-control-regex -- the ESC byte of ANSI colour sequences
@@ -136,7 +179,7 @@ export function summaryText(summary) {
   return [
     `label ${summary.label} head ${summary.head} branch ${summary.branch}`,
     `state ${summary.state}${summary.failure ? ` (failed at ${summary.failure.step}: ${summary.failure.reason})` : ''}`,
-    `steps ${(summary.steps ?? []).map((row) => `${row.step}=${String(row.exit)}`).join(' ') || 'none'}`,
+    `steps ${(summary.steps ?? []).map((row) => `${row.step}=${row.signal ?? String(row.exit)}`).join(' ') || 'none'}`,
     custody
       ? `custody ${custody.invocation} state ${custody.state} head ${String(custody.head)} cleanup ${String(custody.cleanup)} stdout sha256 ${String(custody.stdoutSha256)} (status ${String(custody.statusStdoutSha256)}); ${counts(custody.tests)}`
       : 'custody not started',

@@ -1,4 +1,4 @@
-// Fake docker/pnpm/gh/systemctl/ip for the VPS lane and offline-pack tests (vps-lane-fixture.ts).
+// Fake docker/pnpm/gh/systemctl/ip/df for the VPS lane and offline-pack tests (vps-lane-fixture.ts).
 // Shims call `node vps-lane-fake.mjs <state> <tool> ...`. Every call is appended to
 // <state>/calls.log as `tool\x1farg\x1farg...`; answers come only from <state>/scenario.json,
 // so no real Docker Engine, GitHub or host is ever reached.
@@ -153,6 +153,15 @@ function custody() {
   return out(`${JSON.stringify({ invocation, root: process.cwd(), ...status })}\n`);
 }
 
+/** A `scenario.hang` step stays for its seconds; on SIGTERM it winds down cleanly, exit 0. */
+function hang(step) {
+  const seconds = scenario.hang?.[step];
+  if (!seconds) return;
+  process.once('SIGTERM', () => process.exit(0));
+  writeFileSync(join(state, 'hanging'), '');
+  setTimeout(() => undefined, seconds * 1000);
+}
+
 function pnpm() {
   if (args[0] === '--silent' && args[1] === 'verify:docker') return custody();
   const step = args[0] === 'install' ? 'install' : args[0];
@@ -164,6 +173,7 @@ function pnpm() {
   out(scenario.output?.[step] ?? `${step} done\n`);
   process.stderr.write(scenario.errput?.[step] ?? '');
   process.exitCode = scenario.exits?.[step] ?? 0;
+  hang(step);
   return undefined;
 }
 
@@ -223,7 +233,19 @@ function gh() {
   return fail(`fake gh: unexpected ${args.join(' ')}`, 97);
 }
 
+/** `df -Pk <path>` in POSIX format; 1 TiB with half free unless the scenario says otherwise. */
+function df() {
+  if (args.length !== 2 || args[0] !== '-Pk')
+    return fail(`fake df: unexpected ${args.join(' ')}`, 97);
+  const { sizeKiB, availableKiB } = scenario.disk ?? { sizeKiB: 2 ** 30, availableKiB: 2 ** 29 };
+  const used = sizeKiB - availableKiB;
+  return out(
+    `Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/vda1 ${sizeKiB} ${used} ${availableKiB} ${Math.ceil((100 * used) / sizeKiB)}% /\n`,
+  );
+}
+
 const tools = {
+  df,
   docker,
   pnpm,
   systemctl,

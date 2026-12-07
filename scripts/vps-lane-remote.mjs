@@ -35,6 +35,9 @@ export const INVOCATION = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f
 const UNIT = /^dsh-team-lane-[a-z0-9-]{1,80}$/;
 const OUTPUT_LIMIT = 64 * 1024 * 1024;
 
+/** RuntimeMaxSec of the unit running `names`: test:deploy ran 462-474 s on the host. */
+export const unitBound = (names) => (names.includes('test:deploy') ? 3600 : 1800);
+
 /** POSIX single-quote quoting for one shell word. */
 export function shellQuote(value) {
   return `'${String(value).replaceAll("'", "'\\''")}'`;
@@ -326,6 +329,10 @@ async function steps(root, names) {
   const { pnpm } = toolchain(root);
   const proxy = hostProxyEnvironment(process.getuid());
   const environment = { ...toolEnvironment(root), ...proxy };
+  // RuntimeMaxSec stops the unit with SIGTERM to every process: outlive the step to record it as
+  // stopped, whatever it exits with, and run no further step.
+  let stopped = false;
+  process.on('SIGTERM', () => (stopped = true));
   for (const step of names) {
     const file = stepFile(step);
     const started = Date.now();
@@ -336,9 +343,10 @@ async function steps(root, names) {
     const log = join(root, `${file}.log`);
     const result = await runStep(pnpm, STEPS[step], options, log, proxyOutputSecrets(proxy));
     const seconds = Math.round((Date.now() - started) / 1000);
-    const row = { step, exit: result.status, signal: result.signal, seconds };
+    const end = stopped ? { status: null, signal: 'SIGTERM' } : result;
+    const row = { step, exit: end.status, signal: end.signal, seconds };
     appendFileSync(join(root, 'steps.jsonl'), `${JSON.stringify(row)}\n`, { mode: 0o600 });
-    if (result.status !== 0) return;
+    if (end.status !== 0) return;
   }
 }
 
@@ -363,6 +371,10 @@ function unit(root, head, name, names) {
     '--collect',
     '-p',
     'UMask=0022',
+    '-p',
+    `RuntimeMaxSec=${String(unitBound(names))}`,
+    '-p',
+    'TimeoutStopSec=90',
     '--',
     sg,
     'docker',

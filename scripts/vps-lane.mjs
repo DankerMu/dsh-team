@@ -14,6 +14,7 @@ import {
   openSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -24,6 +25,7 @@ import { buildImages, ROLES } from './vps-lane-build.mjs';
 import { postLane } from './vps-lane-post.mjs';
 import {
   capture,
+  diskRefusal,
   HOST,
   LABEL,
   labelState,
@@ -31,7 +33,10 @@ import {
   LaneRefusal,
   repositoryRoot,
   runDirectory,
+  SCP_ATTEMPTS,
+  scpAttempt,
   SHA,
+  stepReason,
   summaryText,
   vitestCounts,
   writeSummary,
@@ -81,7 +86,10 @@ const PREPARE_MS = 3_600_000;
 // The read-only fence inspects every registered target in turn (each bounded at 60 s on the
 // host); about a thousand targets outlast one query, so the fence gets the prepare order bound.
 const FENCE_MS = 3_600_000;
+// One deadline for every scp attempt and the waits between them. DSH_TEAM_LANE_TRANSFER_MS
+// replaces it (tests only).
 const TRANSFER_MS = 10_800_000;
+const TRANSFER_OVERRIDE = 'DSH_TEAM_LANE_TRANSFER_MS';
 const UNIT_DONE = new Set(['dead', 'exited', 'failed']);
 
 const log = (message) =>
@@ -157,7 +165,8 @@ function admit(args) {
   )
     throw new LaneRefusal(USAGE, 2);
   const interval = override(INTERVAL_OVERRIDE);
-  queryMs(); // refuses a malformed query override before any write
+  queryMs(); // refuses malformed query and transfer overrides before any write
+  override(TRANSFER_OVERRIDE);
   const root = repositoryRoot();
   const dir = runDirectory(root, label);
   if (existsSync(dir))
@@ -271,6 +280,19 @@ function checkLeftovers() {
   refuseLeftovers({ ownedInventory: ownedInventory(overSsh) });
 }
 
+/** Refuses, before any remote write, a staging filesystem this run's upload would crowd. */
+function checkDisk(lane) {
+  const names = [...UPLOADS, 'hashes.json'];
+  const bytes = names.reduce((sum, name) => sum + statSync(join(lane.build, name)).size, 0);
+  const result = ssh(
+    'cd && df -Pk .local/share/dsh-team && { ls -1 .local/share/dsh-team/verify 2>/dev/null || true; }',
+  );
+  if (result.status !== 0)
+    throw new LaneRefusal(`remote disk check failed: ${tail(result.stderr) || 'no answer'}`);
+  const refusal = diskRefusal(result.stdout, bytes);
+  if (refusal) throw new LaneRefusal(refusal);
+}
+
 /** Everything before the first remote write; a failure here clears the whole run directory. */
 async function preUpload(lane) {
   lane.home = remoteHome();
@@ -302,10 +324,31 @@ async function preUpload(lane) {
     hashes[name] =
       images[name.replace('-image.tar', '')]?.sha256 ?? (await sha256File(join(lane.build, name)));
   writeFileSync(join(lane.build, 'hashes.json'), JSON.stringify(hashes));
+  checkDisk(lane);
   save(lane);
 }
 
-function upload(lane) {
+/** scp to the staging root: any failure is retried, SCP_ATTEMPTS in all, within one deadline. */
+async function send(lane) {
+  const deadline = Date.now() + (override(TRANSFER_OVERRIDE) ?? TRANSFER_MS);
+  let reason = '';
+  for (let made = 0; ; made += 1) {
+    const next = scpAttempt({ made, deadline, now: Date.now() });
+    if (next.stop) throw stop('upload', `${reason} (${next.stop})`);
+    const sent = spawnSync(
+      'scp',
+      ['-q', ...SSH, ...UPLOADS, 'hashes.json', `${HOST}:${lane.remoteRoot}/`],
+      { cwd: lane.build, encoding: 'utf8', timeout: next.timeout },
+    );
+    if (sent.status === 0) return;
+    reason = tail(sent.stderr) || sent.error?.message || `scp exit ${String(sent.status)}`;
+    if (scpAttempt({ made: made + 1, deadline, now: Date.now() }).stop) continue;
+    log(`upload failed (${String(made + 1)}/${String(SCP_ATTEMPTS)}), retrying: ${reason}`);
+    await wait(lane, RETRY_S);
+  }
+}
+
+async function upload(lane) {
   const staging = `${lane.home}/.local/share/dsh-team/verify`;
   lane.remoteRoot = `${staging}/${lane.label}-${randomBytes(4).toString('hex')}`;
   lane.summary.remoteRoot = lane.remoteRoot;
@@ -314,17 +357,7 @@ function upload(lane) {
   const made = ssh(`umask 077 && mkdir -p ${q(staging)} && mkdir ${q(lane.remoteRoot)}`);
   if (made.status !== 0) throw stop('upload', tail(made.stderr) || 'staging directory not created');
   log(`upload to ${HOST}:${lane.remoteRoot}`);
-  const sent = spawnSync(
-    'scp',
-    ['-q', '-o', 'BatchMode=yes', ...UPLOADS, 'hashes.json', `${HOST}:${lane.remoteRoot}/`],
-    {
-      cwd: lane.build,
-      encoding: 'utf8',
-      timeout: TRANSFER_MS,
-    },
-  );
-  if (sent.status !== 0)
-    throw stop('upload', tail(sent.stderr) || `scp exit ${String(sent.status)}`);
+  await send(lane);
   const prepared = ssh(remote(lane, 'prepare', lane.remoteRoot, lane.sha), { timeout: PREPARE_MS });
   if (prepared.status !== 0)
     throw stop('prepare', tail(prepared.stderr) || `exit ${String(prepared.status)}`);
@@ -381,7 +414,7 @@ async function installAndBuild(lane) {
   if (reason) throw stop('install', reason);
   for (const step of ['install', 'build']) {
     const row = rows.find((candidate) => candidate.step === step);
-    if (row?.exit !== 0) throw stop(step, row ? `exit ${String(row.exit)}` : 'no exit record');
+    if (row?.exit !== 0) throw stop(step, stepReason(step, row));
   }
   save(lane);
 }
@@ -583,7 +616,7 @@ async function runLane(args) {
   try {
     await preUpload(lane);
     try {
-      upload(lane);
+      await upload(lane);
     } finally {
       rmSync(lane.build, { recursive: true, force: true });
     }
