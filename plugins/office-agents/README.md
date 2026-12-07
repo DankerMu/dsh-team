@@ -1,21 +1,30 @@
 # Office Agent bundle
 
-This DSH `0.2.1-rc.2` bundle provides `office-general` (综合办公),
-the fresh-profile default, and `office-writer` (公文与材料写作). General selects
+This DSH `0.2.1-rc.2` bundle provides the presets in [Presets](#presets);
+`office-general` (综合办公) is the fresh-profile default. General selects
 capabilities, delegates writing and checks results; writer drafts Chinese
-notices, requests, explanations and materials. Existing built-in presets remain
-available; explicitly selected presets and existing user volumes are preserved.
+notices, requests, explanations and materials; proofreader lists wording,
+structure, format and internal-consistency problems without changing the
+original. Existing built-in presets remain available; explicitly selected
+presets and existing user volumes are preserved.
 
-Both presets declare file operations, shell, native job controls, skill loading
-and file delivery. General also declares `subagent` with the native spawn
-provider; only writer declares `build_docx`. Neither declares web search/fetch. Runtime schemas—not a second
-hand-maintained tool catalog—are the effective tool inventory; managed overlays
-and permission gates continue to govern execution.
+## Presets
 
-Both mount the released `office-docx` skill with Office CLI rendering disabled,
-using the image's Python/python-docx, plus the bundle's `official-writing`
-guidance. Ordinary user/project skill discovery remains available. No document
-renderer, RAGFlow integration or additional specialist Agent is introduced.
+| Preset               | Name           | Tools                                                                                   | Skills                            | Skill directory             |
+| -------------------- | -------------- | --------------------------------------------------------------------------------------- | --------------------------------- | --------------------------- |
+| `office-general`     | 综合办公       | file operations, shell, native job controls, skill loading, file delivery, `subagent`   | `office-docx`, `official-writing` | `skills/shared`             |
+| `office-writer`      | 公文与材料写作 | file operations, shell, native job controls, `build_docx`, skill loading, file delivery | `office-docx`, `official-writing` | `skills/shared`             |
+| `office-proofreader` | 材料校对       | file operations, shell, skill loading, file delivery                                    | `office-docx`, `proofreading`     | `skills/office-proofreader` |
+
+General's `subagent` uses the native spawn provider. No preset declares web
+search/fetch. Runtime schemas—not a second hand-maintained tool catalog—are the
+effective tool inventory; managed overlays and permission gates continue to
+govern execution.
+
+Every preset mounts the released `office-docx` skill with Office CLI rendering
+disabled, using the image's Python/python-docx, plus the bundle Skills of its
+row. Ordinary user/project skill discovery remains available. No document
+renderer or RAGFlow integration is introduced.
 
 General's production persona distinguishes substantive writing from ordinary
 file operations: notices and materials, including short ones, go through the
@@ -46,7 +55,7 @@ workspace and managed permission tier remain independent.
 
 Delegation is asynchronous. The `subagent` call returns the child's identifier
 immediately; when the child settles, the native settlement message carries its
-closing text back to the parent. Neither preset declares `tool-subagent-control`
+closing text back to the parent. No preset declares `tool-subagent-control`
 because no `send_message` is needed to obtain the result. General's persona
 asks it to verify the real file after that settlement and not to claim
 completion before receiving it.
@@ -92,10 +101,10 @@ pnpm test:docker platform/test/office-agents.docker.test.ts platform/test/manage
 pnpm test:docker platform/test/office-delegation.docker.test.ts
 ```
 
-The native selector must expose both healthy Chinese-named presets and only
-`office-general` as default. An omitted preset binds a new Session to general;
-explicit writer selection binds writer. Both scoped catalogs expose the
-associated skills. No test-side preset or model request supplies this evidence.
+The native selector must expose every healthy Chinese-named preset of
+[Presets](#presets) and only `office-general` as default. An omitted preset binds
+a new Session to general; explicitly selecting another preset binds it. Each
+scoped catalog exposes the Skills of its row. No test-side preset or model request supplies this evidence.
 
 The existing `managed-policy-observer.js` is the deployed eight-field checker:
 it checks native ID/name/role, mounted persona instruction, actual scoped tools,
@@ -112,8 +121,8 @@ an explicitly deterministic, test-only adapter: actual writer composition,
 creation-time writer binding, cold reads/resume, concurrent siblings, exclusions, real
 three-tier tool effects, cancellation and missing/broken-target cleanup.
 Evidence is retained under `.run/issue213/`; no external model is called by Docker tests.
-The real-model acceptance tasks below exercise both presets; deterministic
-native protocol checks do not substitute for either acceptance task.
+The real-model acceptance tasks below exercise every preset; deterministic
+native protocol checks do not substitute for any acceptance task.
 
 ## Agent manifest
 
@@ -199,23 +208,26 @@ Linux amd64 Docker and `CHROME_BIN` browser runtime. The real-provider credentia
 is supplied through `DMXAPI_KEY` in the trusted verification environment, never
 through a browser, command argument or committed file.
 
-| Preset                           | Acceptance task                                        | Command                         | Required result                                                                                                                                                                                                                                                                                   |
-| -------------------------------- | ------------------------------------------------------ | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `office-writer` / 公文与材料写作 | 17.3: manually select writer and request a notice      | `pnpm test:model office-writer` | The actual requested DOCX opens with python-docx and contains the task's title, recipient, matter, sign-off and date; native evidence binds the selected writer to the completed turn.                                                                                                            |
-| `office-general` / 综合办公      | 17.4: submit the same natural-language task to general | `pnpm test:model office-writer` | A genuine native writer child performs successful structured `build_docx` construction for the requested target, correlated with its Session/turn/call and pre-parent-resumption artifact; the final DOCX opens and contains all five task fields. Copying an already completed DOCX alone fails. |
+| Preset                           | Acceptance task                                                                        | Command                              | Required result                                                                                                                                                                                                                                                                                                                                                                |
+| -------------------------------- | -------------------------------------------------------------------------------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `office-writer` / 公文与材料写作 | 17.3: manually select writer and request a notice                                      | `pnpm test:model office-writer`      | The actual requested DOCX opens with python-docx and contains the task's title, recipient, matter, sign-off and date; native evidence binds the selected writer to the completed turn.                                                                                                                                                                                         |
+| `office-general` / 综合办公      | 17.4: submit the same natural-language task to general                                 | `pnpm test:model office-writer`      | A genuine native writer child performs successful structured `build_docx` construction for the requested target, correlated with its Session/turn/call and pre-parent-resumption artifact; the final DOCX opens and contains all five task fields. Copying an already completed DOCX alone fails.                                                                              |
+| `office-proofreader` / 材料校对  | 7.1: manually select 材料校对, proofread `待校对.docx`, then ask for an annotated copy | `pnpm test:model office-proofreader` | Round 1: every `/data/work` file and its sha256 are unchanged; the turn's `assistant/message` text contains the five planted originals; native history has one successful `proofreading` load. Round 2: exactly one new openable `.docx` whose bytes differ from the original and whose non-empty paragraphs contain every original paragraph in order; other files unchanged. |
 
-Both rows use one Agent selection: `pnpm test:model office-writer` runs, in
+The writer and general rows use one Agent selection: `pnpm test:model office-writer` runs, in
 the same real-provider lifecycle of `platform/test/managed-model.model.test.ts`,
 only the cases registered for `office-writer` in `scripts/model-agents.mjs`:
 the manual writer case and the delegated case, which is registered under the
 delegated-to `office-writer`. With an Agent id the workspace and permission
-checks do not run. One successful run covers both rows.
+checks do not run. One successful run covers both rows. Each specialist Agent's
+row is selected by its own id: `pnpm test:model office-proofreader` runs only
+its manual case.
 Parent facts/drafts and later parent edits remain allowed; the delegated task
 does not certify independent content authorship or rendered page layout.
 
 Missing or empty `DMXAPI_KEY` makes this shared entry exit nonzero with
 `DMXAPI_KEY is required for real-model verification` before provisioning.
-Neither acceptance task is skipped or reported as passed. To check only this
+No acceptance task is skipped or reported as passed. To check only this
 failure path without invoking a provider:
 
 ```sh
@@ -224,8 +236,8 @@ env -u DMXAPI_KEY pnpm test:model
 
 Real runs retain sanitized native facts, artifact checks and screenshots under
 `.run/issue82/model-<runId>/`, including `office-docx.json`,
-`office-delegation.json` and `browser-health.json`. Successful acceptance needs
-both scenario results, zero browser errors and owned-resource cleanup—not
+`office-delegation.json`, `office-proofreader.json` and `browser-health.json`.
+Successful acceptance needs every selected scenario result, zero browser errors and owned-resource cleanup—not
 merely the existence of an evidence directory. Trusted CI additionally requires
 the approved source-SHA invocation channel and independent retirement; do not
 rerun model acceptance without that authorization.

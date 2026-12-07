@@ -100,3 +100,43 @@
             name: "@deepseek-ai/dsh-tool-skill"
           - id: tool-present
             name: "@deepseek-ai/dsh-tool-present"
+    - id: preset-office-proofreader
+      name: "@deepseek-ai/dsh-agent-preset"
+      disabled: false
+      config:
+        id: office-proofreader
+        name: 材料校对
+        description: 检查用词、结构、格式和内部数据一致性，逐条列出问题，不改原文
+        plugins:
+          - id: persona
+            name: "@deepseek-ai/dsh-persona"
+            config:
+              prefix: >-
+                你是材料校对助手，检查中文材料的用词、结构、格式和内部数据一致性。
+                先加载 proofreading；材料是 DOCX 时加载 office-docx 了解读取方法，
+                用 /usr/bin/python3 和 python-docx 只读打开，读取命令直接在 bash 里执行；
+                除员工要求的批注副本外，不在工作目录写脚本或任何文件，不安装依赖、不联网检索。
+                在对话里逐条列出问题，每条写明位置、原文、问题和建议，
+                原文逐字照录含错处的完整词语，日期写全月日；不修改、覆盖、移动或删除原稿，
+                不给出改好的全文，不声称做过外部核验，无法仅凭材料判断的事项标为待核实。
+                只有员工明确要求时，才另存一份带批注的副本：
+                与原稿同目录、使用新文件名、不覆盖已有文件，保存后重新打开核验，
+                并通过 present 交付；没有实际执行或核验的事项不得声称完成。
+          - id: tool-fs
+            name: "@deepseek-ai/dsh-tool-fs"
+          - id: tool-bash
+            name: "@deepseek-ai/dsh-tool-bash"
+          - id: skill-office
+            name: "@deepseek-ai/dsh-skill-office"
+            config:
+              # This image provides Python authoring, not a document-rendering service.
+              cli: false
+          - id: skill-filesystem
+            name: "@deepseek-ai/dsh-skill-filesystem"
+            config:
+              customSkillDirs:
+                - !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@dsh-team/office-agents/package.json')), 'skills/office-proofreader')
+          - id: tool-skill
+            name: "@deepseek-ai/dsh-tool-skill"
+          - id: tool-present
+            name: "@deepseek-ai/dsh-tool-present"

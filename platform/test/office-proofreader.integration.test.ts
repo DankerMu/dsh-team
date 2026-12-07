@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import { officeDocxReadScript } from './office-docx-fixture.ts';
 import {
@@ -19,8 +20,14 @@ it('keeps the DOCX observer script byte-identical to the one the writer model ca
   );
 });
 
-it('plants each error exactly once in the document and never in a prompt', () => {
+const bundle = (path: string) =>
+  readFileSync(new URL(`../../plugins/office-agents/${path}`, import.meta.url), 'utf8');
+
+it('plants each error exactly once in the document and never in a prompt, persona or Skill', () => {
   const text = PROOF_PARAGRAPHS.join('\n');
+  // The whole patch holds the persona; a folded line break would read as a space, not a match.
+  const shipped =
+    bundle('cordis.patch.yml') + bundle('skills/office-proofreader/proofreading/SKILL.md');
 
   const counts = PLANTED.map((planted) => text.split(planted).length - 1);
 
@@ -28,7 +35,7 @@ it('plants each error exactly once in the document and never in a prompt', () =>
   for (const planted of PLANTED) {
     expect(planted.normalize('NFKC')).toBe(planted);
     expect(planted).not.toMatch(/[\s*`]/u);
-    expect(`${REVIEW_PROMPT}${COPY_PROMPT}`).not.toContain(planted);
+    expect(`${REVIEW_PROMPT}${COPY_PROMPT}${shipped}`).not.toContain(planted);
   }
 });
 

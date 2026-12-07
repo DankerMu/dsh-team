@@ -33,7 +33,7 @@ const FORCED = { 'knowledge-base': 'forced-on', 'office-agents': 'forced-off' } 
 const BUNDLE_IDS = Object.keys(FORCED);
 const PLUGIN_CATALOG = catalogStates(readPluginCatalog(), { pluginCatalog: FORCED });
 
-/** Office forced off: its two presets are disabled rows, the four released presets remain. */
+/** Office forced off: its presets are disabled rows, the four released presets remain. */
 const CATALOG_EXPECTED = {
   ...MANAGED_POLICY_EXPECTED,
   presetIds: ['standard', 'ptc', 'minimal', 'cordis'],

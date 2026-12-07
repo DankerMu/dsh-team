@@ -34,6 +34,7 @@ const OFFICE_AGENTS = '/data/home/profiles/web/node_modules/@dsh-team/office-age
 const OFFICE_SKILLS = {
   'office-general': ['office-docx', 'official-writing'],
   'office-writer': ['office-docx', 'official-writing'],
+  'office-proofreader': ['office-docx', 'proofreading'],
 };
 // Catalog rows whose loader state is reported (#409): the office presets, the forced-on knowledge
 // base and the overlay's required inserts.
@@ -302,7 +303,7 @@ async function officeMetadata(ctx, lease, row, composition) {
     (entry) => entry.options.id === `preset-${row.id}`,
   );
   if (!declaration || declaration.disabled || declaration.fiber === undefined) fail();
-  // The preset's own manifest version, never the package version shared by both presets.
+  // The preset's own manifest version, never the package version every office preset shares.
   const { agents } = JSON.parse(readFileSync(OFFICE_AGENTS, 'utf8'));
   if (!Array.isArray(agents)) fail();
   const agent = agents.find((entry) => entry?.id === row.id);

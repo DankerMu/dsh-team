@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import {
   assertManagedPolicyRuntime,
@@ -7,6 +8,7 @@ import {
   EXCLUDED_TOOLS,
   OFFICE_SKILLS,
   RETAINED_TOOLS,
+  SHIPPED_PRESET_IDS,
   controlExposesEmployeePolicy,
   type ManagedPolicyRuntimeObservation,
   type ManagedPolicyRuntimeExpectation,
@@ -117,6 +119,7 @@ it('retains the shipped tool expectations except the agent-scoped subagent tool'
     cordis: ['bash', 'read', 'plugin_manager'],
     'office-general': office,
     'office-writer': office,
+    'office-proofreader': office,
   });
 });
 
@@ -124,12 +127,33 @@ it('requires each office preset Skills and forbids its excluded tools by preset 
   expect(OFFICE_SKILLS).toEqual({
     'office-general': ['office-docx', 'official-writing'],
     'office-writer': ['office-docx', 'official-writing'],
+    'office-proofreader': ['office-docx', 'proofreading'],
   });
-  expect(EXCLUDED_TOOLS).toEqual({ 'office-general': ['build_docx'], 'office-writer': [] });
+  expect(EXCLUDED_TOOLS).toEqual({
+    'office-general': ['build_docx'],
+    'office-writer': [],
+    'office-proofreader': ['job_output', 'job_list', 'job_kill', 'build_docx'],
+  });
   // A manifest-derived officeNames keyed off the ids would leave every office check vacuous.
   const ids = Object.keys(OFFICE_SKILLS).sort();
   for (const table of [OFFICE_AGENTS.officeNames, OFFICE_AGENTS.officeVersions, EXCLUDED_TOOLS])
     expect(Object.keys(table).sort()).toEqual(ids);
+  // The Docker fixture compares the read composition with SHIPPED_PRESET_IDS as an exact set.
+  expect(SHIPPED_PRESET_IDS).toEqual(expect.arrayContaining(ids));
+});
+
+it('keeps the observer copy of OFFICE_SKILLS row for row', () => {
+  // The observer runs in the container as a DSH plugin, so its copy is read as text, not imported.
+  const source = readFileSync(new URL('./managed-policy-observer.js', import.meta.url), 'utf8');
+  const table = /^const OFFICE_SKILLS = \{\n(.*?)^\};$/msu.exec(source)?.[1] ?? '';
+
+  const rows = [...table.matchAll(/^ {2}'([a-z0-9-]+)': \[(.*)\],$/gmu)].map(([, id, names]) => [
+    id,
+    [...(names ?? '').matchAll(/'([^']+)'/gu)].map((name) => name[1]),
+  ]);
+
+  expect(rows).toHaveLength(table.split('\n').length - 1);
+  expect(Object.fromEntries(rows)).toEqual(OFFICE_SKILLS);
 });
 
 it('accepts the lease-scope office tools observed on DSH 0.2.1 without subagent', () => {
@@ -325,6 +349,33 @@ it.each([
     assertManagedPolicyRuntime(officeSkills(id, names), namedOffice(id));
   }).toThrow('Invalid managed policy runtime observation');
 });
+
+it('accepts office-proofreader reporting office-docx and proofreading', () => {
+  expect(() => {
+    assertManagedPolicyRuntime(
+      officeSkills('office-proofreader', ['office-docx', 'proofreading']),
+      namedOffice('office-proofreader'),
+    );
+  }).not.toThrow();
+});
+
+it.each(['job_output', 'job_list', 'job_kill', 'build_docx'])(
+  'rejects office-proofreader carrying %s',
+  (tool) => {
+    const observation = officeSkills('office-proofreader', ['office-docx', 'proofreading']);
+    const carrying = (toolNames: string[]) => ({
+      ...observation,
+      presets: observation.presets.map((preset) => ({ ...preset, toolNames })),
+    });
+    const tools = RETAINED_TOOLS['office-proofreader'];
+    expect(() => {
+      assertManagedPolicyRuntime(carrying([...tools]), namedOffice('office-proofreader'));
+    }).not.toThrow();
+    expect(() => {
+      assertManagedPolicyRuntime(carrying([...tools, tool]), namedOffice('office-proofreader'));
+    }).toThrow('Invalid managed policy runtime observation');
+  },
+);
 
 // EXCLUDED_TOOLS binds every observed preset, whether or not officeNames names it.
 const generalTools = (toolNames: readonly string[]) => ({
