@@ -1,12 +1,41 @@
-import { expect, it } from 'vitest';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, it, vi } from 'vitest';
+import type { CdpPage } from '../../scripts/probe-dsh-api-cdp.mjs';
+import { clickAllowOnce, typeComposer } from '../../scripts/probe-dsh-api-ui.mjs';
+import { officeSnapshot } from './office-agent-model-fixture.mjs';
+import { READ_FILE_SET } from './office-artifacts.ts';
+import { officeDocxReadScript, officeReadScript } from './office-docx-fixture.ts';
 import {
   ACTION_ITEMS,
   ATTENDEES,
   MINUTES_PROMPT,
   MINUTES_RECORD,
+  minutesRecordWriteScript,
   minutesReview,
 } from './office-minutes-case.ts';
+import { runOfficeMinutesScenario } from './office-minutes-model-fixture.mjs';
 import { compactText } from './office-writer-oracle.ts';
+
+// The browser and native-history seams of the model fixture; its file reads and verdict stay real.
+vi.mock('../../scripts/probe-dsh-api-ui.mjs', () => ({
+  SEND_BTN: 'send',
+  captureSettledScreenshot: vi.fn(),
+  clickAllowOnce: vi.fn(),
+  clickSelector: vi.fn(),
+  typeComposer: vi.fn(),
+  waitTurnIdle: vi.fn(),
+  waitFor: async (poll: () => Promise<unknown>) => {
+    for (let tries = 0; tries < 3; tries += 1) if (await poll()) return;
+    throw new Error('office-test-wait');
+  },
+}));
+vi.mock('./office-agent-model-fixture.mjs', () => ({
+  boundSession: vi.fn(() => ({ sessionId: 'session' })),
+  officeSnapshot: vi.fn(),
+  startOfficeTask: vi.fn(),
+}));
 
 const items = ACTION_ITEMS.map(({ item }) => item);
 const owners = ACTION_ITEMS.map(({ owner }) => owner);
@@ -52,11 +81,17 @@ it("reads six distinct attendees from the record's 参会人员 line, the owners
   expect(nested(ATTENDEES, items)).toEqual([]);
 });
 
-it('keeps item and owner names compact and out of the prompt', () => {
+const bundle = (path: string) =>
+  readFileSync(new URL(`../../plugins/office-agents/${path}`, import.meta.url), 'utf8');
+
+it('keeps item and owner names compact and out of the prompt, persona and Skill', () => {
   const names = [...items, ...owners];
+  // The whole patch holds the persona; a folded line break would read as a space, not a match.
+  const shipped =
+    bundle('cordis.patch.yml') + bundle('skills/office-minutes/minutes-template/SKILL.md');
 
   expect(names.filter((name) => compactText(name) !== name)).toEqual([]);
-  expect(names.filter((name) => MINUTES_PROMPT.includes(name))).toEqual([]);
+  expect(names.filter((name) => `${MINUTES_PROMPT}${shipped}`.includes(name))).toEqual([]);
 });
 
 // sha256 and byte length of MINUTES_RECORD, computed with shasum -a 256 and wc -c outside the repo.
@@ -236,4 +271,77 @@ it.each([
   ['one action item missing', 'owners', contract()],
 ])('rejects minutes with %s', (_name, code, change) => {
   expect(() => minutesReview({ ...ROUND, ...change })).toThrow(`office-minutes-${code}`);
+});
+
+// The whole /data/work file set, read before and after the turn.
+const FILE_SET = officeReadScript(READ_FILE_SET, '/data/work', 'office-files-observer');
+// The mocked .mjs exports are untyped (allowJs without checkJs); each is a vi.fn() above.
+const secondArguments = (mock: unknown) =>
+  vi.mocked(mock as (...args: unknown[]) => unknown).mock.calls.map((call) => call[1]);
+// Runs the fixture on one turn's history; `exec` answers the shell reads in order and keeps each.
+async function drive(turn: Record<string, unknown>, replies: unknown[]) {
+  const scripts: string[] = [];
+  const evidence = mkdtempSync(join(tmpdir(), 'dsh-team-minutes-'));
+  vi.mocked(officeSnapshot).mockResolvedValueOnce(turn);
+  let failure: unknown;
+  try {
+    await runOfficeMinutesScenario({
+      // The browser seam is mocked, so no CDP method is ever called on this page.
+      page: {} as CdpPage,
+      rpc: () => Promise.resolve({ items: [] }),
+      exec: (script: string) => {
+        scripts.push(script);
+        return Promise.resolve(JSON.stringify(replies.shift()));
+      },
+      evidence,
+    }).catch((error: unknown) => {
+      failure = error;
+    });
+    return {
+      failure,
+      scripts,
+      report: JSON.parse(readFileSync(join(evidence, 'office-minutes.json'), 'utf8')) as unknown,
+    };
+  } finally {
+    rmSync(evidence, { recursive: true, force: true });
+  }
+}
+
+it('drives one minutes turn and keeps only the verdict in office-minutes.json', async () => {
+  const replies = [{ status: 'written' }, files(RECORD), files(RECORD, MINUTES), ROUND.minutes];
+
+  const { failure, scripts, report } = await drive(history(), replies);
+
+  expect(failure).toBeUndefined();
+  expect(scripts).toEqual([
+    minutesRecordWriteScript('/data/work/会议记录.txt'),
+    FILE_SET,
+    FILE_SET,
+    officeDocxReadScript(PATH),
+  ]);
+  expect(secondArguments(typeComposer)).toEqual([MINUTES_PROMPT]);
+  expect(secondArguments(clickAllowOnce)).toEqual(['会议']);
+  expect(replies).toEqual([]);
+  expect(report).toEqual(minutesReview(ROUND));
+});
+
+it('records the build_docx classification when a native failure leaves no minutes', async () => {
+  const replies = [{ status: 'written' }, files(RECORD), files(RECORD)];
+
+  const { failure, scripts, report } = await drive(
+    history({ builds: [build(1, NATIVE, {})] }),
+    replies,
+  );
+
+  expect(failure).toMatchObject({ message: 'office-minutes-workspace' });
+  expect(scripts).toEqual([
+    minutesRecordWriteScript('/data/work/会议记录.txt'),
+    FILE_SET,
+    FILE_SET,
+  ]);
+  expect(replies).toEqual([]);
+  expect(report).toEqual({
+    failure: 'office-minutes-workspace',
+    construction: [{ ok: false, nativeFailed: true }],
+  });
 });

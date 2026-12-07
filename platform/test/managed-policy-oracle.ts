@@ -73,6 +73,7 @@ export const SHIPPED_PRESET_IDS = [
   'office-general',
   'office-writer',
   'office-proofreader',
+  'office-minutes',
 ] as const;
 export const RETAINED_TOOLS = {
   standard: ['bash', 'read'],
@@ -92,6 +93,8 @@ export const RETAINED_TOOLS = {
   'office-general': ['bash', 'read', 'write', 'edit', 'skill', 'present'],
   'office-writer': ['bash', 'read', 'write', 'edit', 'skill', 'present'],
   'office-proofreader': ['bash', 'read', 'write', 'edit', 'skill', 'present'],
+  // No bash row: build_docx is the minutes preset's only way to write a DOCX.
+  'office-minutes': ['read', 'write', 'edit', 'build_docx', 'skill', 'present'],
 } as const;
 /**
  * Office preset id -> the Skills it must report: the observer's own copy of this table decides
@@ -101,12 +104,14 @@ export const OFFICE_SKILLS: Readonly<Record<string, readonly string[]>> = {
   'office-general': ['office-docx', 'official-writing'],
   'office-writer': ['office-docx', 'official-writing'],
   'office-proofreader': ['office-docx', 'proofreading'],
+  'office-minutes': ['minutes-template'],
 };
 /** Preset id -> tools that must not appear, judged on every observed preset. */
 export const EXCLUDED_TOOLS: Readonly<Record<string, readonly string[]>> = {
   'office-general': ['build_docx'],
   'office-writer': [],
   'office-proofreader': ['job_output', 'job_list', 'job_kill', 'build_docx'],
+  'office-minutes': ['bash', 'job_output', 'job_list', 'job_kill'],
 };
 
 function invalid(): never {

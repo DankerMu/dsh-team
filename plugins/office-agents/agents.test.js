@@ -141,6 +141,15 @@ describe('cordis.patch.yml presets', () => {
 
     expect(found, 'cordis.patch.yml anchors and aliases').toEqual([]);
   });
+
+  it('gives office-minutes files, build_docx, Skills and delivery only: no bash or office-docx', () => {
+    const ids = presetOf('office-minutes').config.plugins.map((row) => row.id);
+
+    expect(ids, 'office-minutes plugin rows').toEqual([
+      ...['persona', 'tool-fs', 'docx-construction'],
+      ...['skill-filesystem', 'tool-skill', 'tool-present'],
+    ]);
+  });
 });
 
 describe('agents.json', () => {

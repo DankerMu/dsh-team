@@ -44,6 +44,7 @@ it('binds fresh Sessions to every healthy office preset with general as the nati
           ['office-general', '综合办公', ['office-docx', 'official-writing']],
           ['office-writer', '公文与材料写作', ['office-docx', 'official-writing']],
           ['office-proofreader', '材料校对', ['office-docx', 'proofreading']],
+          ['office-minutes', '会议纪要', ['minutes-template']],
         ] as const) {
           const office = presets.find((preset) => preset.id === id);
           expect(office).toMatchObject({ id, name, isDefault: id === 'office-general' });
@@ -56,9 +57,10 @@ it('binds fresh Sessions to every healthy office preset with general as the nati
             request: { sessionId: created.sessionId },
           });
           if (!Array.isArray(catalog.skills)) throw new Error('Missing native skill catalog');
-          expect(catalog.skills.map((skill: unknown) => record(skill).name)).toEqual(
-            expect.arrayContaining([...skills]),
-          );
+          const names = catalog.skills.map((skill: unknown) => record(skill).name);
+          expect(names).toEqual(expect.arrayContaining([...skills]));
+          // Minutes has no skill-office row, so the released office-docx must not reach it.
+          if (id === 'office-minutes') expect(names).not.toContain('office-docx');
         }
         expect(presets.filter((preset) => preset.isDefault).map((preset) => preset.id)).toEqual([
           'office-general',
