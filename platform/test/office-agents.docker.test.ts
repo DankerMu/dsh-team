@@ -3,6 +3,10 @@ import { record } from './container-start-docker-fixture.ts';
 import { startBrowserPlatform } from './instance-browser-docker-fixture.ts';
 import { configureInstanceModel, registerInstanceUser } from './instance-fixture.ts';
 import { instanceGatewayFixture } from './instance-gateway-docker-fixture.ts';
+import { diffFileSets, fileSetEvidence, READ_FILE_SET } from './office-artifacts.ts';
+import { officeDocxReadScript, officeReadScript } from './office-docx-fixture.ts';
+import { PROOF_PARAGRAPHS, proofDocxWriteScript } from './office-proofreader-case.ts';
+import { docxEvidence } from './office-writer-oracle.ts';
 import { runUserImage } from './user-image-fixture.ts';
 
 it('binds fresh Sessions to both healthy office presets with general as the native default', async () => {
@@ -59,6 +63,34 @@ it('binds fresh Sessions to both healthy office presets with general as the nati
         expect(presets.map((preset) => preset.id)).toEqual(
           expect.arrayContaining(['standard', 'ptc', 'minimal', 'cordis']),
         );
+        // The proofreading case's document and file-set shell, before any model reads them; every
+        // exec exits 0 (gateway.exec throws otherwise), the failed write included.
+        const { container_id: id } = record(
+          database.prepare('SELECT container_id FROM instances WHERE user_id=?').get(employee.id),
+        );
+        if (typeof id !== 'string') throw new Error('Missing proofreading instance');
+        const exec = async (script: string) => record(JSON.parse(await gateway.exec(id, script)));
+        const files = async () =>
+          fileSetEvidence(
+            await exec(officeReadScript(READ_FILE_SET, '/data/work', 'office-files-observer')),
+          );
+        const proof = '/data/work/待校对.docx';
+        expect(await exec(proofDocxWriteScript(proof))).toEqual({ status: 'written' });
+        const written = docxEvidence(await exec(officeDocxReadScript(proof)));
+        expect(written).toMatchObject({ path: proof, uid: 1001 });
+        expect(written.paragraphs.filter((text) => text.trim() !== '')).toEqual(PROOF_PARAGRAPHS);
+        const before = await files();
+        expect(before.entries).toContainEqual(
+          expect.objectContaining({ path: '待校对.docx', kind: 'file', sha256: written.sha256 }),
+        );
+        expect(await exec(proofDocxWriteScript(proof))).toEqual({ status: 'exists' });
+        const missing = '/data/work/不存在的目录/x.docx';
+        expect(await exec(proofDocxWriteScript(missing))).toEqual({ status: 'failed' });
+        expect(diffFileSets(before, await files())).toEqual({
+          added: [],
+          removed: [],
+          changed: [],
+        });
         process.stdout.write(
           `Office presets verified: run=${lifecycle.runId} default=office-general writer=bound skills=available\n`,
         );
