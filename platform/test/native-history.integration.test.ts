@@ -1,12 +1,19 @@
 import { expect, it } from 'vitest';
-import { answerText, callsNamed, resultEvent, resultOf, skillLoads } from './native-history.ts';
+import {
+  answerText,
+  callsNamed,
+  constructionReceipts,
+  resultEvent,
+  resultOf,
+  skillLoads,
+} from './native-history.ts';
 import { historyEvents } from './office-writer-oracle.ts';
 
-const call = (callId: string, name: string, args: unknown, turn = 1) => ({
+const call = (callId: string, name: string, args: unknown, turn = 1, step = 0) => ({
   type: 'tool/call',
   data: {
     turn,
-    step: 0,
+    step,
     callId,
     name,
     arguments: typeof args === 'string' || Array.isArray(args) ? args : JSON.stringify(args),
@@ -124,4 +131,43 @@ it("joins only one turn's assistant text blocks, in event order", () => {
   const answers = [answerText(history, 1), answerText(history, 2), answerText(history, 3)];
 
   expect(answers).toEqual(['first\nsecond', 'later', '']);
+});
+
+const RECEIPT = { path: '/data/work/会议纪要.docx', bytes: 9, sha256: 'a'.repeat(64), uid: 1001 };
+const BUILT = { ok: true, path: RECEIPT.path, sha256: RECEIPT.sha256, nativeFailed: false };
+const NATIVE = 'Native DOCX construction failed or was denied';
+const build = (callId: string, step = 0) =>
+  call(callId, 'build_docx', { path: '会议纪要.docx', paragraphs: [] }, 1, step);
+const failure = (text: string) => ({ isError: true, content: [{ type: 'text', text }] });
+
+it.each([
+  {
+    case: 'a receipt',
+    rows: [build('a'), result('a', {}, { meta: RECEIPT })],
+    receipts: [BUILT],
+  },
+  {
+    case: 'an error',
+    rows: [
+      build('a'),
+      result('a', failure('Destination already exists; build_docx is create-only')),
+    ],
+    receipts: [{ ok: false, nativeFailed: false }],
+  },
+  {
+    case: 'a native failure',
+    rows: [build('a'), result('a', failure(NATIVE))],
+    receipts: [{ ok: false, nativeFailed: true }],
+  },
+  {
+    case: 'its call ID answered only in another step',
+    rows: [build('call-0'), build('call-0', 1), result('call-0', {}, { step: 1, meta: RECEIPT })],
+    receipts: [{ ok: false, nativeFailed: false }, BUILT],
+  },
+])('reads each build_docx call in call order: $case', ({ rows, receipts }) => {
+  const history = events([{ type: 'turn/start', data: { turn: 1 } }, ...rows]);
+
+  const found = constructionReceipts(history);
+
+  expect(found).toEqual(receipts);
 });

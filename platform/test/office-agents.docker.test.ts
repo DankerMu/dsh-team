@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { expect, it } from 'vitest';
 import { record } from './container-start-docker-fixture.ts';
 import { startBrowserPlatform } from './instance-browser-docker-fixture.ts';
@@ -5,6 +6,7 @@ import { configureInstanceModel, registerInstanceUser } from './instance-fixture
 import { instanceGatewayFixture } from './instance-gateway-docker-fixture.ts';
 import { diffFileSets, fileSetEvidence, READ_FILE_SET } from './office-artifacts.ts';
 import { officeDocxReadScript, officeReadScript } from './office-docx-fixture.ts';
+import { MINUTES_RECORD, minutesRecordWriteScript } from './office-minutes-case.ts';
 import { PROOF_PARAGRAPHS, proofDocxWriteScript } from './office-proofreader-case.ts';
 import { docxEvidence } from './office-writer-oracle.ts';
 import { runUserImage } from './user-image-fixture.ts';
@@ -88,6 +90,25 @@ it('binds fresh Sessions to every healthy office preset with general as the nati
         const missing = '/data/work/不存在的目录/x.docx';
         expect(await exec(proofDocxWriteScript(missing))).toEqual({ status: 'failed' });
         expect(diffFileSets(before, await files())).toEqual({
+          added: [],
+          removed: [],
+          changed: [],
+        });
+        // The minutes case's record, through the same shell: exact bytes, create-only, closed status.
+        const minutes = '/data/work/会议记录.txt';
+        const bytes = Buffer.from(MINUTES_RECORD, 'utf8');
+        expect(await exec(minutesRecordWriteScript(minutes))).toEqual({ status: 'written' });
+        const recorded = await files();
+        expect(recorded.entries).toContainEqual({
+          path: '会议记录.txt',
+          kind: 'file',
+          size: bytes.length,
+          sha256: createHash('sha256').update(bytes).digest('hex'),
+        });
+        expect(await exec(minutesRecordWriteScript(minutes))).toEqual({ status: 'exists' });
+        const absent = '/data/work/不存在的目录/x.txt';
+        expect(await exec(minutesRecordWriteScript(absent))).toEqual({ status: 'failed' });
+        expect(diffFileSets(recorded, await files())).toEqual({
           added: [],
           removed: [],
           changed: [],

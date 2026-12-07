@@ -14,16 +14,16 @@ export const resultEvent = (events: readonly HistoryEvent[], callId: unknown) =>
       isRecord(dataOf(event).message) &&
       (dataOf(event).message as Record<string, unknown>).toolCallId === callId,
   );
+const textOf = (message: Record<string, unknown>) =>
+  (Array.isArray(message.content) ? message.content : [])
+    .map((block: unknown) => (isRecord(block) && typeof block.text === 'string' ? block.text : ''))
+    .join('');
 export function resultOf(events: readonly HistoryEvent[], callId: unknown) {
   const found = resultEvent(events, callId);
   if (found === undefined) return undefined;
   const data = dataOf(found);
   const message = data.message as Record<string, unknown>;
-  const content = Array.isArray(message.content) ? message.content : [];
-  const text = content
-    .map((block: unknown) => (isRecord(block) && typeof block.text === 'string' ? block.text : ''))
-    .join('');
-  return { text, meta: data.meta, isError: message.isError === true };
+  return { text: textOf(message), meta: data.meta, isError: message.isError === true };
 }
 
 /** One turn's answer: the text blocks of its `assistant/message` events, in event order. */
@@ -83,5 +83,29 @@ export function skillLoads(events: readonly HistoryEvent[]): string[] {
     const found = answerOf(events, call);
     if (name === undefined || found === undefined) return [];
     return (dataOf(found).message as Record<string, unknown>).isError !== true ? [name] : [];
+  });
+}
+
+const stringOf = (value: unknown) => (typeof value === 'string' ? value : undefined);
+
+/**
+ * Every `build_docx` call, in call order: `ok` when answered in its own turn and step by a result
+ * that is not an error, with that result's receipt `path` and `sha256`; `nativeFailed` when an
+ * error result names the native construction failure (`docx-construction.js` `apply`).
+ */
+export function constructionReceipts(events: readonly HistoryEvent[]) {
+  return callsNamed(events, 'build_docx').map((call) => {
+    const found = answerOf(events, call);
+    const data = found === undefined ? {} : dataOf(found);
+    const message = isRecord(data.message) ? data.message : {};
+    const meta = isRecord(data.meta) ? data.meta : {};
+    const failed = message.isError === true;
+    return {
+      ok: found !== undefined && !failed,
+      path: stringOf(meta.path),
+      sha256: stringOf(meta.sha256),
+      nativeFailed:
+        failed && textOf(message).includes('Native DOCX construction failed or was denied'),
+    };
   });
 }
