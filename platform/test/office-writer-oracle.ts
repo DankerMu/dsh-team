@@ -171,6 +171,31 @@ export const rosterOf = (text: string, label: string): readonly string[] =>
     .split('、') ?? [];
 
 /**
+ * Per duty `item`, whether one of `paragraphs` names it and `anchor`, names no other duty, and
+ * places its owner first among `people` from the anchor on.
+ */
+export function ownedDuties(
+  paragraphs: readonly string[],
+  duties: readonly { item: string; owner: string }[],
+  people: readonly string[],
+  anchor: string,
+) {
+  // After the anchor, the earliest-placed attendee is the owner; a paragraph naming another item fails.
+  function owns(paragraph: string, { item, owner }: { item: string; owner: string }) {
+    const t = compactText(paragraph);
+    if (!t.includes(item) || !t.includes(anchor)) return false;
+    if (duties.some((other) => other.item !== item && t.includes(other.item))) return false;
+    const tail = t.slice(t.indexOf(anchor));
+    const placed = people.filter((name) => tail.includes(name));
+    placed.sort((a, b) => tail.indexOf(a) - tail.indexOf(b));
+    return placed[0] === owner;
+  }
+  return Object.fromEntries(
+    duties.map((action) => [action.item, paragraphs.some((p) => owns(p, action))]),
+  );
+}
+
+/**
  * Exactly one new regular `.docx` in `/data/work` and nothing else changed (`workspaceCode`), read
  * as uid1001 at that path with the file set's sha256 (`docxCode`).
  */
