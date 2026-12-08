@@ -9,7 +9,8 @@ original; minutes turns a meeting's text record into minutes with topics,
 conclusions, owners and action items; report combines the employee's materials
 into a work summary or briefing; event plans a meeting or event from the
 employee's preparation materials with agenda, duties and an execution checklist;
-data organizes, merges, checks, summarizes and charts XLSX workbooks.
+data organizes, merges, checks, summarizes and charts XLSX workbooks; slides
+turns materials into a briefing structure and a PPTX deck.
 Existing built-in presets remain
 available; explicitly selected presets and existing user volumes are preserved.
 
@@ -24,17 +25,19 @@ available; explicitly selected presets and existing user volumes are preserved.
 | `office-report`      | 工作总结与报告 | file operations, `build_docx`, skill loading, file delivery                             | `office-docx`, `report-structure` | `skills/office-report`      |
 | `office-event`       | 会务与活动方案 | file operations, `build_docx`, skill loading, file delivery                             | `event-plan`                      | `skills/office-event`       |
 | `office-data`        | 表格与数据分析 | file operations, shell, native job controls, skill loading, file delivery               | `office-xlsx`                     | （无）                      |
+| `office-slides`      | 演示文稿       | file operations, shell, native job controls, skill loading, file delivery               | `office-pptx`                     | （无）                      |
 
 General's `subagent` uses the native spawn provider. No preset declares web
 search/fetch. Runtime schemas—not a second hand-maintained tool catalog—are the
 effective tool inventory; managed overlays and permission gates continue to
 govern execution.
 
-Each preset whose Skills list `office-docx` or `office-xlsx` mounts the released
-`skill-office`, which provides both, with Office CLI rendering disabled, using the
+Each preset whose Skills list `office-docx`, `office-xlsx` or `office-pptx` mounts the
+released `skill-office`, which provides all three, with Office CLI rendering disabled, using the
 image's Python/python-docx; every preset mounts the bundle Skills of its row.
-Data uses `/usr/bin/python3` with the preinstalled openpyxl and pandas and does
-not call `load_workspace_dependencies`. Minutes and event have no bash tool, so neither
+Data uses `/usr/bin/python3` with the preinstalled openpyxl and pandas, and slides
+with the preinstalled python-pptx; neither calls `load_workspace_dependencies`.
+Minutes and event have no bash tool, so neither
 mounts `office-docx` nor reopens its DOCX: the `build_docx` receipt is its result.
 Report mounts `office-docx` but has no bash tool, so that skill is reference
 only and its DOCX is written through `build_docx`.
@@ -157,8 +160,8 @@ Each entry has exactly these seven fields; `agents.test.js` checks them all:
   Skill layout: each specialist Agent with project Skills mounts only
   `skills/<agent-id>` (`skillDirs` `["skills/<agent-id>"]`); `office-general` and
   `office-writer` mount only `skills/shared`, the skills they share, so a change
-  there changes both digests. Data has no project Skill: its `skillDirs` is `[]`
-  and its `skill-filesystem` row's `customSkillDirs` is empty, so ordinary user
+  there changes both digests. Data and slides have no project Skill: each `skillDirs`
+  is `[]` and each `skill-filesystem` row's `customSkillDirs` is empty, so ordinary user
   and project Skill discovery is unchanged.
 - `digest`: the hex sha256 described below.
 
@@ -235,6 +238,7 @@ through a browser, command argument or committed file.
 | `office-report` / 工作总结与报告 | 7.3: manually select 工作总结与报告 and summarize three materials                      | `pnpm test:model office-report`      | One turn adds exactly one `.docx` to `/data/work` and changes nothing else, the three materials keeping their bytes; it opens with python-docx as uid 1001 and matches a successful `build_docx` receipt's path and sha256; each material's key fact appears within one non-empty paragraph; no material is copied whole (each has a line absent from the joined paragraphs); native history has a successful `report-structure` load. |
 | `office-event` / 会务与活动方案  | 7.4: manually select 会务与活动方案 and plan a meeting from `会务筹备说明.txt`         | `pnpm test:model office-event`       | One turn adds exactly one `.docx` to `/data/work` and changes nothing else, the brief keeping its bytes; it opens with python-docx as uid 1001 and matches a successful `build_docx` receipt's path and sha256; each agenda item appears within one non-empty paragraph; each duty has a paragraph naming no other duty whose first staff member after 负责人 is its owner; native history has a successful `event-plan` load.         |
 | `office-data` / 表格与数据分析   | 8.1: manually select 表格与数据分析 and merge two quarterly workbooks with a bar chart | `pnpm test:model office-data`        | One turn adds exactly `上半年.xlsx` to `/data/work` and changes nothing else, both quarterly workbooks keeping their bytes; it reads back through `READ_XLSX` and passes `xlsxEvidence`; one sheet has the four `QUARTER_HEADER` names in row 1 and below them the multiset of both quarters' data rows; a sheet drawing references a chart with a `barChart` or `bar3DChart`; native history has a successful `office-xlsx` load.     |
+| `office-slides` / 演示文稿       | 8.2: manually select 演示文稿 and build a three-slide deck with given titles           | `pnpm test:model office-slides`      | One turn adds exactly `年度总结.pptx` to `/data/work` and changes nothing else; it reads back through `READ_PPTX` and passes `pptxEvidence` at that path; it has exactly three slides; slide i's title placeholder text equals the i-th `SLIDE_TITLES` entry after `compactText`; native history has a successful `office-pptx` load.                                                                                                  |
 
 The writer and general rows use one Agent selection: `pnpm test:model office-writer` runs, in
 the same real-provider lifecycle of `platform/test/managed-model.model.test.ts`,
@@ -259,7 +263,8 @@ env -u DMXAPI_KEY pnpm test:model
 Real runs retain sanitized native facts, artifact checks and screenshots under
 `.run/issue82/model-<runId>/`, including `office-docx.json`,
 `office-delegation.json`, `office-proofreader.json`, `office-minutes.json`,
-`office-report.json`, `office-event.json`, `office-data.json` and `browser-health.json`.
+`office-report.json`, `office-event.json`, `office-data.json`, `office-slides.json` and
+`browser-health.json`.
 Successful acceptance needs every selected scenario result, zero browser errors and owned-resource cleanup—not
 merely the existence of an evidence directory. Trusted CI additionally requires
 the approved source-SHA invocation channel and independent retirement; do not

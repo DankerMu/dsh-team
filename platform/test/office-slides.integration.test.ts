@@ -1,6 +1,35 @@
-import { expect, it } from 'vitest';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, it, vi } from 'vitest';
+import type { CdpPage } from '../../scripts/probe-dsh-api-cdp.mjs';
+import { clickAllowOnce, typeComposer } from '../../scripts/probe-dsh-api-ui.mjs';
+import { RUNNERS } from './model-agent-runners.ts';
+import type { ModelObserver } from './model-observer-fixture.ts';
+import { boundSession, officeSnapshot, startOfficeTask } from './office-agent-model-fixture.mjs';
+import { READ_FILE_SET, READ_PPTX } from './office-artifacts.ts';
+import { officeReadScript } from './office-docx-fixture.ts';
 import { SLIDE_TITLES, SLIDES_PROMPT, slidesReview } from './office-slides-case.ts';
 import { compactText } from './office-writer-oracle.ts';
+
+// The browser and native-history seams of the model fixture; its file reads and verdict stay real.
+vi.mock('../../scripts/probe-dsh-api-ui.mjs', () => ({
+  SEND_BTN: 'send',
+  captureSettledScreenshot: vi.fn(),
+  clickAllowOnce: vi.fn(),
+  clickSelector: vi.fn(),
+  typeComposer: vi.fn(),
+  waitTurnIdle: vi.fn(),
+  waitFor: async (poll: () => Promise<unknown>) => {
+    for (let tries = 0; tries < 3; tries += 1) if (await poll()) return;
+    throw new Error('office-test-wait');
+  },
+}));
+vi.mock('./office-agent-model-fixture.mjs', () => ({
+  boundSession: vi.fn(() => ({ sessionId: 'session' })),
+  officeSnapshot: vi.fn(),
+  startOfficeTask: vi.fn(),
+}));
 
 it('keeps three distinct compact titles, none inside another', () => {
   // The fixture's titles, in slide order (tasks.md, Build shape (8.2)).
@@ -149,4 +178,84 @@ it.each([
   ['a numbered title', 'titles', deck(`一、${ONE}`, TWO, THREE)],
 ])('rejects a deck with %s', (_name, code, change) => {
   expect(() => slidesReview({ ...ROUND, ...change })).toThrow(`office-slides-${code}`);
+});
+
+it('keeps the shipped presets free of the deck: no slide title or deck name', () => {
+  const patch = readFileSync(
+    new URL('../../plugins/office-agents/cordis.patch.yml', import.meta.url),
+    'utf8',
+  );
+
+  // The check reads the patch that ships the slides preset, not one without it.
+  expect(patch).toContain('    - id: preset-office-slides\n');
+  expect([...SLIDE_TITLES, '年度总结'].filter((name) => patch.includes(name))).toEqual([]);
+});
+
+const FILE_SET = officeReadScript(READ_FILE_SET, '/data/work', 'office-files-observer');
+// The new deck's whole read script, built here from READ_PPTX rather than the case's own reader.
+const DECK_READ = officeReadScript(READ_PPTX, PATH, 'office-pptx-observer');
+// The mocked .mjs exports are untyped (allowJs without checkJs); each is a vi.fn() above.
+const secondArguments = (mock: unknown) =>
+  vi.mocked(mock as (...args: unknown[]) => unknown).mock.calls.map((call) => call[1]);
+// Runs the registered runner; `exec` answers the shell reads in order and keeps each script.
+async function drive(replies: unknown[], turn: Record<string, unknown>) {
+  const run = RUNNERS['office-slides/manual'];
+  if (!run) throw new Error('office-slides/manual has no runner');
+  const scripts: string[] = [];
+  const evidence = mkdtempSync(join(tmpdir(), 'dsh-team-slides-'));
+  vi.mocked(officeSnapshot).mockResolvedValueOnce(turn);
+  let failure: unknown;
+  try {
+    await run({
+      // The browser seam is mocked, so no CDP method is ever called on this page.
+      page: {} as CdpPage,
+      rpc: () => Promise.resolve({ items: [] }),
+      exec: (script: string) => {
+        scripts.push(script);
+        return Promise.resolve(JSON.stringify(replies.shift()));
+      },
+      evidence,
+      // The one-turn runner never reads the office observer.
+      officeObserver: {} as ModelObserver,
+    }).catch((error: unknown) => {
+      failure = error;
+    });
+    return {
+      failure,
+      scripts,
+      report: JSON.parse(readFileSync(join(evidence, 'office-slides.json'), 'utf8')) as unknown,
+    };
+  } finally {
+    rmSync(evidence, { recursive: true, force: true });
+  }
+}
+
+it('drives one slides turn with no seed, reads the new deck as PPTX and keeps the verdict', async () => {
+  const replies = [ROUND.before, ROUND.after, ROUND.deck];
+
+  const { failure, scripts, report } = await drive(replies, history());
+
+  expect(failure).toBeUndefined();
+  expect(scripts).toEqual([FILE_SET, FILE_SET, DECK_READ]);
+  expect(secondArguments(typeComposer)).toEqual([SLIDES_PROMPT]);
+  expect(secondArguments(clickAllowOnce)).toEqual(['pptx']);
+  expect(vi.mocked(startOfficeTask).mock.calls.map(([, id, name]) => [id, name])).toEqual([
+    ['office-slides', '演示文稿'],
+  ]);
+  expect(vi.mocked(boundSession).mock.calls.map(([, , preset]) => preset)).toEqual([
+    'office-slides',
+  ]);
+  expect(replies).toEqual([]);
+  expect(report).toEqual(slidesReview(ROUND));
+});
+
+it('fails the workspace when a build_deck.py lands beside the deck, without reading it', async () => {
+  const replies = [ROUND.before, after(DECK, entry('build_deck.py')).after];
+
+  const { failure, scripts, report } = await drive(replies, history());
+
+  expect(failure).toMatchObject({ message: 'office-slides-workspace' });
+  expect(scripts).toEqual([FILE_SET, FILE_SET]);
+  expect(replies).toEqual([]);
+  expect(report).toEqual({ failure: 'office-slides-workspace', construction: [] });
 });
