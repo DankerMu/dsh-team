@@ -162,6 +162,14 @@ export function promptTurns(input: HistoryRecords, prompts: readonly string[], c
 /** Text compared without markup, spacing or width: NFKC, then no whitespace, `*` or `` ` ``. */
 export const compactText = (text: string) => text.normalize('NFKC').replace(/[\s*`]/gu, '');
 
+/** The names on `text`'s first line starting with `label`, split at `、`; none without that line. */
+export const rosterOf = (text: string, label: string): readonly string[] =>
+  text
+    .split('\n')
+    .find((line) => line.startsWith(label))
+    ?.slice(label.length)
+    .split('、') ?? [];
+
 /**
  * Exactly one new regular `.docx` in `/data/work` and nothing else changed (`workspaceCode`), read
  * as uid1001 at that path with the file set's sha256 (`docxCode`).

@@ -6,6 +6,7 @@ import { configureInstanceModel, registerInstanceUser } from './instance-fixture
 import { instanceGatewayFixture } from './instance-gateway-docker-fixture.ts';
 import { diffFileSets, fileSetEvidence, READ_FILE_SET } from './office-artifacts.ts';
 import { officeDocxReadScript, officeReadScript, textWriteScript } from './office-docx-fixture.ts';
+import { EVENT_BRIEF } from './office-event-case.ts';
 import { MINUTES_RECORD, minutesRecordWriteScript } from './office-minutes-case.ts';
 import { PROOF_PARAGRAPHS, proofDocxWriteScript } from './office-proofreader-case.ts';
 import { REPORT_MATERIALS } from './office-report-case.ts';
@@ -118,21 +119,22 @@ it('binds fresh Sessions to every healthy office preset with general as the nati
           removed: [],
           changed: [],
         });
-        // The report case's materials, through the shell the record above proved.
-        for (const { path, text } of REPORT_MATERIALS) {
+        // The report and event cases' materials, through the shell the record above proved.
+        const seeded = [...REPORT_MATERIALS, EVENT_BRIEF];
+        for (const { path, text } of seeded) {
           expect(await exec(textWriteScript(text, `/data/work/${path}`))).toEqual({
             status: 'written',
           });
         }
         const materials = await files();
         expect(diffFileSets(recorded, materials)).toEqual({
-          added: REPORT_MATERIALS.map(({ path }) => path).sort(),
+          added: seeded.map(({ path }) => path).sort(),
           removed: [],
           changed: [],
         });
         expect(materials.entries).toEqual(
           expect.arrayContaining(
-            REPORT_MATERIALS.map(({ path, text }) => ({
+            seeded.map(({ path, text }) => ({
               path,
               kind: 'file',
               size: Buffer.byteLength(text, 'utf8'),

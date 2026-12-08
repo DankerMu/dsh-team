@@ -7,6 +7,7 @@ import {
   compactText,
   presetIs,
   promptTurns,
+  rosterOf,
   seededText,
 } from './office-writer-oracle.ts';
 
@@ -40,13 +41,8 @@ export const ACTION_ITEMS: readonly { item: string; owner: string }[] = [
   { item: '会议室预约登记表', owner: '何睿' },
 ];
 
-const ROSTER = '参会人员：';
 /** The attendees on the record's own 参会人员 line, not a second copy of them. */
-export const ATTENDEES: readonly string[] =
-  MINUTES_RECORD.split('\n')
-    .find((line) => line.startsWith(ROSTER))
-    ?.slice(ROSTER.length)
-    .split('、') ?? [];
+export const ATTENDEES: readonly string[] = rosterOf(MINUTES_RECORD, '参会人员：');
 
 export const MINUTES_PROMPT =
   '请把工作目录中的 /data/work/会议记录.txt 整理成会议纪要，保存为 DOCX，待办写清责任人。';
