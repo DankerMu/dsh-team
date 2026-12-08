@@ -1759,7 +1759,7 @@ Review focus (8.1):
 - B2：行判定按列名投影、按多重集合比较、表头只在第 1 行；行判定先于图表判定；未被引用的图表不算；返回值不含单元格值。
 - C：插件行恰为八项、含 `tool-bash`、`tool-jobs`、`skill-office`，`skill-filesystem` 的 `customSkillDirs` 为空，没有 `docx-construction`，由 `agents.test.js` 强制；人设写明 `/usr/bin/python3`、不调 `load_workspace_dependencies`、不在工作目录写脚本或检查报告、前台运行，且不含任何种子数据；`RETAINED_TOOLS` 带三个 `job_*`，`EXCLUDED_TOOLS` 带 `build_docx` 和 `load_workspace_dependencies`；驱动测试钉住全部五个容器脚本；登记顺序跟清单顺序一致；验收表没有被重排。
 
-Risk packs (8.2): fixture level compact（与 issue 建议一致）。不升级的理由：不碰关键路径和共享入口；单回合运行器 `runOfficeTurnScenario` 已由 8.1 R 泛化为按用例读取（`OfficeTurn.read`、`round.artifact`），「恰好新增一个某后缀的文件」的 `newFile` 已由 8.1 B2 导出，判定助手 `presetIs`、`promptTurns`、`skillLoads`、`compactText` 和 PPTX 的读取器 `READ_PPTX`、`pptxEvidence`（`platform/test/office-artifacts.ts:112-119,372-380`，5.1 建）都按符号复用，不需要 R，不写第二个 PPTX 读取器。selected - 测试证据（幻灯片判定的每个断言码都有失败样例；标题由数据检查自证）、Canonicality（同 8.1：运行器、`newFile`、读取器不复制）、工具边界（插件行与 `office-data` 相同，`skill-office` 同时带来 `office-docx`、`office-xlsx`、`office-pptx`，见「Skill」和 ⑧）、Skill 与规格（同 8.1 的冲突，已定，见 Decisions (8.2)）、发布版 Skill 与人设（发布版 `office-pptx` 的新建示例用空白版式和文本框写标题，按它做的演示文稿读不出标题，见「人设」和 ⑥）、花费（真实模型预算，见 ⑦⑧）、Documentation（`plugins/office-agents/README.md`、`platform/test/README.md`）；not selected - 关键路径（不触及 `images/dsh-user/`；python-pptx 由 1.1–1.2 预装，`office-libraries-fixture.ts:56-64` 已证明离线写读三页中文标题；镜像内容随 bundle 变化，仍须由车道重建）、平台运行时代码、Public API、Schema、Config、数据迁移、`.github/workflows/`、综合办公。
+Risk packs (8.2): fixture level compact（与 issue 建议一致）。不升级的理由：不碰关键路径和共享入口；单回合运行器 `runOfficeTurnScenario` 已由 8.1 R 泛化为按用例读取（`OfficeTurn.read`、`round.artifact`），「恰好新增一个某后缀的文件」的 `newFile` 已由 8.1 B2 导出，判定助手 `presetIs`、`promptTurns`、`skillLoads`、`compactText` 和 PPTX 的读取器 `READ_PPTX`、`pptxEvidence`（`platform/test/office-artifacts.ts:112-119,372-380`，5.1 建）都按符号复用，不需要 R，不写第二个 PPTX 读取器。selected - 测试证据（幻灯片判定的每个断言码都有失败样例；标题由数据检查自证）、Canonicality（同 8.1：运行器、`newFile`、读取器不复制）、工具边界（插件行与 `office-data` 相同，`skill-office` 同时带来 `office-docx`、`office-xlsx`、`office-pptx`，见「Skill」和 ⑧）、Skill 与规格（同 8.1 的冲突，已定，见 Decisions (8.2)）、发布版 Skill 与人设（发布版 `office-pptx` 的新建示例用空白版式和文本框写标题，按它做的演示文稿读不出标题，见「人设」和 ⑥）、花费（真实模型预算，见 ⑦⑧；不在车道里另加 `officePptxReadScript` 的读回步骤：`READ_PPTX` 已由 `user-image.docker.test.ts` 经 `officeArtifactsScript` 在车道里读过一份 5 号版式、三页中文标题的演示文稿（`office-artifacts.ts` 的 `officeArtifactsScript`、`officeArtifactsReadback`），外壳 `officeReadScript` 已在车道里用 `READ_XLSX`、`READ_FILE_SET` 跑过并在 8.1 的真实运行里读过中文路径，C 的驱动测试钉住整段脚本字符串；8.1 B1 加读回是因为新写了种子写入程序，本任务没有新程序）、Documentation（`plugins/office-agents/README.md`、`platform/test/README.md`）；not selected - 关键路径（不触及 `images/dsh-user/`；python-pptx 由 1.1–1.2 预装，`office-libraries-fixture.ts:56-64` 已证明离线写读三页中文标题；镜像内容随 bundle 变化，仍须由车道重建）、平台运行时代码、Public API、Schema、Config、数据迁移、`.github/workflows/`、综合办公。
 Governing invariant (8.2): 新实例里 `office-slides`（演示文稿，版本 `1.0.0`）是健康、非默认的原生预设。它实际生效的工具含 `bash`、`read`、`write`、`edit`、`job_output`、`job_list`、`job_kill`、`skill`、`present`，不含 `build_docx`、`load_workspace_dependencies`、联网搜索和网页抓取（宿主层的知识库工具不在此列）；`skills/list` 含 `office-pptx`；观察器报告它的名称、版本、启用状态、人设哈希，报告的 Skill 为 `office-pptx`，判定逐项核对。员工手动选它，要求生成三页、标题依次给定的 `年度总结.pptx`，一个回合结束时必须同时满足：
 
 - `/data/work` 与事前相比恰好多出 `年度总结.pptx` 一个常规文件，其余不变；
@@ -1827,7 +1827,7 @@ Build shape (8.2):
   - 各表加一行，八项检查和无联网工具检查都不加新代码：
     - 观察器和判定的 `OFFICE_SKILLS` 加 `'office-slides': ['office-pptx']`；`SHIPPED_PRESET_IDS` 加 `'office-slides'`；`RETAINED_TOOLS`、`EXCLUDED_TOOLS` 的新行见「工具」。
     - `office-agents.docker.test.ts` 的表加 `['office-slides', '演示文稿', ['office-pptx']]`，由 B 改写的规则断言它的 `skills/list` 含三个发布版 Skill。
-  - `agents.test.js` 里 `office-data` 那一条原地改为 `it.each(['office-data', 'office-slides'])`，消息里的 `office-data` 换成 `%s`、`${id}`：插件行 `id` 依次恰为八项，`customSkillDirs` 为空。
+  - `agents.test.js` 里 `office-data` 那一条原地改为 `it.each(['office-data', 'office-slides'])`，消息里的 `office-data` 换成 `%s`、`${id}`，标题改为 `'gives %s files, shell, jobs and skill-office only, with no bundle Skill directory'`（原标题写死了 `office-xlsx`）：插件行 `id` 依次恰为八项，`customSkillDirs` 为空。
   - `office-preset-oracle.integration.test.ts`：三张表的字面量相等断言补上新行。8.1 的四条表格判定原地改为对 `[['office-data', 'office-xlsx'], ['office-slides', 'office-pptx']]` 的 `describe.each`，`data` 助手改名为按 `id` 取预设，判定的期望照旧：
     - 接受报告本行 Skill、带九项保留工具的预设；
     - 带 `EXCLUDED_TOOLS` 任一项时拒绝；
@@ -1939,7 +1939,8 @@ Required evidence (8.2):
   - 以下属于人设缺陷，只给一次人设修正（`-2` 的 ref）；再次出现就停下回到用户，不放宽判定：
     - 模型照发布版示例用文本框写标题（`-titles`）；
     - 加封面或结束页（`-count`）；
-    - 多出脚本、预览目录或 PDF（`-workspace`）。
+    - 多出脚本、预览目录或 PDF（`-workspace`）；
+    - 其余判定失败同样算：`-titles` 的编号、引号、换序，`-count` 少页，`-workspace` 文件名不对，`-skill` 没有成功加载 `office-pptx`。与上面三类共用这一次 `-2` 修正，再次出现按 ⑧ 停下。
   - B 不运行。
 - ⑧ 停下回到用户的情况（不猜测、不放宽，不给预设加或减插件行）：
   - B 的车道里挂 `skill-office` 的行 `skills/list` 不含 `office-pptx`：发布版没有这个 Skill，C 不开工。
@@ -1949,13 +1950,13 @@ Required evidence (8.2):
   - 回合中 DSH 自己往 `/data/work` 写了文件。
 - ⑨ PR 预算按 `scripts/pr-diff-lines.sh` 计。校准用 8.1 的实测值（估算 → 实测）：B1 约 111 → 194（×1.75），B2 约 253 → 299（×1.18），C 约 208 → 321（×1.54）。
 
-  | PR  | 主要文件与估算行数                                                                                                                                                                                                                                                                                            | 合计   | 按校准     |
-  | --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ | ---------- |
-  | B   | `office-slides-case.ts` 的常量、提示、输入类型和 `slidesReview` 约 60；测试的数据检查约 20、构造约 45、样例约 75、返回值约 10；`skills/list` 规则约 4                                                                                                                                                         | 约 214 | 约 270–330 |
-  | C   | `cordis.patch.yml` 约 46；`agents.json` 约 9；`agents.test.js` 约 4；表约 10，判定测试参数化约 12；登记约 6；Docker 表约 1；`officePptxReadScript` 约 3；`SLIDES_TURN` 约 12；驱动测试（导入、两处 `vi.mock`、`drive` 助手和两条用例）约 90；文本检查约 10；插件 README 约 16；`platform/test/README.md` 约 2 | 约 221 | 约 285–340 |
-  - B 按部分校准：常量、数据检查和规则约 32 × 1.75 ≈ 56，判定、构造和样例约 182 × 1.18 ≈ 215，合计约 270；上限按 ×1.54 取约 330。C 按 8.1 C 的 ×1.28–1.54 取约 285–340（8.1 C 的驱动部分在测试文件里实测加了 141 行，含 `vi.mock` 和 `drive`）。两者都不到 400，但 C 的余量只有约 60 行。
+  | PR  | 主要文件与估算行数                                                                                                                                                                                                                                                                                        | 合计   | 按校准     |
+  | --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ | ---------- |
+  | B   | `office-slides-case.ts` 的常量、提示、输入类型和 `slidesReview` 约 60；测试的数据检查约 20、构造约 45、样例约 75、返回值约 10；`skills/list` 规则约 4                                                                                                                                                     | 约 214 | 约 270–330 |
+  | C   | `cordis.patch.yml` 约 46；`agents.json` 约 9；`agents.test.js` 约 8；表约 16，判定测试参数化约 30；登记约 6；Docker 表约 1；`officePptxReadScript` 约 3；`SLIDES_TURN` 约 12；驱动测试（导入、两处 `vi.mock`、`drive` 助手和两条用例）加文本检查约 120；插件 README 约 24；`platform/test/README.md` 约 2 | 约 290 | 约 290–340 |
+  - B 按部分校准：常量、数据检查和规则约 32 × 1.75 ≈ 56，判定、构造和样例约 182 × 1.18 ≈ 215，合计约 270；上限按 ×1.54 取约 330。C 按 8.1 C 的文件逐个类比约 290（`pr-diff-lines.sh` 用 `--ignore-all-space`，`describe.each` 带来的整体缩进不计，但每改一行计一删一加），上限取约 340（8.1 C 的驱动部分在测试文件里实测加了 141 行，含 `vi.mock` 和 `drive`）。两者都不到 400，但 C 的余量只有约 60 行。
   - B 超出时停下报告，备用拆法（由父会话决定）：数据检查、常量和 `skills/list` 规则单独作 B1，判定和样例作 B2。
-  - C 的判定测试如果不参数化、照 8.1 抄四条，约多 30 行，仍不到 400；参数化是为了不留两份同样的期望。
+  - C 的判定测试如果不参数化、照 8.1 抄四条，约多 12 行；参数化只是为了不留两份同样的期望。`it.each(['build_docx', 'load_workspace_dependencies'])` 的字面量保留，不改成从 `EXCLUDED_TOOLS[id]` 推出，免得 8.1 的期望被削弱。
   - 本块所在的 docs-only PR：docs-only 豁免只免 Docker 证据，行数仍按 400 行计，本块不到 400。
 
 - ⑩ 每个 PR 都要 `pnpm check` 退出 0，含 `max-lines`、`dead-code` 和 `duplicate-code`。
