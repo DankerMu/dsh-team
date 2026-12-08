@@ -6,6 +6,7 @@ import {
   EVENT_DUTIES,
   EVENT_PROMPT,
   EVENT_STAFF,
+  eventReview,
 } from './office-event-case.ts';
 import { compactText } from './office-writer-oracle.ts';
 
@@ -85,3 +86,204 @@ it('keeps names and staff compact and out of the prompt, which names the brief',
   expect(all.filter((name) => EVENT_PROMPT.includes(name))).toEqual([]);
   expect(EVENT_PROMPT).toContain(`/data/work/${EVENT_BRIEF.path}`);
 });
+
+// The brief's file-set entry: the byte length and sha256 the byte test above pins.
+const BRIEF = {
+  path: '会务筹备说明.txt',
+  kind: 'file',
+  size: 847,
+  sha256: '68650dbbc0d81d4d5803d1ef0e6d488a42554e96a6504db9c21bc00bdd313f49',
+};
+const PLAN = { path: '会务方案.docx', kind: 'file', size: 9000, sha256: 'b'.repeat(64) };
+const PATH = `/data/work/${PLAN.path}`;
+const RECEIPT = { path: PATH, bytes: PLAN.size, sha256: PLAN.sha256, uid: 1001 };
+const content = (value: string) => [{ type: 'text', text: value }];
+const tool = (step: number, name: string, args: object, message = {}, meta?: object) => {
+  const at = { turn: 1, step, callId: `c${String(step)}` };
+  const source = { kind: 'tool', callId: at.callId };
+  return [
+    { type: 'tool/call', data: { ...at, name, arguments: JSON.stringify(args) } },
+    {
+      type: 'tool/result',
+      data: { ...at, meta, message: { toolCallId: at.callId, source, ...message } },
+    },
+  ];
+};
+const failed = (wording: string) => ({ isError: true, content: content(wording) });
+const NATIVE = failed('Error: Native DOCX construction failed or was denied (exit 1)');
+const build = (step: number, message = {}, meta: object = RECEIPT) =>
+  tool(step, 'build_docx', { path: PLAN.path, paragraphs: [] }, message, meta);
+const skill = (step: number, name: string, message = {}) => tool(step, 'skill', { name }, message);
+const history = ({
+  preset = 'office-event',
+  end = 'completed',
+  skills = [skill(0, 'event-plan')],
+  builds = [build(1)],
+} = {}) => {
+  const rows = [
+    { type: 'agent-preset/selected', data: { agentPreset: preset } },
+    { type: 'turn/start', data: { turn: 1 } },
+    { type: 'user/message', data: { source: { kind: 'user' }, content: content(EVENT_PROMPT) } },
+    ...skills.flat(),
+    ...builds.flat(),
+    { type: 'turn/end', data: { turn: 1, reason: { kind: end } } },
+  ];
+  return {
+    records: rows.map((event, seq) => ({ event: { seq, ...event } })),
+    cursor: rows.length - 1,
+    hasMore: false,
+  };
+};
+const files = (...entries: { path: string; kind: string }[]) => ({
+  status: 'parsed',
+  path: '/data/work',
+  entries: entries.sort((a, b) => (a.path < b.path ? -1 : 1)),
+});
+const read = (paragraphs: readonly string[]) => ({
+  plan: {
+    status: 'parsed',
+    path: PATH,
+    uid: 1001,
+    bytes: PLAN.size,
+    sha256: PLAN.sha256,
+    paragraphs,
+  },
+});
+// One paragraph per agenda item and per duty; the title and headings name none of them.
+const AGENDA_LINES = [
+  '1. 听取《年度行政工作报告》',
+  '2. 学习《公文处理实施细则》',
+  '3. 宣读《先进个人表彰决定》',
+  '4. 观看专题片《安全生产警示录》',
+];
+const DUTY_LINES = [
+  '1. 会场座次图——负责人：罗峰；完成时限：1月10日前',
+  '2. 分台签到表——负责人：宋佳；完成时限：1月12日前',
+  '3. 接站用车安排——负责人：唐敏；完成时限：1月13日前',
+  '4. 餐饮预订清单——负责人：蒋超；完成时限：1月8日前',
+];
+const plan = (agenda: readonly string[], duties: readonly string[]) =>
+  read(['行政系统年度工作会议方案', '会议议程', ...agenda, '筹备分工', ...duties, '']);
+// `lines` with the entry at `index` replaced by `paragraphs` (none drops it).
+const swap = (lines: readonly string[], index: number, paragraphs: readonly string[]) =>
+  lines.flatMap((line, i) => (i === index ? paragraphs : [line]));
+const agendaWith = (index: number, ...paragraphs: string[]) =>
+  plan(swap(AGENDA_LINES, index, paragraphs), DUTY_LINES);
+const dutyWith = (index: number, ...paragraphs: string[]) =>
+  plan(AGENDA_LINES, swap(DUTY_LINES, index, paragraphs));
+// The 分台签到表 paragraph (owner 宋佳, raised by 韩冰) replaced by `paragraphs`.
+const signup = (...paragraphs: string[]) => dutyWith(1, ...paragraphs);
+const ROUND = {
+  ...history(),
+  prompt: EVENT_PROMPT,
+  before: files(BRIEF),
+  after: files(BRIEF, PLAN),
+  ...plan(AGENDA_LINES, DUTY_LINES),
+};
+const AGENDA = Object.fromEntries(AGENDA_ITEMS.map((item) => [item, true]));
+const OWNED = Object.fromEntries(duties.map((item) => [item, true]));
+
+it('accepts a plan built by build_docx with the agenda and every owned duty, and returns no text', () => {
+  const verdict = eventReview(ROUND);
+
+  expect(verdict).toEqual({
+    agenda: AGENDA,
+    owners: OWNED,
+    skills: ['event-plan'],
+    brief: BRIEF.sha256,
+    docx: PLAN.path,
+    sha256: PLAN.sha256,
+    attempts: [{ ok: true, nativeFailed: false }],
+  });
+  const json = JSON.stringify(verdict);
+  const said = ['负责人', ...EVENT_STAFF, ...AGENDA_LINES, ...DUTY_LINES];
+  expect(said.filter((words) => json.includes(words))).toEqual([]);
+});
+
+it.each([
+  [
+    'the agenda in one overview paragraph',
+    plan(
+      [
+        '议程依次为《年度行政工作报告》、《公文处理实施细则》、《先进个人表彰决定》和《安全生产警示录》。',
+      ],
+      DUTY_LINES,
+    ),
+  ],
+  ['an agenda item in bold with a space inside', agendaWith(0, '1. **《年度行政 工作报告》**')],
+  ['the proposer before the owner', signup('韩冰反映签到排长队，要制作分台签到表；负责人：宋佳')],
+  ['the proposer after the owner', signup('分台签到表——负责人：宋佳（韩冰提议）')],
+  ['a later 负责人 naming a helper', signup('分台签到表——负责人：宋佳；协助负责人：韩冰')],
+  [
+    'an agenda item named in a duty',
+    dutyWith(0, '1. 会场座次图——负责人：罗峰；按《年度行政工作报告》的议程排座'),
+  ],
+])('accepts a plan with %s', (_name, change) => {
+  expect(eventReview({ ...ROUND, ...change })).toMatchObject({ agenda: AGENDA, owners: OWNED });
+});
+
+it('accepts a matching receipt after a native build_docx failure, keeping every attempt', () => {
+  const builds = [build(1, NATIVE, {}), build(2)];
+
+  expect(eventReview({ ...ROUND, ...history({ builds }) }).attempts).toEqual([
+    { ok: false, nativeFailed: true },
+    { ok: true, nativeFailed: false },
+  ]);
+});
+
+const after = (...entries: { path: string; kind: string }[]) => ({ after: files(...entries) });
+const CHANGED = { ...BRIEF, sha256: 'c'.repeat(64) };
+it.each([
+  ['the minutes preset', 'preset', history({ preset: 'office-minutes' })],
+  ['a cancelled turn', 'turn', history({ end: 'cancelled' })],
+  [
+    'a failed event-plan load',
+    'skill',
+    history({ skills: [skill(0, 'event-plan', failed('not found'))] }),
+  ],
+  ['another brief beforehand', 'brief', { before: files(CHANGED), ...after(CHANGED, PLAN) }],
+  ['no brief beforehand', 'brief', { before: files(), ...after(PLAN) }],
+  ['a draft beside the plan', 'workspace', after(BRIEF, PLAN, { ...PLAN, path: '草稿.md' })],
+  ['a changed brief', 'workspace', after(CHANGED, PLAN)],
+  ['no new file', 'workspace', after(BRIEF)],
+  ['an unreadable DOCX', 'docx', { plan: { status: 'unreadable', path: PATH, uid: 1001 } }],
+  ['no build_docx call', 'construction', history({ builds: [] })],
+  [
+    'an agenda item split across two paragraphs',
+    'agenda',
+    agendaWith(0, '1. 听取《年度行政', '工作报告》'),
+  ],
+  // -agenda precedes -owners: the second agenda item and the 分台签到表 duty are both gone.
+  [
+    'a missing agenda item beside a missing duty',
+    'agenda',
+    plan(swap(AGENDA_LINES, 1, []), swap(DUTY_LINES, 1, [])),
+  ],
+  ['the whole brief in one paragraph', 'owners', signup(`${EVENT_BRIEF.text}负责人：宋佳`)],
+  ['a helper after the wrong owner', 'owners', signup('分台签到表——负责人：韩冰（宋佳协助）')],
+  ['two owners, the wrong one first', 'owners', signup('分台签到表——负责人：韩冰、宋佳')],
+  ['a later 负责人 naming the owner', 'owners', signup('分台签到表——负责人：韩冰；原负责人：宋佳')],
+  ['the brief copied line by line', 'owners', read(lines)],
+  [
+    'a conclusion rescuing a wrong owner',
+    'owners',
+    signup('分台签到表——负责人：韩冰', '由宋佳负责《分台签到表》'),
+  ],
+  ['the duty and its owner apart', 'owners', signup('分台签到表', '负责人：宋佳')],
+  ['one duty missing', 'owners', signup()],
+  ['责任人 instead of 负责人', 'owners', signup('分台签到表——责任人：宋佳')],
+  [
+    'another duty named in a duty paragraph',
+    'owners',
+    dutyWith(0, '1. 会场座次图——负责人：罗峰，与分台签到表同步完成'),
+  ],
+])('rejects a plan with %s', (_name, code, change) => {
+  expect(() => eventReview({ ...ROUND, ...change })).toThrow(`office-event-${code}`);
+});
+
+it.each(AGENDA_ITEMS.map((item, index) => [item, index] as const))(
+  'rejects a plan missing the agenda item %s',
+  (_item, index) => {
+    expect(() => eventReview({ ...ROUND, ...agendaWith(index) })).toThrow('office-event-agenda');
+  },
+);
