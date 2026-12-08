@@ -62,12 +62,15 @@ try {
       const paths = bundlePatchPaths(directory, manifest.dsh?.bundle);
       return { id, patch: paths.flatMap((path) => loadOverlayPatches('dsh', path)) };
     });
+    // Docker's json-file driver stores a line over 16 KiB as partial messages, and a multibyte
+    // character cut at a split comes back as U+FFFD. Escaping every non-ASCII UTF-16 unit (each
+    // surrogate half too) keeps the line ASCII and JSON.parse yields the same values.
     process.stdout.write(JSON.stringify({
       skippedBundles: profile.skippedBundles,
       entries,
       localePatch,
       bundles,
-    }));
+    }).replace(/[\\u0080-\\uffff]/g, (unit) => '\\\\u' + unit.charCodeAt(0).toString(16).padStart(4, '0')));
   }
 } catch {
   fail();
