@@ -1490,7 +1490,7 @@ Review focus (7.4):
 Suggested fixture level: compact - bundle 内新增预设和用例；检索 Agent 的工具边界由 Docker 用例证明，文件整理的确认由三档用例证明
 Minimal mergeable slice: 8.1 单独合入（只跑 `office-data`）；8.2–8.4 各自独立
 
-Risk packs (8.1): fixture level compact（与 issue 建议一致）。不升级的理由：不碰关键路径和共享入口；单回合运行器 `runDocxTurnScenario` 和判定助手 `presetIs`、`promptTurns`、`skillLoads` 已由 7.2–7.4 建好，XLSX 的读取器 `READ_XLSX`、`xlsxEvidence` 和文件集合的 `READ_FILE_SET`、`fileSetEvidence`、`diffFileSets`（`platform/test/office-artifacts.ts`）已由 5.1 建好，本任务按符号复用，不写第二个 XLSX 读取器；R 是行为不变的原地泛化，由一行不改的纪要、报告、会务驱动测试证明（同 7.3 R 在 compact 下的做法）。selected - 测试证据（表格判定的每个断言码都有失败样例；两张季度表的行与合并结果的对应由表数据自证）、Canonicality（单回合运行器原地泛化为按用例读取新增文件，不复制一份 XLSX 版；`newDocx` 里「恰好新增一个某后缀的常规文件、其余不变」原地提取为共享助手）、工具边界（这是 7.1 之后第一个带 `tool-bash` 的专业预设，也是第一个带 `tool-jobs` 的专业预设；`skill-office` 同时带来 `office-docx` 和 `office-xlsx`，见「Skill」和 ⑧）、Skill 与规格（issue 文字和规格对 Skill 目录的说法冲突，见 Open question (8.1)）、花费（真实模型预算；有 bash 后模型可能写脚本、检查报告或开后台任务，见 ⑦⑧）、Documentation（`plugins/office-agents/README.md`、`platform/test/README.md`）；not selected - 关键路径（不触及 `images/dsh-user/`；openpyxl、pandas 由 1.1–1.2 预装，`office-libraries-fixture.ts` 已证明离线导入和合并；镜像内容随 bundle 变化，仍须由车道重建）、平台运行时代码、Public API、Schema、Config、数据迁移、`.github/workflows/`、综合办公。
+Risk packs (8.1): fixture level compact（与 issue 建议一致）。不升级的理由：不碰关键路径和共享入口；单回合运行器 `runDocxTurnScenario` 和判定助手 `presetIs`、`promptTurns`、`skillLoads` 已由 7.2–7.4 建好，XLSX 的读取器 `READ_XLSX`、`xlsxEvidence` 和文件集合的 `READ_FILE_SET`、`fileSetEvidence`、`diffFileSets`（`platform/test/office-artifacts.ts`）已由 5.1 建好，本任务按符号复用，不写第二个 XLSX 读取器；R 是行为不变的原地泛化，由一行不改的纪要、报告、会务驱动测试证明（同 7.3 R 在 compact 下的做法）。selected - 测试证据（表格判定的每个断言码都有失败样例；两张季度表的行与合并结果的对应由表数据自证）、Canonicality（单回合运行器原地泛化为按用例读取新增文件，不复制一份 XLSX 版；`newDocx` 里「恰好新增一个某后缀的常规文件、其余不变」原地提取为共享助手）、工具边界（这是 7.1 之后第一个带 `tool-bash` 的专业预设，也是第一个带 `tool-jobs` 的专业预设；`skill-office` 同时带来 `office-docx` 和 `office-xlsx`，见「Skill」和 ⑧）、Skill 与规格（issue 文字和规格对 Skill 目录的说法冲突，按规格，见 Decisions (8.1)）、花费（真实模型预算；有 bash 后模型可能写脚本、检查报告或开后台任务，见 ⑦⑧）、Documentation（`plugins/office-agents/README.md`、`platform/test/README.md`）；not selected - 关键路径（不触及 `images/dsh-user/`；openpyxl、pandas 由 1.1–1.2 预装，`office-libraries-fixture.ts` 已证明离线导入和合并；镜像内容随 bundle 变化，仍须由车道重建）、平台运行时代码、Public API、Schema、Config、数据迁移、`.github/workflows/`、综合办公。
 Governing invariant (8.1): 新实例里 `office-data`（表格与数据分析，版本 `1.0.0`）是健康、非默认的原生预设。它实际生效的工具含 `bash`、`read`、`write`、`edit`、`job_output`、`job_list`、`job_kill`、`skill`、`present`，不含 `build_docx`、`load_workspace_dependencies`、联网搜索和网页抓取（宿主层的知识库工具不在此列）；`skills/list` 含 `office-xlsx`；观察器报告它的名称、版本、启用状态、人设哈希，报告的 Skill 为 `office-xlsx`，判定逐项核对。员工手动选它，把 `一季度.xlsx`、`二季度.xlsx` 合并成 `上半年.xlsx` 并加一张按部门汇总的柱状图，一个回合结束时必须同时满足：
 
 - `/data/work` 与事前相比恰好多出 `上半年.xlsx` 一个常规文件，其余不变，包括两张季度表（同一次运行里事前、事后的 sha256 相同）；
@@ -1508,7 +1508,7 @@ Build shape (8.1):
   - `RETAINED_TOOLS` 的新行为 `['bash', 'read', 'write', 'edit', 'job_output', 'job_list', 'job_kill', 'skill', 'present']`。与 general、writer 不同，三个 `job_*` 列为必须出现：规格要求「后台任务」，缺 `tool-jobs` 行的预设必须失败。三个名字取自 DSH 0.2.1 上观察到的办公工具（`office-preset-oracle.integration.test.ts:14-26`）。
   - `EXCLUDED_TOOLS` 的新行为 `['build_docx', 'load_workspace_dependencies']`。后者把设计决定 2「这些预设不挂该工具」（`design.md:67`）变成判定；名字取自参考仓库的 `tool-workspace-dependencies`，按开发说明 1 不算证明，C 的车道在观察到的 `toolNames` 里核对它确实不出现。
   - 联网工具由现有的无联网检查对每个预设判定，不加新代码。
-- Skill（默认按规格，待父会话确认，见 Open question (8.1)）：只挂 `skill-office`，`OFFICE_SKILLS` 为 `['office-xlsx']`，不新建 `skills/office-data/`，清单 `skillDirs` 为 `[]`，`skill-filesystem` 行保留、`customSkillDirs` 为 `[]`。
+- Skill（已定，见 Decisions (8.1)）：只挂 `skill-office`，`OFFICE_SKILLS` 为 `['office-xlsx']`，不新建 `skills/office-data/`，清单 `skillDirs` 为 `[]`，`skill-filesystem` 行保留、`customSkillDirs` 为 `[]`。
   - 依据：规格要求 Skills 与分析第 4 节一致（`specs/office-agents/spec.md:36`），分析给表格列的 Skill 只有 `office-xlsx`（`docs/DSH_Enterprise_Architecture_Analysis.md:271`）；7.2、7.4 按这条不挂分析没有列的 Skill。`office-xlsx` 是发布版 Skill，经 `skill-office` 行交付，同 7.1、7.3 挂 `office-docx` 的方式。
   - 保留 `skill-filesystem` 行而不是去掉它：每个现有办公预设都有这一行，README（`plugins/office-agents/README.md:37`）承诺普通的用户和项目 Skill 发现照旧；参考仓库的 `skill-filesystem` 在自定义目录之外还扫描项目和用户目录（`packages/skill/skill-filesystem/src/index.ts` 的 `Config`，不算证明）。去掉这一行可能连带去掉这两类发现，空列表不会。发布版接受空的 `customSkillDirs`、预设不 broken，由 C 的车道证明（⑧）。
   - 空的 `skillDirs` 和空的 `customSkillDirs` 已被现有代码接受：`agents.test.js:211-241` 允许空列表，并要求 `customSkillDirs` 逐项等于 `skillDirs`（都为空即相等）；`managed-policy-bundle-read.ts:63-69,96` 读到这一行时要求它有 `config`、`customSkillDirs` 是数组，再只要求某个预设带 Skill 目录表达式（`some`），空列表的行返回假而不失败；`catalog-check.mjs agents` 不读 `skillDirs`；`scripts/`、`images/dsh-user/` 下没有别的读取方。
@@ -1558,7 +1558,7 @@ Build shape (8.1):
     - 允许：行任意顺序、列任意顺序、多出列（如「来源」）、同表右侧另放较短的汇总表（第 1 行重复的 `部门` 取第一次出现）、尾部的空行。
     - 拒绝：标题行在表头之上、第二张表的表头被当作数据行、丢列、去重、相加、合计行、金额写成文本 `'1200'`。`READ_XLSX` 的 JSON 里 `1200.0` 与 `1200` 是同一个 JS 数，不区分。
     - 行判定先于图表判定：两者都不满足时报 `-rows`。
-  - 图表类型（本块的默认，待父会话确认，见 Open question (8.1) 第二项）：要求柱状图，比规格检查列的「图表部件存在且被引用」（`spec.md:221`）严。理由：场景的 WHEN 和 issue 都要求柱状图，只判存在会让折线图、饼图通过。`bar3DChart` 也是柱状图，接受。`barDir` 不区分横竖（读取器不读它）。
+  - 图表类型（已定，见 Decisions (8.1)）：要求柱状图，比规格检查列的「图表部件存在且被引用」（`spec.md:221`）严。理由：场景的 WHEN 和 issue 都要求柱状图，只判存在会让折线图、饼图通过。`bar3DChart` 也是柱状图，接受。`barDir` 不区分横竖（读取器不读它）。
   - 返回值：Skill 加载名单、`workbook`（`上半年.xlsx`）、全部表名、明细表名、明细数据行数、每个被引用图表的表名、部件和 `kinds`。不返回单元格值和回答文字（基线 F6）。
 - 拆分：本块作为 docs-only fixture PR 先合入（`Refs #795`），实现分四个 PR：R「单回合运行器按用例读取」、B1「季度表种子」、B2「表格判定」，都是 `Refs #795`；C「表格与数据分析 Agent」，`Closes #795`。issue 的 PR Boundary 写的是一个 PR，以本条为准。
   - 比 #794 多一个 R：运行器改名和 `newFile` 提取约 95 行，放进 B1、B2 或 C 任一个都会接近或超过 400（证据 ⑨）。先例是 7.3 的 R。
@@ -1618,14 +1618,10 @@ Build shape (8.1):
   - 纪要、报告、会务判定的断言码、顺序、返回值和证据 JSON 的形状；三者驱动测试的脚本序列、等待标签和截图名。
   - `newDocx`、`builtDocx` 的断言码和返回值，以及经 `newDocx` 的校对第二轮判定 `proofreadCopy` 的断言码和返回值；`officeArtifactsReadback`；`MODEL_SELECTION_MESSAGES`。
 
-Open question (8.1)，交父会话：
+Decisions (8.1)，已定（parent, 2026-12-08）：
 
-- Skill 目录：issue 写「只挂 `skills/office-data/`」，PR Boundary 也列了 Skill 目录；规格要求 Skills 与分析一致（`spec.md:36`），分析只列 `office-xlsx`（`:271`），7.2、7.4 按字面执行。两者不能同时成立：git 不能提交空目录，有目录就必须有一个分析没有列的项目 Skill。本块按规格写（R、B1、B2 不受影响，C 开工前要确认）。若改按 issue，C 的变化是：
-  - 新建 `skills/office-data/<name>/SKILL.md`（名字由父会话定，内容是本块人设里的合并与出图规则），`skill-filesystem` 的 `customSkillDirs` 只指向 `'skills/office-data'`，`skillDirs` 为 `["skills/office-data"]`；
-  - `OFFICE_SKILLS` 为 `['office-xlsx', <name>]`，判定要求两者都加载；Docker 表和 README 同步；
-  - 这是对规格的偏离，记入 `agent-table-deviations`；8.2 会遇到同一问题（分析只列 `office-pptx`）；
-  - C 约多 50 行，按校准约 320 行，仍不到 400。
-- 图表类型：本块要求柱状图，比规格检查列严（见判定）。父会话不同意时，B2 合入前去掉 `-bar` 和它的样例，约少 15 行。
+- Skill 目录：按规格，不按 issue 文字。`office-data` 只挂 `skill-office`，`OFFICE_SKILLS` 为 `['office-xlsx']`，不新建 `skills/office-data/`，清单 `skillDirs` 为 `[]`，`skill-filesystem` 行保留、`customSkillDirs` 为 `[]`。理由：规格以 MUST 要求 Skills 与分析第 4 节一致（`spec.md:36`），分析只列 `office-xlsx`（`docs/DSH_Enterprise_Architecture_Analysis.md:271`）；issue 的「只挂 `skills/office-data/`」是对 design 决定 4（`design.md:71`「每个专业 Agent 的 `customSkillDirs` 只指向 `skills/<agent-id>/`」）的转述，该决定约束的是项目 Skill 放在哪里，本 Agent 没有项目 Skill，不需要目录；按 issue 做就得加一个分析没有列的 Skill，违反 MUST。C 的 PR 描述写明这一偏离 issue 文字的理由。8.2（`office-pptx`）同理。
+- 图表类型：要求柱状图（`barChart` 或 `bar3DChart`），失败码 `office-data-bar`。理由：任务 8.1 原文「出柱状图」和场景的 WHEN 都要求柱状图，规格检查列（`spec.md:221`）的「图表部件存在且被引用」是下限，不是上限。
 
 Required evidence (8.1):
 
@@ -1721,7 +1717,6 @@ Required evidence (8.1):
   | B2  | `dataReview`、行判定与输入类型约 55；测试的构造约 80，样例约 110，返回值约 8                                                                                                                                           | 约 253 | 约 280–300 |
   | C   | `cordis.patch.yml` 约 32；`agents.json` 约 9；`agents.test.js` 约 9；表约 6，判定测试约 35；登记约 5；Docker 表约 1；`DATA_TURN` 约 12；驱动测试约 75；文本检查约 6；插件 README 约 16；`platform/test/README.md` 约 2 | 约 208 | 约 245–260 |
   - B2 离 400 最近，仍有约 100 行余量。超出时停下报告，备用拆法（由父会话决定）：把图表两条判定和它们的样例移到 C 之前单独的 B3。
-  - Open question 改按 issue 时，C 约多 50 行，按校准约 300–320。
   - git 没把运行器识别为重命名时，R 只多出新文件超出改动的部分（约 60 行），仍不到 400。
   - 本块所在的 docs-only PR：docs-only 豁免只免 Docker 证据，行数仍按 400 行计，本块不到 400。
 
