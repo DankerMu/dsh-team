@@ -1,6 +1,3 @@
-import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
@@ -23,7 +20,6 @@ import type {
 } from '../../scripts/probe-mapped-host.mjs';
 import type { DockerCommand } from './docker-command.ts';
 import type { UserImageLifecycle } from './user-image-fixture.ts';
-import { isolatedBrowserRuntime, rescueChrome } from '../../scripts/probe-browser-runtime.mjs';
 import type { BrowserRuntime } from '../../scripts/probe-browser-runtime.mjs';
 import { createWebNetwork, runWebStartup, webAddress } from './web-startup-fixture.ts';
 import type { WebNetwork, WebStartedHook } from './web-startup-fixture.ts';
@@ -34,53 +30,33 @@ import {
 } from '../src/orchestrator/index.ts';
 import { rejectPluginFailures } from './plugin-failure-markers.ts';
 import {
-  createManagedPolicyEvidence,
   managedPolicyEvidenceRoot,
   recordBrowserObservation,
   type ManagedPolicyEvidence,
-  type ManagedPolicyStage,
 } from './managed-policy-evidence.ts';
 import {
   assertManagedPolicyRuntime,
-  assertRuntimeRejected,
-  controlEmployeePolicyFailure,
-  liveCopyReenablesPersonalModels,
-  parseManagedPolicyRuntime,
   SHIPPED_PRESET_IDS,
   RETAINED_TOOLS,
   type ManagedPolicyRuntimeExpectation,
 } from './managed-policy-oracle.ts';
-import {
-  customOfficeInsert,
-  employeeHomePatch,
-  PROFILE_ROWS_READ,
-} from './managed-policy-employee-edit.ts';
-import { createProfileRecorder, PROFILE_EDITOR_SERIALIZATION } from './managed-policy-profile.ts';
+import { PROFILE_ROWS_READ } from './managed-policy-employee-edit.ts';
 import type { ProfileRecorder } from './managed-policy-profile.ts';
 import { MANAGED_BOOT_ROSTER } from './managed-boot-roster.ts';
-import { OFFICE_AGENTS, loaderExpression, proveBundleRead } from './managed-policy-bundle-read.ts';
+import { OFFICE_AGENTS } from './managed-policy-bundle-read.ts';
 
 const USER_ID = 'managedpol01';
 const MANAGED_ADDRESS = 'http://127.0.0.1:9/v1';
-const ALT_ADDRESS = 'http://127.0.0.1:8/v1';
 const HOSTNAME = 'dsh-team-managed.invalid';
-const CUSTOM_PRESET_ID = 'custom-office';
 const OBSERVER_ID = 'dsh-team-managed-policy-observer';
 export const OBSERVER_MARK = 'DSH_TEAM_MANAGED_POLICY_OBSERVATION';
-const INVALID = 'Invalid managed policy runtime observation';
-const API_KEY_ENV = 'DMXAPI_KEY';
-const API_KEY_VALUE = 'test-owned-nonsecret';
-const CANONICAL_SEED =
-  '/opt/dsh-team/profile-seed/web/node_modules/@dsh-team/zh-locale/cordis.patch.yml';
-const LIVE_PATCH = '/data/home/profiles/web/node_modules/@dsh-team/zh-locale/cordis.patch.yml';
-const PROFILE_PATCH = '/data/home/profiles/web/cordis.patch.yml';
-const HOME_PATCH = '/data/home/cordis.patch.yml';
+export const INVALID = 'Invalid managed policy runtime observation';
+export const API_KEY_ENV = 'DMXAPI_KEY';
+export const API_KEY_VALUE = 'test-owned-nonsecret';
 const OBSERVER_PATH = '/data/home/profiles/web/node_modules/@dsh-team/managed-policy-observer.js';
-const STATE_MARKER = '/data/home/dsh-team-user-state.txt';
-const STATE_MARKER_BODY = 'keep-across-restart\n';
-const CUSTOM_DESCRIPTION = 'brief-zh';
+export const STATE_MARKER = '/data/home/dsh-team-user-state.txt';
+export const STATE_MARKER_BODY = 'keep-across-restart\n';
 const WORKSPACE_PATH = '/data/work';
-const TAMPERED_LIVE = '- id: ui-settings-models\n  disabled: false\n';
 // The generated overlay's yolo default, observed through the managed execution service.
 const MANAGED_YOLO_PERMISSIONS = { managedPermissions: true, defaultPreset: 'danger-full-access' };
 /**
@@ -91,12 +67,10 @@ function knowledgeBaseLoaded(network: WebNetwork) {
   const platformUrl = `http://${instanceAddressLayout(network.subnet).platform}:8080`;
   return { present: true, enabled: true, fiberState: 2, config: { platformUrl } };
 }
-const EMPLOYEE_HOME = employeeHomePatch(API_KEY_ENV, ALT_ADDRESS);
-const CUSTOM_INSERT = customOfficeInsert(CUSTOM_PRESET_ID);
 const OBSERVER_INSERT = { id: OBSERVER_ID, name: OBSERVER_PATH };
 
 /** Migration-5 settings: web tools off, DSH default sources, probe on, every manageable entry `employee`. */
-const MIGRATION_OVERLAY_SETTINGS = {
+export const MIGRATION_OVERLAY_SETTINGS = {
   webToolsEnabled: false,
   pluginRegistries: ['https://registry.npmjs.org/', 'https://registry.npmmirror.com/'],
   registryProbeEnabled: true,
@@ -124,18 +98,7 @@ export const MANAGED_POLICY_EXPECTED: ManagedPolicyRuntimeExpectation = {
   ...OFFICE_AGENTS,
 };
 
-const RESTART_EXPECTED: ManagedPolicyRuntimeExpectation = {
-  ...MANAGED_POLICY_EXPECTED,
-  presetIds: [...SHIPPED_PRESET_IDS, CUSTOM_PRESET_ID],
-  descriptions: { [CUSTOM_PRESET_ID]: CUSTOM_DESCRIPTION },
-  readLimits: { [CUSTOM_PRESET_ID]: 500 },
-  retainedTools: {
-    ...RETAINED_TOOLS,
-    [CUSTOM_PRESET_ID]: ['read', 'present', 'plugin_manager'],
-  },
-};
-
-function docker(command: DockerCommand, args: readonly string[], timeout = 30_000): string {
+export function docker(command: DockerCommand, args: readonly string[], timeout = 30_000): string {
   const result = command(args, timeout);
   if (result.error !== undefined || result.status !== 0) {
     throw new Error('Web Docker operation failed');
@@ -228,11 +191,7 @@ export function execScript(
   return stdout;
 }
 
-function hashBytes(value: string): string {
-  return createHash('sha256').update(value).digest('hex');
-}
-
-function parseJsonRecord(text: string): Record<string, unknown> {
+export function parseJsonRecord(text: string): Record<string, unknown> {
   let value: unknown;
   try {
     value = JSON.parse(text);
@@ -246,7 +205,7 @@ function parseJsonRecord(text: string): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-function requireStringField(record: Record<string, unknown>, key: string): string {
+export function requireStringField(record: Record<string, unknown>, key: string): string {
   const value = record[key];
   if (typeof value !== 'string') throw new Error(INVALID);
   return value;
@@ -260,12 +219,6 @@ function requirePort(record: Record<string, unknown>): number {
   return value;
 }
 
-function repositoryCanonicalHash(): string {
-  return hashBytes(
-    readFileSync(new URL('../../plugins/zh-locale/cordis.patch.yml', import.meta.url), 'utf8'),
-  );
-}
-
 export function installObserverScript(plugin: string): string {
   return `${PROFILE_ROWS_READ}
 import { mkdirSync } from 'node:fs';
@@ -275,55 +228,6 @@ writeFileSync(${JSON.stringify(STATE_MARKER)}, ${JSON.stringify(STATE_MARKER_BOD
 parsed.push({ insert: [${JSON.stringify(OBSERVER_INSERT)}] });
 writeFileSync(profile, dump(parsed, { lineWidth: -1 }));
 process.stdout.write(JSON.stringify({ installed: true }));
-`;
-}
-
-function seedHashScript(): string {
-  return `
-import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-const digest = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
-process.stdout.write(JSON.stringify({
-  seed: digest(${JSON.stringify(CANONICAL_SEED)}),
-  live: digest(${JSON.stringify(LIVE_PATCH)}),
-}));
-`;
-}
-
-function editAfterStopScript(): string {
-  return `${PROFILE_ROWS_READ}
-const home = ${JSON.stringify(HOME_PATCH)};
-const live = ${JSON.stringify(LIVE_PATCH)};
-const seed = readFileSync(${JSON.stringify(CANONICAL_SEED)}, 'utf8');
-writeFileSync(home, ${JSON.stringify(EMPLOYEE_HOME)});
-parsed.push({ insert: [${JSON.stringify(CUSTOM_INSERT)}] });
-const bytes = dump(parsed, { lineWidth: -1 });
-${PROFILE_EDITOR_SERIALIZATION}
-writeFileSync(profile, serializedProfile);
-writeFileSync(live, ${JSON.stringify(TAMPERED_LIVE)});
-process.stdout.write(JSON.stringify({
-  home: readFileSync(home, 'utf8'),
-  live: readFileSync(live, 'utf8'),
-  profile: readFileSync(profile, 'utf8'),
-  seed,
-  marker: readFileSync(${JSON.stringify(STATE_MARKER)}, 'utf8'),
-}));
-`;
-}
-
-function hashAfterEditScript(): string {
-  return `
-import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-const digest = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
-process.stdout.write(JSON.stringify({
-  seed: digest(${JSON.stringify(CANONICAL_SEED)}),
-  live: digest(${JSON.stringify(LIVE_PATCH)}),
-  home: readFileSync(${JSON.stringify(HOME_PATCH)}, 'utf8'),
-  liveBytes: readFileSync(${JSON.stringify(LIVE_PATCH)}, 'utf8'),
-  profile: readFileSync(${JSON.stringify(PROFILE_PATCH)}, 'utf8'),
-  marker: readFileSync(${JSON.stringify(STATE_MARKER)}, 'utf8'),
-}));
 `;
 }
 
@@ -341,7 +245,7 @@ export async function collectComposition(
 }
 
 /** A written overlay and the registries it was generated from, which also set the start's env. */
-interface PublishedOverlay {
+export interface PublishedOverlay {
   path: string;
   pluginRegistries: readonly string[];
 }
@@ -376,19 +280,6 @@ export async function publishOverlay(
   return { path, pluginRegistries: overlay.pluginRegistries };
 }
 
-/** The control's settings stay the migration-5 ones; only its overlay drops the managed policy. */
-async function publishTransportOverlay(
-  directory: string,
-  network: WebNetwork,
-): Promise<PublishedOverlay> {
-  const path = await writeManagedConfig(
-    directory,
-    'managedctrl1',
-    JSON.stringify([{ id: 'webserver', config: { host: webAddress(network), port: 3080 } }]),
-  );
-  return { path, pluginRegistries: MIGRATION_OVERLAY_SETTINGS.pluginRegistries };
-}
-
 function parseObservation(text: string): unknown {
   const marker = new RegExp(`^${OBSERVER_MARK}(.+)$`, 'gm');
   let last: string | undefined;
@@ -421,31 +312,11 @@ export async function waitObservation(
   }
 }
 
-function adapterPresetIds(composition: ManagedComposition): string[] {
-  return composition.presets.map((preset) =>
-    typeof preset.config.id === 'string' ? preset.config.id : preset.id,
-  );
-}
-
-function sameSet(left: readonly string[], right: readonly string[]): boolean {
+export function sameSet(left: readonly string[], right: readonly string[]): boolean {
   return (
     left.length === right.length &&
     [...left].sort().every((value, index) => value === [...right].sort()[index])
   );
-}
-
-function inertReadLimit(composition: ManagedComposition, id: string): unknown {
-  const preset = composition.presets.find((entry) => entry.id === id || entry.config.id === id);
-  const config = preset?.config.plugins.find((entry) => entry.id === 'tool-fs')?.config;
-  if (
-    typeof config !== 'object' ||
-    config === null ||
-    Array.isArray(config) ||
-    !('readLimit' in config)
-  ) {
-    return undefined;
-  }
-  return config.readLimit;
 }
 
 async function bindWorkWorkspace(
@@ -528,7 +399,7 @@ export async function qualifyHostSession(
   return { origin, cookie, workspace };
 }
 
-async function startWeb(
+export async function startWeb(
   lifecycle: UserImageLifecycle,
   name: string,
   overlay: PublishedOverlay,
@@ -602,41 +473,6 @@ async function startWeb(
   return { hostPort, observation, browser: browserResult };
 }
 
-async function prepareState(
-  lifecycle: UserImageLifecycle,
-  plugin: string,
-): Promise<{
-  composition: ManagedComposition;
-  overlay: PublishedOverlay;
-  network: WebNetwork;
-  seedHash: string;
-}> {
-  mkdirSync(lifecycle.overlayDirectory, { recursive: true });
-  execScript(lifecycle, `dsh-team-test-${lifecycle.runId}-observer`, installObserverScript(plugin));
-  const hashes = parseJsonRecord(
-    execScript(lifecycle, `dsh-team-test-${lifecycle.runId}-seed`, seedHashScript()),
-  );
-  const seedHash = requireStringField(hashes, 'seed');
-  if (seedHash !== repositoryCanonicalHash() || seedHash !== requireStringField(hashes, 'live')) {
-    throw new Error(INVALID);
-  }
-  const composition = await collectComposition(lifecycle, `dsh-team-test-${lifecycle.runId}-read`);
-  if (!sameSet(adapterPresetIds(composition), SHIPPED_PRESET_IDS)) throw new Error(INVALID);
-  await proveBundleRead(
-    lifecycle,
-    (name, script) => execScript(lifecycle, name, script),
-    `dsh-team-test-${lifecycle.runId}`,
-  );
-  const network = lifecycleWebNetwork(lifecycle, 'start');
-  const overlay = await publishOverlay(
-    lifecycle.overlayDirectory,
-    composition,
-    API_KEY_VALUE.trim() !== '',
-    network,
-  );
-  return { composition, overlay, network, seedHash };
-}
-
 /**
  * Every delivered plugin loaded (#393): DSH 0.2.1 skips an incompatible bundle, disables an inserted
  * row or leaves an optional entry inactive and still boots (see `rejectPluginFailures`).
@@ -706,163 +542,4 @@ export async function acceptManaged(
     screenshot,
     browser: started.browser,
   };
-}
-
-async function editThenControl(
-  lifecycle: UserImageLifecycle,
-  startName: string,
-  remaining: () => number,
-  seedHash: string,
-  evidence: ManagedPolicyEvidence,
-  profiles: ProfileRecorder,
-): Promise<{ home: string; live: string; profile: string }> {
-  docker(lifecycle.command, ['stop', startName]);
-  profiles.capture('start-stopped');
-  const edited = parseJsonRecord(
-    execScript(lifecycle, `dsh-team-test-${lifecycle.runId}-edit`, editAfterStopScript()),
-  );
-  profiles.capture('employee-edited', requireStringField(edited, 'profile'));
-  if (requireStringField(edited, 'marker') !== STATE_MARKER_BODY) throw new Error(INVALID);
-  if (hashBytes(requireStringField(edited, 'seed')) !== seedHash) throw new Error(INVALID);
-  const home = requireStringField(edited, 'home');
-  const live = requireStringField(edited, 'live');
-  const profile = requireStringField(edited, 'profile');
-  if (home !== EMPLOYEE_HOME || live !== TAMPERED_LIVE) throw new Error(INVALID);
-  if (!profile.includes(CUSTOM_PRESET_ID)) throw new Error(INVALID);
-  const controlNetwork = lifecycleWebNetwork(lifecycle, 'control');
-  const transportOverlay = await publishTransportOverlay(
-    lifecycle.overlayDirectory,
-    controlNetwork,
-  );
-  const controlName = `dsh-team-test-${lifecycle.runId}-control`;
-  const control = await startWeb(
-    lifecycle,
-    controlName,
-    transportOverlay,
-    controlNetwork,
-    remaining,
-    evidence,
-    'control',
-    profiles,
-  );
-  const controlObserved = parseManagedPolicyRuntime(control.observation);
-  const failure = controlEmployeePolicyFailure(controlObserved, ALT_ADDRESS, 'alpha');
-  if (failure !== undefined) throw new Error(`${INVALID}: control/${failure}`);
-  assertRuntimeRejected(control.observation, RESTART_EXPECTED);
-  docker(lifecycle.command, ['stop', controlName]);
-  profiles.capture('control-stopped');
-  return { home, live, profile };
-}
-
-function proveRestartHashes(
-  lifecycle: UserImageLifecycle,
-  seedHash: string,
-  home: string,
-  live: string,
-  profile: string,
-  profiles: ProfileRecorder,
-): void {
-  const hashes = parseJsonRecord(
-    execScript(lifecycle, `dsh-team-test-${lifecycle.runId}-hash`, hashAfterEditScript()),
-  );
-  profiles.capture('final-hash', requireStringField(hashes, 'profile'));
-  if (requireStringField(hashes, 'seed') !== seedHash) throw new Error(INVALID);
-  if (requireStringField(hashes, 'home') !== home) throw new Error(INVALID);
-  if (requireStringField(hashes, 'liveBytes') !== live) throw new Error(INVALID);
-  if (requireStringField(hashes, 'profile') !== profile) throw new Error(INVALID);
-  if (requireStringField(hashes, 'marker') !== STATE_MARKER_BODY) throw new Error(INVALID);
-  if (requireStringField(hashes, 'live') === seedHash) throw new Error(INVALID);
-}
-
-export async function runManagedPolicyScenario(lifecycle: UserImageLifecycle): Promise<string> {
-  const evidence = createManagedPolicyEvidence(lifecycle);
-  const profiles = createProfileRecorder(
-    (phase, script) =>
-      execScript(lifecycle, `dsh-team-test-${lifecycle.runId}-profile-${phase}`, script),
-    evidence,
-  );
-  let work: string | undefined;
-  let failedStage: ManagedPolicyStage | undefined;
-  try {
-    const runtime = isolatedBrowserRuntime(lifecycle.runId);
-    work = mkdtempSync(join(tmpdir(), 'dsh-team-managed-policy-'));
-    const startedAt = Date.now();
-    const remaining = (): number => Math.max(1, 180_000 - (Date.now() - startedAt));
-    const plugin = readFileSync(new URL('./managed-policy-observer.js', import.meta.url), 'utf8');
-    const prepared = await prepareState(lifecycle, plugin);
-    profiles.capture('prepared');
-    const startName = `dsh-team-test-${lifecycle.runId}-start`;
-    failedStage = 'start';
-    const start = await acceptManaged(
-      lifecycle,
-      prepared.overlay,
-      prepared.network,
-      remaining,
-      runtime,
-      work,
-      evidence,
-      profiles,
-      MANAGED_POLICY_EXPECTED,
-      'start',
-    );
-    failedStage = 'control';
-    const edited = await editThenControl(
-      lifecycle,
-      startName,
-      remaining,
-      prepared.seedHash,
-      evidence,
-      profiles,
-    );
-    evidence.record({ controlRejected: true });
-    failedStage = 'restart';
-    const changed = await collectComposition(lifecycle, `dsh-team-test-${lifecycle.runId}-reread`);
-    profiles.capture('recompose-read');
-    if (!sameSet(adapterPresetIds(changed), RESTART_EXPECTED.presetIds)) throw new Error(INVALID);
-    if (loaderExpression(inertReadLimit(changed, CUSTOM_PRESET_ID)) !== '250 + 250') {
-      throw new Error(INVALID);
-    }
-    const restartNetwork = lifecycleWebNetwork(lifecycle, 'restart');
-    const nextOverlay = await publishOverlay(
-      lifecycle.overlayDirectory,
-      changed,
-      API_KEY_VALUE.trim() !== '',
-      restartNetwork,
-    );
-    profiles.capture('recompose-published');
-    await acceptManaged(
-      lifecycle,
-      nextOverlay,
-      restartNetwork,
-      remaining,
-      runtime,
-      work,
-      evidence,
-      profiles,
-      RESTART_EXPECTED,
-      'restart',
-    );
-    if (liveCopyReenablesPersonalModels(start.browser)) {
-      throw new Error(INVALID);
-    }
-    failedStage = 'hash';
-    proveRestartHashes(
-      lifecycle,
-      prepared.seedHash,
-      edited.home,
-      edited.live,
-      edited.profile,
-      profiles,
-    );
-    return evidence.finish();
-  } catch (error) {
-    evidence.fail(failedStage);
-    throw error;
-  } finally {
-    if (work !== undefined) {
-      await rescueChrome(join(work, 'chrome-start.receipt.json'));
-      await rescueChrome(join(work, 'chrome-restart.receipt.json'));
-      rmSync(work, { recursive: true, force: true });
-    }
-  }
 }
