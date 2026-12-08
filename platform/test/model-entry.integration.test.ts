@@ -90,6 +90,8 @@ it('selects every case without ids and returns a valid selection unchanged', () 
   expect(selectModelAgents(minutes)).toBe(minutes);
   const report = ['office-report'];
   expect(selectModelAgents(report)).toBe(report);
+  const event = ['office-event'];
+  expect(selectModelAgents(event)).toBe(event);
 });
 
 it.each([[''], ['office-unknown'], ['plugins/office-agents']])(
