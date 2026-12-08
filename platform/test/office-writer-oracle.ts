@@ -196,7 +196,7 @@ export function ownedDuties(
 }
 
 /** Exactly one new regular file ending in `suffix` and nothing else changed, else `code`; returns its entry. */
-function newFile(input: { before: unknown; after: unknown }, suffix: string, code: string) {
+export function newFile(input: { before: unknown; after: unknown }, suffix: string, code: string) {
   const { added, removed, changed } = diffFileSets(input.before, input.after);
   const entry = fileSetEvidence(input.after).entries.find((found) => found.path === added[0]);
   assert(

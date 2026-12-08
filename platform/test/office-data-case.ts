@@ -1,4 +1,8 @@
+import assert from 'node:assert/strict';
+import { skillLoads } from './native-history.ts';
+import { fileSetEvidence, xlsxEvidence } from './office-artifacts.ts';
 import { closedWriteScript } from './office-docx-fixture.ts';
+import { newFile, presetIs, promptTurns } from './office-writer-oracle.ts';
 
 /** The columns of both quarter tables, in order. */
 export const QUARTER_HEADER: readonly string[] = ['季度', '部门', '项目', '金额'];
@@ -63,3 +67,72 @@ except FileExistsError:
 /** A `closedWriteScript` creating `path` as a workbook of `quarter`'s one sheet: header, then rows. */
 export const quarterWriteScript = (quarter: Quarter, path: string) =>
   closedWriteScript(writeQuarter(quarter), path);
+
+interface DataRound {
+  records: readonly unknown[];
+  cursor: number;
+  hasMore: boolean;
+  prompt: string;
+  before: unknown;
+  after: unknown;
+  /** The READ_XLSX reading of the one added file; `undefined` when not exactly one was added. */
+  merged: unknown;
+}
+
+const WORKBOOK = '上半年.xlsx';
+const BARS: readonly string[] = ['barChart', 'bar3DChart'];
+const key = (row: readonly unknown[]) => JSON.stringify(row);
+const UNION = key(QUARTERS.flatMap((quarter) => quarter.rows.map(key)).sort());
+
+function mergedBook(value: unknown) {
+  try {
+    return xlsxEvidence(value);
+  } catch {
+    return assert.fail('office-data-xlsx');
+  }
+}
+
+// The rows below a first-row header holding every QUARTER_HEADER name, projected onto those
+// columns by name (first occurrence), all-empty projections dropped; none without such a header.
+function detailRows([header = [], ...data]: readonly (readonly unknown[])[]) {
+  const columns = QUARTER_HEADER.map((name) => header.indexOf(name));
+  if (columns.includes(-1)) return undefined;
+  return data
+    .map((row) => columns.map((column) => row[column]))
+    .filter((row) => row.some((cell) => cell !== null));
+}
+
+/**
+ * One turn of the data preset: `office-xlsx` loaded, both seeds untouched, exactly one new
+ * 上半年.xlsx with a sheet holding the two quarters' rows under their header, and a drawn bar
+ * chart. Returns names, counts and chart kinds, no cell value or answer text.
+ */
+export function dataReview(input: DataRound) {
+  presetIs(input, 'office-data', 'office-data-preset');
+  const events = promptTurns(input, [input.prompt], 'office-data-turn');
+  const skills = skillLoads(events);
+  assert(skills.includes('office-xlsx'), 'office-data-skill');
+  const seeded = fileSetEvidence(input.before).entries;
+  const seeds = QUARTERS.map(({ path }) => seeded.find((entry) => entry.path === path));
+  assert(
+    seeds.every((entry) => entry?.kind === 'file'),
+    'office-data-seeds',
+  );
+  const { path } = newFile(input, '.xlsx', 'office-data-workspace');
+  assert(path === WORKBOOK, 'office-data-workspace');
+  const book = mergedBook(input.merged);
+  assert(book.path === `/data/work/${WORKBOOK}`, 'office-data-xlsx');
+  const details = book.sheets.map(({ name, rows }) => ({ name, rows: detailRows(rows) }));
+  const detail = details.find(({ rows }) => rows && key(rows.map(key).sort()) === UNION);
+  assert(detail?.rows, 'office-data-rows');
+  const charts = book.sheets.flatMap(({ name, charts: drawn }) =>
+    drawn.map(({ part, kinds }) => ({ sheet: name, part, kinds })),
+  );
+  assert(charts.length > 0, 'office-data-chart');
+  assert(
+    charts.some(({ kinds }) => kinds.some((kind) => BARS.includes(kind))),
+    'office-data-bar',
+  );
+  const sheets = book.sheets.map(({ name }) => name);
+  return { skills, workbook: path, sheets, detail: detail.name, rows: detail.rows.length, charts };
+}
