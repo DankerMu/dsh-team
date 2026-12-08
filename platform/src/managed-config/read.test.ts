@@ -115,7 +115,7 @@ async function composeThroughHelperLog(observed: {
     writeFileSync(join(boot, 'package.json'), '{"type":"module","main":"index.js"}');
     writeFileSync(
       join(boot, 'index.js'),
-      `const observed = ${JSON.stringify({ ...observed, localePatch: CANONICAL_LOCALE_PATCH })};
+      `const observed = ${JSON.stringify({ ...observed, localePatch: ZH_LOCALE_PATCH })};
 export const loadProfileDirectory = () => ({ skippedBundles: observed.skippedBundles, layers: [], patches: [] });
 export const composeEntries = () => observed.entries;
 export const loadOptionalPatches = () => null;
@@ -138,14 +138,14 @@ export const bundlePatchPaths = () => [];
   }
 }
 
-// Over three 16 KiB parts of 3-byte CJK, so some cut lands inside a character; astral pairs and
-// units below U+1000, whose escapes need zero padding.
+// Over three 16 KiB parts of 3-byte CJK, so some cut lands inside a character; astral pairs,
+// units below U+1000 (whose escapes need zero padding) and the range ends U+0080 and U+FF1F.
 const PERSONA_PRESET: ManagedConfigInput['presets'][number] = {
   id: 'preset-office-report',
   name: PRESET_NAME,
   config: {
     id: 'office-report',
-    title: '报告 · é \u{20BB7}',
+    title: '报告 · é \u0080？ \u{20BB7}',
     plugins: [
       {
         id: 'persona',
@@ -155,6 +155,12 @@ const PERSONA_PRESET: ManagedConfigInput['presets'][number] = {
     ],
   },
 };
+
+// Non-ASCII outside the entries too: the locale rows travel in the same line.
+const ZH_LOCALE_PATCH: ManagedConfigInput['localePatch'] = [
+  ...CANONICAL_LOCALE_PATCH,
+  { id: 'zh-locale', config: { label: '简体中文' } },
+];
 
 describe('readManagedComposition', () => {
   it('rejects a skipped bundle even when presets and canonical locale rows are otherwise complete', async () => {
@@ -202,12 +208,12 @@ describe('readManagedComposition', () => {
 
     const [bytes = Buffer.alloc(0)] = output;
     expect(bytes.length).toBeGreaterThan(3 * 16 * 1024);
-    expect(bytes.findIndex((byte) => byte > 0x7f)).toBe(-1);
     expect(result).toEqual({
       presets: [PERSONA_PRESET],
-      localePatch: CANONICAL_LOCALE_PATCH,
+      localePatch: ZH_LOCALE_PATCH,
       bundles: [],
     });
+    expect(bytes.findIndex((byte) => byte > 0x7f)).toBe(-1);
   });
 
   it('prints the profile-incompatible marker as the reader expects it from the running script', async () => {
