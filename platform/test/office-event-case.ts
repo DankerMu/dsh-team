@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { skillLoads } from './native-history.ts';
-import { textWriteScript } from './office-docx-fixture.ts';
-import type { DocxTurn } from './office-docx-turn-model-fixture.mjs';
+import { officeDocxReadScript, textWriteScript } from './office-docx-fixture.ts';
+import type { OfficeTurn } from './office-turn-model-fixture.mjs';
 import {
   builtDocx,
   compactText,
@@ -97,8 +97,8 @@ export function eventReview(input: EventRound) {
   return { agenda, owners, skills, brief, docx: name, sha256: docx.sha256, attempts };
 }
 
-/** The manual 会务与活动方案 case for `runDocxTurnScenario`: the brief, one prompt, `eventReview`. */
-export const EVENT_TURN: DocxTurn = {
+/** The manual 会务与活动方案 case for `runOfficeTurnScenario`: the brief, one prompt, `eventReview`. */
+export const EVENT_TURN: OfficeTurn = {
   id: 'office-event',
   name: '会务与活动方案',
   seeds: [
@@ -110,5 +110,6 @@ export const EVENT_TURN: DocxTurn = {
   prompt: EVENT_PROMPT,
   // 会务 marks both the brief and the Skill's 会务方案.docx.
   marker: '会务',
-  review: (round) => eventReview({ ...round, plan: round.docx }),
+  read: officeDocxReadScript,
+  review: (round) => eventReview({ ...round, plan: round.artifact }),
 };

@@ -13,10 +13,10 @@ import {
 import { constructionReceipts } from './native-history.ts';
 import { boundSession, officeSnapshot, startOfficeTask } from './office-agent-model-fixture.mjs';
 import { diffFileSets, READ_FILE_SET } from './office-artifacts.ts';
-import { officeDocxReadScript, officeReadScript } from './office-docx-fixture.ts';
+import { officeReadScript } from './office-docx-fixture.ts';
 
-/** Manual one-turn case: the seeded files, then `turn.prompt` to `turn.name`, reviewed with the new DOCX. */
-export async function runDocxTurnScenario({ page, rpc, exec, evidence }, turn) {
+/** Manual one-turn case: the seeded files, then `turn.prompt` to `turn.name`, reviewed with the new file read by `turn.read`. */
+export async function runOfficeTurnScenario({ page, rpc, exec, evidence }, turn) {
   const ID = turn.id;
   let snapshot;
   const run = async (script) => JSON.parse(await exec(script));
@@ -48,10 +48,10 @@ export async function runDocxTurnScenario({ page, rpc, exec, evidence }, turn) {
     await waitTurnIdle(page, 30000, `${ID}-idle`);
     const after = await files();
     const { added } = diffFileSets(before, after);
-    // Each review rejects any other count as -workspace before it reads `docx`.
-    const docx =
-      added.length === 1 ? await run(officeDocxReadScript(`/data/work/${added[0]}`)) : undefined;
-    const verdict = turn.review({ ...snapshot, prompt: turn.prompt, before, after, docx });
+    // Each review rejects any other count as -workspace before it reads `artifact`.
+    const artifact =
+      added.length === 1 ? await run(turn.read(`/data/work/${added[0]}`)) : undefined;
+    const verdict = turn.review({ ...snapshot, prompt: turn.prompt, before, after, artifact });
     await captureSettledScreenshot(page, join(evidence, `${ID}-completed.png`));
     await writeFile(join(evidence, `${ID}.json`), JSON.stringify(verdict));
   } catch (error) {
