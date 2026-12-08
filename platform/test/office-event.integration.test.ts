@@ -31,7 +31,7 @@ it('keeps the brief as 16 lines with one trailing newline and its pinned bytes',
     lines: body.length,
     last: lines.at(-1),
     blank: body.filter((line) => line === '').length,
-    bom: text.startsWith('﻿'),
+    bom: text.startsWith('\uFEFF'),
     size: Buffer.byteLength(text, 'utf8'),
     sha256: sha256(text),
   }).toEqual({
