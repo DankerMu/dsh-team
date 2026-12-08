@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { runUserImage } from './user-image-fixture.ts';
 import type { UserImageLifecycle } from './user-image-fixture.ts';
-import { runManagedPolicyScenario } from './managed-policy-fixture.ts';
+import { runManagedPolicyScenario } from './managed-policy-scenario.ts';
 import { managedPolicyEvidenceRoot } from './managed-policy-evidence.ts';
 
 function requirePort(value: unknown, label: string): number {

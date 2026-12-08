@@ -39,9 +39,9 @@
 
 ## 1. Slice 1: managed-policy scenario module
 
-- [ ] 1.1 Move the chain listed in proposal § Slice 1 to `platform/test/managed-policy-scenario.ts`, applying the move rule there. Export from `managed-policy-fixture.ts` only what the scenario module imports. Change only the import line of `managed-policy.docker.test.ts`. No other importer changes; check with `git diff --stat`.
-- [ ] 1.2 Measure effective lines of both files before and after with `pnpm exec eslint --rule '{"max-lines":["error",{"max":1,"skipBlankLines":true,"skipComments":true}]}' <file>`. Both end at or below 700.
-- [ ] 1.3 Evidence:
+- [x] 1.1 Move the chain listed in proposal § Slice 1 to `platform/test/managed-policy-scenario.ts`, applying the move rule there. Export from `managed-policy-fixture.ts` only what the scenario module imports. Change only the import line of `managed-policy.docker.test.ts`. No other importer changes; check with `git diff --stat`.
+- [x] 1.2 Measure effective lines of both files before and after with `pnpm exec eslint --rule '{"max-lines":["error",{"max":1,"skipBlankLines":true,"skipComments":true}]}' <file>`. Both end at or below 700.
+- [x] 1.3 Evidence:
   - **Script hashes.** Before the move, add a temporary `export { seedHashScript, editAfterStopScript, hashAfterEditScript };` line to `managed-policy-fixture.ts`. Run an untracked harness in `platform/test/`, so relative imports and module-load reads such as `readPluginCatalog()` resolve. It prints the sha256 of each generated script. Then remove the line and the harness. After the move, do the same from `managed-policy-scenario.ts`. Only these three moved functions return container code; `publishTransportOverlay` writes overlay JSON and is covered by the verbatim move and the lane. The PR lists all six sha256 values, before and after per function, and they must be pairwise equal. Neither the export line nor the harness is committed.
   - **Moved blocks.** `git diff --color-moved=zebra --color-moved-ws=allow-indentation-change` shows the bodies moved verbatim.
   - **Case list.** Before and after, `pnpm exec vitest list --project integration --json=<scratch file>` exits 0, and the sorted case names and count are equal. Slice 1 touches no integration file, so this only proves collection still works; the changed Docker test is covered by `pnpm typecheck` and task 1.4. The PR says so.
