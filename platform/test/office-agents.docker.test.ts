@@ -4,8 +4,14 @@ import { record } from './container-start-docker-fixture.ts';
 import { startBrowserPlatform } from './instance-browser-docker-fixture.ts';
 import { configureInstanceModel, registerInstanceUser } from './instance-fixture.ts';
 import { instanceGatewayFixture } from './instance-gateway-docker-fixture.ts';
-import { diffFileSets, fileSetEvidence, READ_FILE_SET } from './office-artifacts.ts';
-import { officeDocxReadScript, officeReadScript, textWriteScript } from './office-docx-fixture.ts';
+import { diffFileSets, fileSetEvidence, READ_FILE_SET, xlsxEvidence } from './office-artifacts.ts';
+import { QUARTER_HEADER, QUARTERS, quarterWriteScript } from './office-data-case.ts';
+import {
+  officeDocxReadScript,
+  officeReadScript,
+  officeXlsxReadScript,
+  textWriteScript,
+} from './office-docx-fixture.ts';
 import { EVENT_BRIEF } from './office-event-case.ts';
 import { MINUTES_RECORD, minutesRecordWriteScript } from './office-minutes-case.ts';
 import { PROOF_PARAGRAPHS, proofDocxWriteScript } from './office-proofreader-case.ts';
@@ -63,9 +69,12 @@ it('binds fresh Sessions to every healthy office preset with general as the nati
           if (!Array.isArray(catalog.skills)) throw new Error('Missing native skill catalog');
           const names = catalog.skills.map((skill: unknown) => record(skill).name);
           expect(names).toEqual(expect.arrayContaining([...skills]));
-          // A row without office-docx has no skill-office row, so the released skill must not reach it.
-          if (!(skills as readonly string[]).includes('office-docx'))
-            expect(names).not.toContain('office-docx');
+          // A row listing office-docx or office-xlsx mounts skill-office, which registers both;
+          // without that row neither released skill may reach the Session.
+          const released = ['office-docx', 'office-xlsx'];
+          if (released.some((skill) => (skills as readonly string[]).includes(skill)))
+            expect(names).toEqual(expect.arrayContaining(released));
+          else for (const skill of released) expect(names).not.toContain(skill);
         }
         expect(presets.filter((preset) => preset.isDefault).map((preset) => preset.id)).toEqual([
           'office-general',
@@ -144,6 +153,31 @@ it('binds fresh Sessions to every healthy office preset with general as the nati
           ),
         );
         expect(diffFileSets(materials, await files())).toEqual({
+          added: [],
+          removed: [],
+          changed: [],
+        });
+        // The data case's quarter tables, through the proofreading shell, read back by READ_XLSX.
+        for (const quarter of QUARTERS) {
+          const path = `/data/work/${quarter.path}`;
+          expect(await exec(quarterWriteScript(quarter, path))).toEqual({ status: 'written' });
+          expect(xlsxEvidence(await exec(officeXlsxReadScript(path)))).toEqual({
+            status: 'parsed',
+            path,
+            sheets: [{ name: quarter.sheet, rows: [QUARTER_HEADER, ...quarter.rows], charts: [] }],
+          });
+        }
+        const quarters = await files();
+        expect(diffFileSets(materials, quarters)).toEqual({
+          added: QUARTERS.map(({ path }) => path).sort(),
+          removed: [],
+          changed: [],
+        });
+        const [quarter] = QUARTERS;
+        if (quarter === undefined) throw new Error('Missing quarter table');
+        const rewrite = quarterWriteScript(quarter, `/data/work/${quarter.path}`);
+        expect(await exec(rewrite)).toEqual({ status: 'exists' });
+        expect(diffFileSets(quarters, await files())).toEqual({
           added: [],
           removed: [],
           changed: [],
