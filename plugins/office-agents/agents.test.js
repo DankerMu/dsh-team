@@ -159,6 +159,15 @@ describe('cordis.patch.yml presets', () => {
       ...['skill-filesystem', 'tool-skill', 'tool-present'],
     ]);
   });
+
+  it('gives office-event files, build_docx, Skills and delivery only: no bash or office-docx', () => {
+    const ids = presetOf('office-event').config.plugins.map((row) => row.id);
+
+    expect(ids, 'office-event plugin rows').toEqual([
+      ...['persona', 'tool-fs', 'docx-construction'],
+      ...['skill-filesystem', 'tool-skill', 'tool-present'],
+    ]);
+  });
 });
 
 describe('agents.json', () => {

@@ -45,6 +45,15 @@
       "disableable": true,
       "skillDirs": ["skills/office-report"],
       "digest": "9441261794d56e8bb0df2314a8799027853df16c841f129cdf62d5a6c4573eb1"
+    },
+    {
+      "id": "office-event",
+      "name": "会务与活动方案",
+      "description": "议程、分工、执行清单",
+      "version": "1.0.0",
+      "disableable": true,
+      "skillDirs": ["skills/office-event"],
+      "digest": "1cab4ea14ee20d454074fa77a112477f48924c110c6c38a46440e95cec19eb56"
     }
   ]
 }
