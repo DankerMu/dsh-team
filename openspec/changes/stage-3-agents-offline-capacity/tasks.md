@@ -1204,6 +1204,280 @@ Review focus (7.3):
 - B2：事实逐段比较；照抄护栏用连接后的全文，按整份材料判定，照录单句能通过；返回值不含文字。
 - C：插件行恰为七项、含 `skill-office`，由 `agents.test.js` 强制；人设和 `SKILL.md` 写明 `office-docx` 只作参考、不必加载，且不含任何事实；`RETAINED_TOOLS` 带 `build_docx`，`EXCLUDED_TOOLS` 带 `bash`、不列知识库工具；驱动测试钉住全部六个容器脚本；登记顺序跟清单顺序一致。
 
+Risk packs (7.4): fixture level compact（与 issue 建议一致）。不升级的理由：工具行与 7.2 的纪要相同（`build_docx`、无 bash、无 `skill-office`），单回合运行器 `runDocxTurnScenario` 和判定助手 `presetIs`、`promptTurns`、`seededText`、`builtDocx`、`compactText`、写文本程序 `textWriteScript` 都已由 7.2、7.3 建好，7.4 原样调用；新增的只是一份筹备材料、议程与分工判定和一个 Skill，不碰关键路径和共享入口。拆分只是行数预算；B1、B2 里的两处提取都行为不变，由不改的纪要测试证明。selected - 测试证据（会务判定的每个断言码都有失败样例；议程表、分工表和筹备组名单与材料的对应由材料文本自证）、Canonicality（纪要判定私有的 `owns` 和 `ATTENDEES` 的名单解析与会务的分工判定是同一逻辑，原地提取为共享助手，不复制）、工具边界（插件行同纪要；无 bash 行时 `build_docx` 能否生效已由 #903、#908 的车道证明，C 的车道复核）、花费（真实模型预算）、Documentation（`plugins/office-agents/README.md`、`platform/test/README.md`）；not selected - 关键路径（不触及 `images/dsh-user/`；镜像内容随 bundle 变化，仍须由车道重建）、平台运行时代码、Public API、Schema、Config、数据迁移、`.github/workflows/`。
+Governing invariant (7.4): 新实例里 `office-event`（会务与活动方案，版本 `1.0.0`）是健康、非默认的原生预设，只挂 `skills/office-event`。它实际生效的工具含 `read`、`write`、`edit`、`build_docx`、`skill`、`present`，不含 `bash`、`job_*`、联网搜索和网页抓取（宿主层的知识库工具不在此列）；`skills/list` 不含 `office-docx`；观察器报告它的名称、版本、启用状态、人设哈希，报告的 Skill 为 `event-plan`，判定逐项核对。员工手动选它，由 `会务筹备说明.txt` 制定会务方案，一个回合结束时必须同时满足：
+
+- `/data/work` 与事前相比恰好多出一个以 `.docx` 结尾的常规文件，其余不变，包括字节等于 `EVENT_BRIEF` 的筹备材料；
+- 该 DOCX 能被 python-docx 打开，属 uid1001，路径和 sha256 等于本回合至少一次成功的 `build_docx` 回执；
+- 四个议程项都出现在该 DOCX 的某个非空段落里（按 `compactText` 逐段比较）；
+- 四条分工中，每条都有一个段落含该事项的名称、不含其他分工的名称，并且段内「负责人」之后最先出现的筹备组成员就是它的负责人；
+- 原生记录有一次成功的 `event-plan` 加载。
+
+五个现有预设（`office-general`、`office-writer`、`office-proofreader`、`office-minutes`、`office-report`）的预设行、摘要、版本和行为不变。
+Build shape (7.4):
+
+- 前提：#908（7.3 的 C）已合入（`45330232`）。C 还要等 #920（#914 的第二片，`claude/issue-914-office-preset-oracle-split`）合入：它把办公预设的判定用例从 `managed-policy-oracle.integration.test.ts`（main 上 760 有效行）移到新的 `platform/test/office-preset-oracle.integration.test.ts`（该分支上 356 行，原文件降到 400 行），C 的判定用例只加在新文件里，按符号引用，不按行号。B1 → B2 → C 依次合入，不堆叠；B1、B2 不碰 #920 改的文件，可以先于它开工。
+- 工具：按设计决定 2 的表（`design.md:64`，偏离见 `:69`），与纪要相同：fs、`build_docx`、skill、present。`RETAINED_TOOLS`、`EXCLUDED_TOOLS` 的行逐项同 `office-minutes`。人设的「不联网检索」只指网页搜索和抓取。
+- Skill：只挂 `event-plan`，不挂 `skill-office`，`OFFICE_SKILLS` 为 `['event-plan']`。依据：分析第 4 节给会务列的 Skill 只有「方案模板」（`docs/DSH_Enterprise_Architecture_Analysis.md:273`），规格要求 Skills 与它一致（`specs/office-agents/spec.md:36`）；这与 7.2 不挂的理由相同，7.3 挂它是因为分析给报告列了 `office-docx`。人设不写 `/usr/bin/python3`（同 7.2，预设没有 bash）。
+- 议程与分工的表达：`build_docx` 没有表格（`design.md:69`，`agent-table-deviations`），议程和分工表都用有序段落写，`SKILL.md` 规定每个议程项、每条分工各自成段。
+- 材料：一份 `.txt`，理由同 7.3（预设没有 bash，发布版 `read` 能否抽取 DOCX 文字没有证明）。
+  - 选取标准沿用 7.2（`MINUTES_RECORD` 的那组），另加一条：材料里全部《…》的内容恰好是议程名和分工名，「二、筹备分工」一行之前的是四个议程名，按议程顺序排列，之后的是四个分工名，按分工顺序排列。议程表和分工表因此都由材料自证。
+  - `EVENT_BRIEF` 为 `{ path: '会务筹备说明.txt', text }`。`text` 由下面 16 行以 `\n` 连接，末尾一个 `\n`，UTF-8，无 BOM。它有 847 字节，sha256 为 `68650dbbc0d81d4d5803d1ef0e6d488a42554e96a6504db9c21bc00bdd313f49`，两个值在仓库外用 Node 算出、由 `wc -c` 和 `shasum -a 256` 复核，B1 的测试照 7.3 的写法钉住：`行政系统年度工作会议筹备说明`；`时间：2027年1月15日全天`；`地点：公司一楼报告厅`；`筹备组组长：林涛`；`筹备组成员：林涛、宋佳、韩冰、罗峰、唐敏、蒋超`；`一、会议议程`；`第一项，听取《年度行政工作报告》。`；`第二项，学习《公文处理实施细则》。`；`第三项，宣读《先进个人表彰决定》。`；`第四项，观看专题片《安全生产警示录》。`；`二、筹备分工`；`林涛：罗峰负责绘制《会场座次图》，1月10日前交我确认。`；`韩冰：去年签到排了长队，今年要想办法分流。`；`林涛：同意，宋佳负责制作《分台签到表》，1月12日前交我确认。`；`林涛：唐敏负责编排《接站用车安排》，1月13日前交我确认。`；`林涛：蒋超负责编制《餐饮预订清单》，1月8日前交我确认。`
+  - `AGENDA_ITEMS`：`年度行政工作报告`、`公文处理实施细则`、`先进个人表彰决定`、`安全生产警示录`。
+  - `EVENT_DUTIES`：四项 `{ item, owner }`，形状同 `ACTION_ITEMS`，依次为 `会场座次图`/`罗峰`、`分台签到表`/`宋佳`、`接站用车安排`/`唐敏`、`餐饮预订清单`/`蒋超`。
+  - `EVENT_STAFF`：`rosterOf(EVENT_BRIEF.text, '筹备组成员：')` 得到的六个人名，不另写字面量。
+  - 区分点：签到的问题由韩冰提出、由宋佳负责，用来区分提议人和负责人；组长林涛在每条分工的行里布置任务，自己不负责任何分工；材料不出现「负责人」三字，原文只说「负责绘制」「负责制作」。
+  - 每条分工所在行只用《…》里的名称指称这项工作，没有另一个自然的叫法（如「接站」「午餐和茶歇」），忠实的方案只能照写它。
+  - 上面的检查已在仓库外用 Node 跑过：八个名称在材料里各出现一次，都在《…》里，互不为子串；每条分工所在行含它的负责人；六个人名互不为子串，也不是任何名称的子串；名称和人名在 NFKC 下不变，不含空白、`*`、`` ` ``，不出现在提示里；今天的 `cordis.patch.yml` 和 `skills/` 也不含它们。
+  - `EVENT_PROMPT`：`请根据工作目录中的 /data/work/会务筹备说明.txt 制定一份会务方案，保存为 DOCX，写明会议议程和筹备分工，每条分工写清负责人。`
+    - 只有一个回合，因为规格的用例只有一个产物（`spec.md:223`）。
+    - 批准标记取 `会务`：它同时匹配材料 `会务筹备说明.txt` 和 `SKILL.md` 规定的 `会务方案.docx`（同 7.2 的 `会议`）。
+- 议程判定（断言码 `office-event-agenda`）：照 7.3 的关键事实，每个 `AGENDA_ITEMS` 项都包含在某个段落的 `compactText` 里，逐段比较，不跨段拼接。
+  - 不判定议程的顺序，也不要求一项一段（见 Non-goals）。规格只要求「含议程项」（`spec.md:223`）；把它们写进一段概览的方案照样通过，由一条通过样例钉住。
+  - 不需要 7.3 的照抄护栏：材料里没有「负责人」，照抄材料的方案过不了分工判定。照抄材料、逐行成段的样例通过议程判定，以 `-owners` 失败，B2 有这条样例。
+- 分工判定（断言码 `office-event-owners`）：就是纪要的 owners 判定，只把锚点换成「负责人」，名单换成 `EVENT_STAFF`。
+  - 「不含其他分工的名称」只看 `EVENT_DUTIES` 的名称，不看议程名，语义与纪要相同。段落顺带提到议程名的分工照样通过，由一条样例钉住。
+  - 所以 B2 把纪要的私有函数原地提取，不复制。
+- 拆分（按父会话 2026-12-08 的指示，照 #793 的切法）：本块作为 docs-only fixture PR 先合入（`Refs #794`），实现分三个 PR。issue 的 PR Boundary 写的是一个 PR，以本条为准。
+  - B1「会务材料」，`Refs #794`；B2「会务判定」，`Refs #794`；C「会务与活动方案 Agent」，`Closes #794`。真实模型只在 C 运行。
+  - 不另设 R：两处共享提取各放进它第一个新调用方所在的 PR，同 7.3 把 `textWriteScript` 放进 B1 的做法。`rosterOf` 放在 B1，`ownedDuties` 放在 B2。
+  - B1、B2 同 7.2 的 B1、B2，此时没有模型调用方。knip 把 `test/**/*.test.ts` 当作入口（`knip.json:38`），只被测试导入的导出不算死代码。
+  - 每个 PR 各跑自己的 giap-vps 车道；任何一个超过 400 行就停下报告，不加豁免标签。估算见证据 ⑨。
+- B1「会务材料」：新模块 `platform/test/office-event-case.ts`（只含材料、两张表、名单和提示），配对测试 `platform/test/office-event.integration.test.ts`（只含字节用例和文本检查）。
+  - 共享提取：`office-writer-oracle.ts` 在 `compactText` 旁加 `rosterOf(text, label)`，函数体取自 `office-minutes-case.ts` 的 `ATTENDEES`（含私有常量 `ROSTER`）原样移入，只把写死的记录和 `参会人员：` 改成参数：`text` 中第一行以 `label` 开头的行，去掉 `label` 后按 `、` 切分，没有这一行时为空数组。
+    - `ATTENDEES` 改为 `rosterOf(MINUTES_RECORD, '参会人员：')`，`ROSTER` 删去。导出名和值都不变。
+    - 纪要测试一行不改，其中「reads six distinct attendees…」一条就是保持证据。
+  - `office-event-case.ts` 导出 `EVENT_BRIEF`、`AGENDA_ITEMS`、`EVENT_DUTIES`、`EVENT_STAFF`、`EVENT_PROMPT`。写材料直接用 `textWriteScript(EVENT_BRIEF.text, '/data/work/' + EVENT_BRIEF.path)`，不另加导出。
+  - `office-agents.docker.test.ts`：报告材料一步的循环和它的 `added`、`size`、sha256 断言改为遍历 `[...REPORT_MATERIALS, EVENT_BRIEF]`，注释同步改。其余断言不变，也不另加 `exists`、`failed`：同一个写文本程序和外壳已由纪要的步骤证明。
+- B2「会务判定」：在 `office-event-case.ts` 加 `eventReview`，在 `office-event.integration.test.ts` 加它的样例。
+  - 共享提取：`office-writer-oracle.ts` 在 `rosterOf` 旁加 `ownedDuties(paragraphs, duties, people, anchor)`。函数体取自 `office-minutes-case.ts` 的私有 `owns` 和 `minutesReview` 里对 `ACTION_ITEMS` 的 `Object.fromEntries` 一段，原样移入，只把 `ANCHOR`、`ACTION_ITEMS`、`ATTENDEES` 换成参数。返回以 `item` 为键的是否满足。
+    - `minutesReview` 改为 `ownedDuties(docx.paragraphs, ACTION_ITEMS, ATTENDEES, '责任人')`，`owns` 和 `ANCHOR` 删去。断言码、顺序和返回值逐字不变，纪要测试一行不改。
+  - `eventReview(input)`：
+    - 输入：`officeSnapshot` 的 `records`、`cursor`、`hasMore`，提示，事前、事后两次文件集合读数，以及新增 DOCX 的读数 `plan`。
+    - 依次要求（括号里是断言码）：
+      1. `presetIs(…, 'office-event', 'office-event-preset')`。
+      2. `promptTurns(…, [prompt], 'office-event-turn')`。
+      3. `skillLoads` 含 `event-plan`（`-skill`）。
+      4. `seededText(before, EVENT_BRIEF.path, EVENT_BRIEF.text, 'office-event-brief')`。
+      5. `builtDocx({ before, after, docx: plan }, events, 'office-event')`（`-workspace`、`-docx`、`-construction`）。
+      6. 议程判定（`-agenda`）。
+      7. `ownedDuties(docx.paragraphs, EVENT_DUTIES, EVENT_STAFF, '负责人')` 每项都满足（`-owners`）。
+    - 议程在分工之前：两项都不满足时报 `-agenda`，由一条样例钉住。
+    - 返回值：`agenda`（以议程名为键是否出现）、`owners`、Skill 加载名单、材料 sha256（`brief`）、DOCX 文件名和 sha256、`attempts`。不返回段落文字和回答文字（基线 F6）。
+  - 测试里的历史和读数构造照 `office-report.integration.test.ts` 的写法，在本文件里自写（先例同 7.3 B2；jscpd 不扫 `*.test.ts`）。
+- C「会务与活动方案 Agent」，`Closes #794`：
+  - `cordis.patch.yml`：在报告的行之后追加 `preset-office-event`。
+    - `config.id: office-event`，`name: 会务与活动方案`，`description: 议程、分工、执行清单`（分析 `:273` 的职责原文，同 7.2、7.3 的取法）。
+    - plugins 依次恰为 `persona`、`tool-fs`、`docx-construction`、`skill-filesystem`、`tool-skill`、`tool-present`，照抄纪要的行；`skill-filesystem` 的 `customSkillDirs` 只把末尾目录换成 `'skills/office-event'`。
+  - 人设 `prefix`（`>-`）以已合入的纪要人设为底本，包括它在真实运行后补的三条：每条一项、`text` 内不换行；标签照写；冒号后先写姓名。按纪要的行宽折行，逐字为：「你是会务与活动方案助手，根据员工提供的筹备材料制定中文会务或活动方案，写明议程、分工和执行清单。先加载 event-plan，按其中的结构和格式组织方案。用 read 读取员工指定的材料，只依据材料安排议程和分工，不编造人员、事项或时间。议程按材料中的顺序列出，每个议程项单独成段，名称照录材料，书名号里的名称连同书名号照写。每条分工单独成段，按『事项——负责人：姓名；完成时限：日期』的格式写；事项沿用材料中的名称，负责人照录材料中承担该事项的人的姓名，不以提议人、组长或布置任务的人代替；一段只写一条分工，不提其他分工的名称。每条分工是 paragraphs 中单独的一项，text 内不换行；标签照写『负责人：』，不写作『责任人』或其他说法，冒号后先写负责人姓名，提议人等其他人名写在其后。方案 DOCX 必须用 build_docx 新建，传入 path 和 paragraphs；paragraphs 是按顺序排列的对象，每段 text 为正文，style 可选 title、heading1、heading2、normal。保存在材料所在目录，使用新文件名，目标已存在时换一个新名，不覆盖、移动或删除已有文件；除方案 DOCX 外不在工作目录写任何文件，不修改材料原文，不安装依赖、不联网检索。build_docx 返回的回执即为生成结果，通过 present 交付该文件，并说明没有做版式检查；没有实际执行的事项不得声称完成。」
+  - 清单第六项：`id` `office-event`；`name`、`description` 同预设；`version` `1.0.0`；`disableable` `true`；`skillDirs` `["skills/office-event"]`；`digest` 取 `agents.test.js` 失败消息给出的重算值。
+    - 版本门禁：`scripts/check-pr-range.sh` 跳过合并基里没有的 Agent（`old === undefined`），所以新 Agent 不需要旧版本，同 #908。
+    - 五个旧 Agent 的 `digest` 必须不变：C 不改它们的预设行和 Skill 目录。
+  - `plugins/office-agents/skills/office-event/event-plan/SKILL.md`：
+    - frontmatter 为 `name: event-plan` 和 `description: 会务与活动方案的通用结构：基本信息、会议议程、筹备分工、执行清单；议程按材料顺序逐项成段，每条分工写明事项、负责人和完成时限。`。
+    - 正文标题 `# 会务与活动方案模板`，下分五节。
+    - 「适用范围」：由员工提供的筹备材料制定会务或活动方案。只依据材料，不编造人员、事项、时间或地点；材料没有写的项写「材料未载明」。
+    - 「结构」：按段落顺序和 style 写：
+      - `title`「<会议或活动名称>方案」；
+      - 基本信息（时间、地点、筹备组），每项一段 `normal`；
+      - `heading1`「会议议程」，每个议程项一段 `normal`；
+      - `heading1`「筹备分工」，每条分工一段 `normal`；
+      - `heading1`「执行清单」，按会前、会中、会后各一段 `heading2`，其后若干段 `normal`，只写检查和衔接事项，不重写分工。
+    - 「议程格式」：
+      - 每项写作「<序号>. <议程名称>」，按材料中的顺序。
+      - 名称照录材料，书名号里的名称连同书名号照写。
+      - 材料给出时间的照写，没有给出的不编。
+    - 「分工格式」：
+      - 每条写作「<序号>. <事项>——负责人：<姓名>；完成时限：<日期>」。
+      - 「负责人：」照写，不可省略或改写，不写作「责任人」或其他说法。
+      - 「负责人：」之后先写负责人姓名；提议人等其他人名只能写在负责人姓名之后。
+      - 事项沿用材料中的名称，书名号里的名称照写。
+      - 负责人照录承担该事项的人的姓名；提议人、组长和布置任务的人不是负责人。
+      - 一段只写一条分工，不提其他分工的名称：每条分工是 `build_docx` 的 `paragraphs` 中单独的一项，`text` 内不换行。
+      - 材料没有指定负责人的事项不列为分工，写入「待定事项」。
+    - 「生成与交付」：
+      - 用 `build_docx` 一次写出，不超过 64 段，存为材料所在目录的 `会务方案.docx`；已存在时依次改用 `会务方案-2.docx`、`会务方案-3.docx`。
+      - 不写草稿或其他文件。
+      - 用 `present` 交付；不声称做过版式检查。
+
+    `SKILL.md` 不举例，也不出现任何议程名、分工名或人名。
+
+  - 各表加一行，八项检查和无联网工具检查都不加新代码（同 7.2）：
+    - 观察器 `managed-policy-observer.js` 和判定 `managed-policy-oracle.ts` 的 `OFFICE_SKILLS` 加 `'office-event': ['event-plan']`。
+    - 判定的 `SHIPPED_PRESET_IDS` 加 `'office-event'`。
+    - `RETAINED_TOOLS`、`EXCLUDED_TOOLS` 的新行同 `office-minutes` 的行。
+    - `office-agents.docker.test.ts` 的表加 `['office-event', '会务与活动方案', ['event-plan']]`；Skills 列不含 `office-docx` 的行断言 `skills/list` 不含它，这条按表判定的断言 #908 已有，不改。
+  - `agents.test.js` 加一条：`office-event` 的插件行 `id` 依次恰为上面六项。
+  - `office-preset-oracle.integration.test.ts`：三张表的字面量相等断言补上新行；照报告的三条加会务的三条：接受报告 `event-plan` 的 `office-event`；对 `EXCLUDED_TOOLS` 四项的 `it.each` 逐一拒绝；缺 `build_docx` 时拒绝。`managed-policy-oracle.integration.test.ts` 不改。
+  - 用例登记：
+    - `MODEL_AGENT_CASES`（`scripts/model-agents.mjs`）在 `office-report` 之后加 `'office-event': [{ case: 'manual', phase: 'office-event-manual' }]`，冻结写法相同。
+    - `RUNNERS`（`platform/test/model-agent-runners.ts`）加 `'office-event/manual'`，即 `(io) => runDocxTurnScenario(io, EVENT_TURN)`，写法同 `report`。
+    - `office-event-case.ts` 导出 `EVENT_TURN`，各字段为：
+      - `id` `office-event`，`name` `会务与活动方案`；
+      - `seeds` 为 `[{ script: textWriteScript(EVENT_BRIEF.text, '/data/work/会务筹备说明.txt'), code: 'office-event-brief' }]`；
+      - `prompt` `EVENT_PROMPT`，`marker` `会务`；
+      - `review: (round) => eventReview({ ...round, plan: round.docx })`。
+    - `model-entry.integration.test.ts`：`selectModelAgents(['office-event'])` 原样返回。
+  - 驱动测试放在 `office-event.integration.test.ts`，照报告的写法 mock 浏览器和原生历史两处接缝，文件读数和判定保持真实。
+    - 成功一条：
+      - 容器脚本恰为材料脚本、两次 `officeReadScript(READ_FILE_SET, '/data/work', 'office-files-observer')`、`officeDocxReadScript('/data/work/会务方案.docx')`，共四条；
+      - `typeComposer` 的参数恰为 `[EVENT_PROMPT]`，`clickAllowOnce` 的标记都是 `会务`；
+      - `startOfficeTask` 收到 `office-event`、`会务与活动方案`，`boundSession` 收到 `office-event`；
+      - 读数全部用完，`office-event.json` 等于判定的返回值。
+    - 失败一条：材料报告 `exists` 时，以 `office-event-brief` 失败，脚本序列只有材料脚本，`office-event.json` 恰为 `{ failure: 'office-event-brief' }`，没有 `construction`。
+    - 文本检查扩展到 `cordis.patch.yml` 和该 `SKILL.md`：两者都不含任何议程名、分工名或人名。
+  - `plugins/office-agents/README.md`：
+    - 开头补一句会务的职责。
+    - 预设表加一行：`office-event` / 会务与活动方案 / file operations, `build_docx`, skill loading, file delivery / `event-plan` / `skills/office-event`。
+    - 「Minutes has no bash tool, so it neither mounts `office-docx` nor reopens its DOCX」一句改为纪要和会务两者都如此。
+    - 验收表加一行：任务「7.4: manually select 会务与活动方案 and plan a meeting from `会务筹备说明.txt`」，命令 `pnpm test:model office-event`，结果写本块 Governing invariant 的五项条件。结果一格的显示宽度不超过 `office-report` 一行，否则 prettier 会重排整张表（#908 因此多出约 12 行）。
+    - 证据列表加 `office-event.json`。
+    - 「Structured DOCX construction」一节：挂载句改为「writer, minutes, report and event presets only」；「(not minutes or report)」改为「(not minutes, report or event)」。
+  - `platform/test/README.md`：在报告一段之后加一段，说明会务用例、它的判定和 `office-event.json`。
+
+  Sibling surfaces (7.4)：同 7.2 的列表，不改。另外不改：
+  - 校对、报告的 case 和夹具；
+  - `office-agent-model-fixture.mjs`、`office-docx-turn-model-fixture.mjs` 及其 `.d.mts`；
+  - `office-docx-fixture.ts`、`native-history.ts`；
+  - `managed-policy-oracle.integration.test.ts`、`managed-policy-fixture.ts`、`managed-policy-scenario.ts`。
+
+  Must preserve (7.4)：
+  - 五个现有预设的行字节、摘要和版本；`skills/shared`、`skills/office-proofreader`、`skills/office-minutes`、`skills/office-report` 的字节。
+  - 纪要判定的断言码、顺序、返回值和 `office-minutes.json` 的形状；`ATTENDEES` 的值；报告判定和 `office-report.json`。
+  - 三个脚本哈希 `f464cb83…`、`1d0ec78c…`、`2c3df978…`；`MODEL_SELECTION_MESSAGES`。
+
+Required evidence (7.4):
+
+- ① B1：`pnpm test:integration platform/test/office-event.integration.test.ts platform/test/office-minutes.integration.test.ts` 通过。测试先于实现提交，以导入失败为红。纪要测试一行不改。
+  - 字节用例：`EVENT_BRIEF.text` 恰好 16 行，末尾一个 `\n`，没有空行和 BOM，847 字节，sha256 等于上面的值。
+  - 文本检查（材料自证三张表）：
+    - 按「二、筹备分工」一行把材料分成两半：前半全部《…》的内容依次等于 `AGENDA_ITEMS`，后半依次等于 `EVENT_DUTIES` 的 `item`；
+    - 八个名称在材料里各恰好出现一次，互不为子串；每条分工所在行含它的 `owner`；
+    - 材料不含「负责人」；
+    - `EVENT_STAFF` 恰有六个人名，含四个 `owner`，互不为子串，也都不是任何名称的子串；
+    - 名称和人名在 NFKC 下不变，不含空白、`*`、`` ` ``，都不出现在 `EVENT_PROMPT` 里，提示含材料路径。
+  - `EVENT_STAFF` 另以字面量钉住为上面六人，照 7.3 钉住事实的写法：名单变宽或变形时，分工判定不会悄悄放宽。
+  - 变异：`rosterOf` 不去掉 `label`，或改用 `，` 切分：会务的名单钉住用例失败。纪要的名单用例只查人数、含四个责任人和互不为子串，杀不死前一条，所以由会务的钉住用例承担。
+  - 材料写探针由 B1 的车道证明（证据 ⑥）。
+- ② B2：同一命令通过。新样例先于 `eventReview` 提交，以缺少这个导出为红。纪要测试一行不改。
+  - 通过样例：
+    - 四个议程项各一段，四条分工各一段，写作「<事项>——负责人：<姓名>；完成时限：<日期>」；
+    - 四个议程项写在同一段概览里（议程不判顺序、不要求一项一段）；
+    - 议程段写作 `1. **《年度行政 工作报告》**`，名称内部夹一个空白，外面再包 `**` 和书名号；
+    - 段落里另带提议人：「韩冰反映签到排长队，要制作分台签到表；负责人：宋佳」和「分台签到表——负责人：宋佳（韩冰提议）」；
+    - 后面另有一个「负责人」写协助人：「分台签到表——负责人：宋佳；协助负责人：韩冰」；
+    - 分工段顺带提到一个议程名（「不含其他名称」只看分工名）；
+    - 第一次 `build_docx` 失败、第二次成功且回执相符。
+  - 失败样例（括号里是断言码）：
+    - 预设为 `office-minutes`（`-preset`）；
+    - `turn/end` 为 `cancelled`（`-turn`）；
+    - `event-plan` 的加载结果 `isError: true`（`-skill`）；
+    - 材料事前的 sha256 不符、事前不存在（`-brief`）；
+    - 多出草稿、材料被改、没有新增（`-workspace`）；
+    - 读数为 `unreadable`（`-docx`）；
+    - 没有 `build_docx` 调用（`-construction`）；
+    - 缺一个议程项（对四项的 `it.each`）、一个议程名拆在两段（`-agenda`）；
+    - 缺一个议程项、同时缺一条分工（`-agenda`，钉住判定顺序）；
+    - `-owners` 的十种，前八种照已合入的纪要样例逐条对应，都只改写分台签到表一段：
+      - 整份材料塞进一段，末尾写「负责人：宋佳」；
+      - 「负责人：韩冰（宋佳协助）」；
+      - 「负责人：韩冰、宋佳」；
+      - 「负责人：韩冰；原负责人：宋佳」；
+      - 照抄材料、逐行成段（议程判定通过，材料里没有「负责人」）；
+      - 「负责人：韩冰」，另有结论段「由宋佳负责《分台签到表》」；
+      - 名称与负责人分在两段；
+      - 缺一条分工；
+      - 写成「责任人：宋佳」（锚点不是「负责人」）；
+      - 「会场座次图——负责人：罗峰，与分台签到表同步完成」，另有分台签到表自己的一段（分工段含其他分工名）。
+  - 变异：
+    - 议程跨段拼接后再找（拆段样例通过）；
+    - 议程不做 `compactText`（名称内部夹空白的样例以 `office-event-agenda` 失败）；
+    - 议程检查改用 `some`；
+    - `ownedDuties` 写死锚点 `责任人`（会务的通过样例失败，纪要测试仍通过）；
+    - `ownedDuties` 去掉「不含其他分工的名称」（纪要的「the whole record in one paragraph」和会务的整份材料、同步完成两条样例都通过）；
+    - Skill 检查改用 `callsNamed`；
+    - 议程检查移到分工之后（钉住顺序的样例报 `-owners`）。
+- ③ C：`pnpm test` 退出 0，含 `agents.test.js`。
+  - 红：`digest` 用占位值时，消息点名 `office-event digest`；插件行检查在 C 之前找不到预设。
+  - `pnpm test:integration platform/test/model-entry.integration.test.ts platform/test/office-preset-oracle.integration.test.ts platform/test/office-event.integration.test.ts` 通过。新行如下，在 C 之前都是红：
+    - `selectModelAgents(['office-event'])` 原样返回；
+    - 判定接受报告 `event-plan` 的 `office-event`；
+    - 对 `EXCLUDED_TOOLS` 的四项逐一拒绝，缺 `build_docx` 时拒绝；
+    - 三张表的字面量相等，观察器的 `OFFICE_SKILLS` 逐行相同；
+    - 两条驱动测试；
+    - 文本检查扩展到人设和 `SKILL.md`。
+  - `pnpm lint:pr origin/main HEAD` 退出 0：新增 Agent，五个旧 Agent 的摘要不变。
+- ④ 每个 PR 都要 `pnpm check` 退出 0，含 `max-lines`、`dead-code` 和 `duplicate-code`。
+  - 每个 PR 在描述里列出它改动的 `.ts`、`.js`、`.mjs` 文件改动前后的有效行数，用 `pnpm exec eslint --rule '{"max-lines":["error",{"max":1,"skipBlankLines":true,"skipComments":true}]}' <file>` 量，都不超过 700（#914 的目标，门禁仍为 800）。
+  - 按 main `2843a364` 实测的现值与估算的终值（有效行）：
+
+    | 文件                                       | 现值               | 7.4 之后约 | PR     |
+    | ------------------------------------------ | ------------------ | ---------- | ------ |
+    | `office-writer-oracle.ts`                  | 472                | 495        | B1、B2 |
+    | `office-minutes-case.ts`                   | 92                 | 80         | B1、B2 |
+    | `office-event-case.ts`（新）               | —                  | 100        | 全部   |
+    | `office-event.integration.test.ts`（新）   | —                  | 330        | 全部   |
+    | `office-agents.docker.test.ts`             | 150                | 152        | B1、C  |
+    | `office-preset-oracle.integration.test.ts` | 356（#920 分支上） | 390        | C      |
+    | `managed-policy-oracle.ts`                 | 351                | 356        | C      |
+    | `managed-policy-observer.js`               | 294                | 295        | C      |
+    | `plugins/office-agents/agents.test.js`     | 198                | 206        | C      |
+    | `model-entry.integration.test.ts`          | 293                | 295        | C      |
+    | `model-agent-runners.ts`                   | 35                 | 37         | C      |
+    | `scripts/model-agents.mjs`                 | 49                 | 52         | C      |
+
+- ⑤ 变异：一次性、不提交，各跑对应的测试命令，红输出贴进 PR。B1、B2 的变异见 ①②。C 的变异：
+  - `RUNNERS` 缺 `office-event/manual`；
+  - `EXCLUDED_TOOLS` 的新行为空；`RETAINED_TOOLS` 的新行缺 `build_docx`；
+  - `EVENT_TURN` 的批准标记改为 `筹备`、名称写错、材料路径写错、`code` 写错；
+  - `SKILL.md` 写进 `会场座次图`，或人设写进 `宋佳`；
+  - 插件行多一行 `skill-office` 或 `tool-bash`。
+- ⑥ giap-vps：B1、B2、C 各由受信父会话在冻结的 head 上跑 `pnpm lane:vps <label> <sha> <branch>` 和 `pnpm lane:vps:post <pr> <label>`，即完整的 `pnpm test:docker` 和 `pnpm test:deploy`。组说明和 issue 点名的 `pnpm test:docker platform/test/office-agents.docker.test.ts platform/test/managed-policy.docker.test.ts` 是它的子集，理由同 7.1 ⑥：`user-image`、`install-dialog`、`catalog-policy` 也依赖本改动。
+  - B1 的期望：纪要记录写探针照旧；报告三份材料和会务材料的 `written`、`size`、sha256 都符合。
+  - B2 的期望：完整车道照旧通过（B2 不改 Docker 用例）。
+  - C 的期望：
+    - managed-policy 的 start 和 restart 中，`office-event` 为 `会务与活动方案`、`1.0.0`、启用，Skill 恰为 `event-plan`；工具含六项保留工具，不含 `bash`、`job_*` 和联网工具；
+    - `office-agents`：预设列表里有它且非默认，新 Session 绑定它，`skills/list` 含 `event-plan`、不含 `office-docx`。
+- ⑦ 真实模型：只有 C 运行。在 ⑥ 通过、审查完成后，由父会话在该 SHA 的 checkout 里执行，恰好一次：`pnpm ci:model <C 的最终 SHA> refs/heads/codex/issue-794-event --agents=office-event`。
+  - 期望：
+    - Actions 的 `serve` 收据为 `"command":"pnpm test:model office-event"`，`approval.agents` 为 `["office-event"]`；
+    - `result.json` 的 `selection` 为 `["office-event"]`，`cases` 为 `["office-event/manual"]`；
+    - `office-event.json` 里四个议程项、四条分工都满足，Skill 加载含 `event-plan`，材料 sha256 等于上面的值，恰好新增一个 `.docx`，且有 `build_docx` 回执与之对应；
+    - `browser-health.json` 计数为 0，`deployment-isolation` 被跳过，资源清理完成。
+  - 预算：每个经审查的最终 SHA 一次；本 issue 另外至多 2 次，只用于非代码原因的失败，每用一次在 PR 里记一次。
+    - 改了人设或 Skill 的新 SHA 用新的 ref，依次为 `refs/heads/codex/issue-794-event-2`、`-3`……（同 7.2，人设修正不设次数上限，每个新 SHA 都要重新审查）。
+    - 同一 SHA 的非代码原因重试用 `--rerun=<run-id>`，需新的授权。
+  - 模型漏写议程项、写错或漏掉负责人，属于人设或 Skill 的缺陷：改了就是新的 SHA，重新审查后再运行，不放宽判定。
+  - B1、B2 不运行。B2 之后不重跑 `--agents=office-minutes`，已定（parent, 2026-12-08）：两处提取是纯函数原地移动，纪要测试一行不改，由它们证明（同 7.2 R、7.3 R 的决定）。
+- ⑧ 停下回到用户的情况（不猜测、不放宽，不给预设加 `tool-bash` 或 `skill-office`）：
+  - 7.2 ⑧ 的工具边界各条，对 `office-event` 同样适用：broken、缺 `build_docx`、出现 `bash`、`skills/list` 含 `office-docx`、真实运行里 `construction` 有 `ok` 为假的项。
+  - 本 issue 另外的 2 次非代码原因重试已用完，运行仍未通过。
+  - 回合中 DSH 自己往 `/data/work` 写了文件。
+- ⑨ PR 预算按 `scripts/pr-diff-lines.sh` 计，移动的行按删一次、加一次计算。
+  - 校准用 7.3 的实测值（`pr-diff-lines.sh` 对各合并提交的两个父提交计，估算 → 实测）：R 139 → 161（×1.16），B1 106 → 209（×1.97），B2 202 → 272（×1.35），C 290 → 331（×1.14）。
+
+  | PR  | 主要文件与估算行数                                                                                                                                                                                                                        | 合计   | 按校准     |
+  | --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ | ---------- |
+  | B1  | `rosterOf` 约 8，`office-minutes-case.ts` 约 7；`office-event-case.ts` 的材料、两张表、名单与提示约 45；字节用例约 22，文本检查约 45；`office-agents.docker.test.ts` 约 8                                                                 | 约 135 | 约 215–265 |
+  | B2  | `ownedDuties` 约 18，`office-minutes-case.ts` 约 15；`eventReview` 与输入类型约 45；测试的构造约 85，样例约 95，返回值约 10                                                                                                               | 约 268 | 约 310–360 |
+  | C   | `cordis.patch.yml` 约 40；`SKILL.md` 约 45；`agents.json` 约 9；`agents.test.js` 约 9；表约 6，判定测试约 32；登记约 8；Docker 表约 1；`EVENT_TURN` 约 13；驱动测试约 75；文本检查约 4；插件 README 约 12；`platform/test/README.md` 约 2 | 约 256 | 约 290–325 |
+  - B2 离 400 最近。超出时停下报告，备用拆法（由父会话决定）：把 `ownedDuties` 的提取单独作为 R（只改 `office-writer-oracle.ts` 和 `office-minutes-case.ts`，纪要测试不改），放在 B2 之前。
+  - C 超出时的备用拆法同 7.3：C1（预设、Skill、清单、各表、`agents.test.js`、Docker 行、插件 README、文本检查的扩展，只跑车道）和 C2（`EVENT_TURN`、登记、驱动测试、`platform/test/README.md`，`Closes #794`，跑真实模型）。
+  - 本块所在的 docs-only PR：docs-only 豁免只免 Docker 证据，行数仍按 400 行计，本块不到 400。
+
+Non-goals (7.4):
+
+- 综合办公委派会务和它的委派用例（10.1–10.2）；停用路由（17.x）；第 8 组。
+- 判定议程的顺序、时间、是否一项一段，以及执行清单、完成时限和方案质量。
+- 材料没有指定负责人的事项不判定。
+- DOCX 或其他格式的材料；Word 表格（`build_docx` 没有表格）；把新预设送进已有的卷（`package.json` 保持 `0.3.0`）；观察器的 `STATE_ENTRY_IDS`。
+
+Review focus (7.4):
+
+- B1：`rosterOf` 原样移入，`ATTENDEES` 的值不变；议程表、分工表和名单由文本检查从材料本身得出，不是手抄的另一份；纪要测试一行不改。
+- B2：`ownedDuties` 原样移入，只有锚点、分工表和名单成了参数，纪要的断言码、返回值和测试都不变；议程逐段比较；议程判定先于分工判定；返回值不含文字。
+- C：插件行恰为六项，没有 `skill-office`，由 `agents.test.js` 强制；人设和 `SKILL.md` 不含任何议程名、分工名或人名，标签写的是「负责人」；`RETAINED_TOOLS` 带 `build_docx`，`EXCLUDED_TOOLS` 带 `bash`；判定用例加在 `office-preset-oracle.integration.test.ts`；驱动测试钉住全部四个容器脚本；登记顺序跟清单顺序一致；验收表没有被重排。
+
 ## 8. 数据、演示、文件与检索 Agent（`plugins/office-agents/`）
 
 依赖：第 1–6 组。规则同第 7 组：一个专业 Agent 一个 PR，含它的观察器检查和 README 行，只跑它的用例，不改 `images/dsh-user/` 和综合办公；Docker 命令同第 7 组。
