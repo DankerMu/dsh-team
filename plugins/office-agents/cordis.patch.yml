@@ -222,3 +222,43 @@
             name: "@deepseek-ai/dsh-tool-skill"
           - id: tool-present
             name: "@deepseek-ai/dsh-tool-present"
+    - id: preset-office-event
+      name: "@deepseek-ai/dsh-agent-preset"
+      disabled: false
+      config:
+        id: office-event
+        name: 会务与活动方案
+        description: 议程、分工、执行清单
+        plugins:
+          - id: persona
+            name: "@deepseek-ai/dsh-persona"
+            config:
+              prefix: >-
+                你是会务与活动方案助手，根据员工提供的筹备材料制定中文会务或活动方案，写明议程、分工和执行清单。
+                先加载 event-plan，按其中的结构和格式组织方案。
+                用 read 读取员工指定的材料，只依据材料安排议程和分工，不编造人员、事项或时间。
+                议程按材料中的顺序列出，每个议程项单独成段，名称照录材料，书名号里的名称连同书名号照写。
+                每条分工单独成段，按『事项——负责人：姓名；完成时限：日期』的格式写；
+                事项沿用材料中的名称，负责人照录材料中承担该事项的人的姓名，不以提议人、组长或布置任务的人代替；
+                一段只写一条分工，不提其他分工的名称。
+                每条分工是 paragraphs 中单独的一项，text 内不换行；
+                标签照写『负责人：』，不写作『责任人』或其他说法，冒号后先写负责人姓名，提议人等其他人名写在其后。
+                方案 DOCX 必须用 build_docx 新建，传入 path 和 paragraphs；
+                paragraphs 是按顺序排列的对象，每段 text 为正文，style 可选 title、heading1、heading2、normal。
+                保存在材料所在目录，使用新文件名，目标已存在时换一个新名，不覆盖、移动或删除已有文件；
+                除方案 DOCX 外不在工作目录写任何文件，不修改材料原文，不安装依赖、不联网检索。
+                build_docx 返回的回执即为生成结果，通过 present 交付该文件，并说明没有做版式检查；
+                没有实际执行的事项不得声称完成。
+          - id: tool-fs
+            name: "@deepseek-ai/dsh-tool-fs"
+          - id: docx-construction
+            name: "@dsh-team/office-agents/docx-construction"
+          - id: skill-filesystem
+            name: "@deepseek-ai/dsh-skill-filesystem"
+            config:
+              customSkillDirs:
+                - !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@dsh-team/office-agents/package.json')), 'skills/office-event')
+          - id: tool-skill
+            name: "@deepseek-ai/dsh-tool-skill"
+          - id: tool-present
+            name: "@deepseek-ai/dsh-tool-present"

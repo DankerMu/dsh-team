@@ -20,6 +20,7 @@ export const MODEL_AGENT_CASES = Object.freeze({
   'office-report': Object.freeze([
     Object.freeze({ case: 'manual', phase: 'office-report-manual' }),
   ]),
+  'office-event': Object.freeze([Object.freeze({ case: 'manual', phase: 'office-event-manual' })]),
 });
 
 /** Agent id grammar; `scripts/check-pr-range.sh` keeps the lint:pr copy of this pattern. */
