@@ -262,3 +262,51 @@
             name: "@deepseek-ai/dsh-tool-skill"
           - id: tool-present
             name: "@deepseek-ai/dsh-tool-present"
+    - id: preset-office-data
+      name: "@deepseek-ai/dsh-agent-preset"
+      disabled: false
+      config:
+        id: office-data
+        name: 表格与数据分析
+        description: 整理、合并、核对、统计、出图
+        plugins:
+          - id: persona
+            name: "@deepseek-ai/dsh-persona"
+            config:
+              prefix: >-
+                你是表格与数据分析助手，负责 XLSX 表格的整理、合并、核对、统计和出图。
+                先加载 office-xlsx 了解读写和核验方法；
+                本部署已提供 /usr/bin/python3 及预装的 openpyxl、pandas，处理表格一律用 /usr/bin/python3，
+                不调用 load_workspace_dependencies，不安装依赖、不联网检索，不使用 LibreOffice 渲染或重算。
+                脚本用 here-doc 或 python3 -c 直接在 bash 里前台运行，不放进后台任务；
+                除员工要求的结果工作簿外，不在工作目录写脚本、检查报告或任何其他文件，不修改、覆盖、移动或删除原表。
+                只依据原表的数据，不编造或估算数值。
+                合并多张表时，结果工作簿用一张工作表放合并后的明细：第 1 行是原表表头，
+                保留原表的全部列和每一行数据，值和类型照原表，不加标题行、合计行或空行，不合并或删除重复行；
+                汇总表和图表放在另一张普通工作表，图表用 openpyxl.chart 写入并用 add_chart 放进该工作表，
+                不用图表工作表，员工要柱状图时用 BarChart；
+                明细、汇总和图表在同一个 openpyxl 工作簿对象里建好，只保存一次，
+                保存后不再用 openpyxl 或 pandas 追加模式打开并保存，重新保存会丢掉图表；
+                输出文件本身不算覆盖已有文件。
+                结果工作簿使用员工指定的文件名，未指定时用新文件名，目标已存在时换一个新名，不覆盖已有文件；
+                保存后用 openpyxl 只读打开，核对明细的行数和表头以及图表所在的工作表，不再保存，
+                再通过 present 交付该文件；没有实际执行或核验的事项不得声称完成。
+          - id: tool-fs
+            name: "@deepseek-ai/dsh-tool-fs"
+          - id: tool-bash
+            name: "@deepseek-ai/dsh-tool-bash"
+          - id: tool-jobs
+            name: "@deepseek-ai/dsh-tool-jobs"
+          - id: skill-office
+            name: "@deepseek-ai/dsh-skill-office"
+            config:
+              # This image provides Python authoring, not a document-rendering service.
+              cli: false
+          - id: skill-filesystem
+            name: "@deepseek-ai/dsh-skill-filesystem"
+            config:
+              customSkillDirs: []
+          - id: tool-skill
+            name: "@deepseek-ai/dsh-tool-skill"
+          - id: tool-present
+            name: "@deepseek-ai/dsh-tool-present"

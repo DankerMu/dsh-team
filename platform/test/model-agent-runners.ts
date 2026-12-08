@@ -1,5 +1,6 @@
 import type { CdpPage } from '../../scripts/probe-dsh-api-cdp.mjs';
 import type { ModelObserver } from './model-observer-fixture.ts';
+import { DATA_TURN } from './office-data-case.ts';
 import { EVENT_TURN } from './office-event-case.ts';
 import { MINUTES_TURN } from './office-minutes-case.ts';
 import { runOfficeProofreaderScenario } from './office-proofreader-model-fixture.mjs';
@@ -32,6 +33,7 @@ const delegated: Runner = ({ page, rpc, exec, evidence, officeObserver }) =>
 const minutes: Runner = (io) => runOfficeTurnScenario(io, MINUTES_TURN);
 const report: Runner = (io) => runOfficeTurnScenario(io, REPORT_TURN);
 const event: Runner = (io) => runOfficeTurnScenario(io, EVENT_TURN);
+const data: Runner = (io) => runOfficeTurnScenario(io, DATA_TURN);
 
 /**
  * One runner per `<id>/<case>` of `MODEL_AGENT_CASES` (`scripts/model-agents.mjs`); the
@@ -44,4 +46,5 @@ export const RUNNERS: Readonly<Record<string, Runner>> = {
   'office-minutes/manual': minutes,
   'office-report/manual': report,
   'office-event/manual': event,
+  'office-data/manual': data,
 };

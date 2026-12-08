@@ -1,4 +1,13 @@
-import { expect, it } from 'vitest';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, it, vi } from 'vitest';
+import type { CdpPage } from '../../scripts/probe-dsh-api-cdp.mjs';
+import { clickAllowOnce, typeComposer } from '../../scripts/probe-dsh-api-ui.mjs';
+import { RUNNERS } from './model-agent-runners.ts';
+import type { ModelObserver } from './model-observer-fixture.ts';
+import { boundSession, officeSnapshot, startOfficeTask } from './office-agent-model-fixture.mjs';
+import { READ_FILE_SET } from './office-artifacts.ts';
 import {
   DATA_PROMPT,
   dataReview,
@@ -6,7 +15,30 @@ import {
   QUARTERS,
   quarterWriteScript,
 } from './office-data-case.ts';
-import { closedWriteScript } from './office-docx-fixture.ts';
+import {
+  closedWriteScript,
+  officeReadScript,
+  officeXlsxReadScript,
+} from './office-docx-fixture.ts';
+
+// The browser and native-history seams of the model fixture; its file reads and verdict stay real.
+vi.mock('../../scripts/probe-dsh-api-ui.mjs', () => ({
+  SEND_BTN: 'send',
+  captureSettledScreenshot: vi.fn(),
+  clickAllowOnce: vi.fn(),
+  clickSelector: vi.fn(),
+  typeComposer: vi.fn(),
+  waitTurnIdle: vi.fn(),
+  waitFor: async (poll: () => Promise<unknown>) => {
+    for (let tries = 0; tries < 3; tries += 1) if (await poll()) return;
+    throw new Error('office-test-wait');
+  },
+}));
+vi.mock('./office-agent-model-fixture.mjs', () => ({
+  boundSession: vi.fn(() => ({ sessionId: 'session' })),
+  officeSnapshot: vi.fn(),
+  startOfficeTask: vi.fn(),
+}));
 
 type Row = readonly (string | number)[];
 const [first, second] = QUARTERS;
@@ -190,13 +222,15 @@ it('accepts the union in one sheet and a bar chart in another, and returns no ce
 });
 
 it.each([
-  ['the summary sheet first', book(summary(['barChart']), detail())],
+  ['the summary sheet first', '明细', book(summary(['barChart']), detail())],
   [
     'rows sorted by department',
+    '明细',
     merged([...rows].sort((a, b) => String(a[1]).localeCompare(String(b[1])))),
   ],
   [
     'shuffled columns and an extra 来源',
+    '明细',
     book(
       sheet('明细', [
         ['来源', '金额', '项目', '季度', '部门'],
@@ -213,6 +247,7 @@ it.each([
   ],
   [
     'the summary to the right and a trailing empty row',
+    '上半年',
     book(
       sheet(
         '上半年',
@@ -225,14 +260,23 @@ it.each([
       ),
     ),
   ],
-  ['a bar3DChart', book(detail(), summary(['bar3DChart']))],
-  ['one chart with barChart and lineChart', book(detail(), summary(['barChart', 'lineChart']))],
+  ['a bar3DChart', '明细', book(detail(), summary(['bar3DChart']))],
+  [
+    'one chart with barChart and lineChart',
+    '明细',
+    book(detail(), summary(['barChart', 'lineChart'])),
+  ],
   [
     'office-docx loaded beside office-xlsx',
+    '明细',
     history({ skills: [skill(0, 'office-docx'), skill(1, 'office-xlsx')] }),
   ],
-])('accepts a workbook with %s', (_name, change) => {
-  expect(dataReview({ ...ROUND, ...change })).toMatchObject({ workbook: '上半年.xlsx', rows: 9 });
+])('accepts a workbook with %s, its detail sheet %s', (_name, name, change) => {
+  expect(dataReview({ ...ROUND, ...change })).toMatchObject({
+    workbook: '上半年.xlsx',
+    detail: name,
+    rows: 9,
+  });
 });
 
 const ONE = first?.rows ?? [];
@@ -299,4 +343,87 @@ it.each([
   ['neither the rows nor a chart', 'rows', book(detail(ONE))],
 ])('rejects a workbook with %s', (_name, code, change) => {
   expect(() => dataReview({ ...ROUND, ...change })).toThrow(`office-data-${code}`);
+});
+
+it('keeps the shipped presets free of the seeds: no department, item or quarter workbook', () => {
+  const patch = readFileSync(
+    new URL('../../plugins/office-agents/cordis.patch.yml', import.meta.url),
+    'utf8',
+  );
+  const names = rows.flatMap(([, department, project]) => [String(department), String(project)]);
+  const shipped = ['一季度', '二季度', '上半年', ...names];
+
+  // The check reads the patch that ships the data preset, not one without it.
+  expect(patch).toContain('    - id: preset-office-data\n');
+  expect(shipped.filter((name) => patch.includes(name))).toEqual([]);
+});
+
+// Each seed's create-only write in QUARTERS order, built here from the literal work paths.
+const SEEDS = QUARTERS.map((quarter, index) =>
+  quarterWriteScript(quarter, ['/data/work/一季度.xlsx', '/data/work/二季度.xlsx'][index] ?? ''),
+);
+const FILE_SET = officeReadScript(READ_FILE_SET, '/data/work', 'office-files-observer');
+// The mocked .mjs exports are untyped (allowJs without checkJs); each is a vi.fn() above.
+const secondArguments = (mock: unknown) =>
+  vi.mocked(mock as (...args: unknown[]) => unknown).mock.calls.map((call) => call[1]);
+// Runs the registered runner; `exec` answers the shell reads in order and keeps each script.
+async function drive(replies: unknown[], turn?: Record<string, unknown>) {
+  const run = RUNNERS['office-data/manual'];
+  if (!run) throw new Error('office-data/manual has no runner');
+  const scripts: string[] = [];
+  const evidence = mkdtempSync(join(tmpdir(), 'dsh-team-data-'));
+  if (turn) vi.mocked(officeSnapshot).mockResolvedValueOnce(turn);
+  let failure: unknown;
+  try {
+    await run({
+      // The browser seam is mocked, so no CDP method is ever called on this page.
+      page: {} as CdpPage,
+      rpc: () => Promise.resolve({ items: [] }),
+      exec: (script: string) => {
+        scripts.push(script);
+        return Promise.resolve(JSON.stringify(replies.shift()));
+      },
+      evidence,
+      // The one-turn runner never reads the office observer.
+      officeObserver: {} as ModelObserver,
+    }).catch((error: unknown) => {
+      failure = error;
+    });
+    return {
+      failure,
+      scripts,
+      report: JSON.parse(readFileSync(join(evidence, 'office-data.json'), 'utf8')) as unknown,
+    };
+  } finally {
+    rmSync(evidence, { recursive: true, force: true });
+  }
+}
+
+it('drives one data turn, reads the new workbook as XLSX and keeps only the verdict', async () => {
+  const written = { status: 'written' };
+  const replies = [written, written, ROUND.before, ROUND.after, ROUND.merged];
+
+  const { failure, scripts, report } = await drive(replies, history());
+
+  expect(failure).toBeUndefined();
+  expect(scripts).toEqual([...SEEDS, FILE_SET, FILE_SET, officeXlsxReadScript(PATH)]);
+  expect(secondArguments(typeComposer)).toEqual([DATA_PROMPT]);
+  expect(secondArguments(clickAllowOnce)).toEqual(['xlsx']);
+  expect(vi.mocked(startOfficeTask).mock.calls.map(([, id, name]) => [id, name])).toEqual([
+    ['office-data', '表格与数据分析'],
+  ]);
+  expect(vi.mocked(boundSession).mock.calls.map(([, , preset]) => preset)).toEqual(['office-data']);
+  expect(replies).toEqual([]);
+  expect(report).toEqual(dataReview(ROUND));
+});
+
+it('stops at the second seed when it already exists, before any snapshot', async () => {
+  const replies = [{ status: 'written' }, { status: 'exists' }];
+
+  const { failure, scripts, report } = await drive(replies);
+
+  expect(failure).toMatchObject({ message: 'office-data-seeds' });
+  expect(scripts).toEqual(SEEDS);
+  expect(replies).toEqual([]);
+  expect(report).toEqual({ failure: 'office-data-seeds' });
 });

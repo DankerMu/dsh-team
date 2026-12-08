@@ -76,6 +76,7 @@ export const SHIPPED_PRESET_IDS = [
   'office-minutes',
   'office-report',
   'office-event',
+  'office-data',
 ] as const;
 export const RETAINED_TOOLS = {
   standard: ['bash', 'read'],
@@ -101,6 +102,11 @@ export const RETAINED_TOOLS = {
   'office-report': ['read', 'write', 'edit', 'build_docx', 'skill', 'present'],
   // Event, as minutes: no bash row and no office-docx.
   'office-event': ['read', 'write', 'edit', 'build_docx', 'skill', 'present'],
+  // Data needs background jobs (spec: 后台任务), so all three job tools are required here.
+  'office-data': [
+    ...['bash', 'read', 'write', 'edit'],
+    ...['job_output', 'job_list', 'job_kill', 'skill', 'present'],
+  ],
 } as const;
 /**
  * Office preset id -> the Skills it must report: the observer's own copy of this table decides
@@ -113,6 +119,7 @@ export const OFFICE_SKILLS: Readonly<Record<string, readonly string[]>> = {
   'office-minutes': ['minutes-template'],
   'office-report': ['office-docx', 'report-structure'],
   'office-event': ['event-plan'],
+  'office-data': ['office-xlsx'],
 };
 /** Preset id -> tools that must not appear, judged on every observed preset. */
 export const EXCLUDED_TOOLS: Readonly<Record<string, readonly string[]>> = {
@@ -122,6 +129,8 @@ export const EXCLUDED_TOOLS: Readonly<Record<string, readonly string[]>> = {
   'office-minutes': ['bash', 'job_output', 'job_list', 'job_kill'],
   'office-report': ['bash', 'job_output', 'job_list', 'job_kill'],
   'office-event': ['bash', 'job_output', 'job_list', 'job_kill'],
+  // Design decision 2: no preset mounts the workspace dependency loader.
+  'office-data': ['build_docx', 'load_workspace_dependencies'],
 };
 
 function invalid(): never {
