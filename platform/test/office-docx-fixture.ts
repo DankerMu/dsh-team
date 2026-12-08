@@ -1,4 +1,4 @@
-import { LOAD } from './office-artifacts.ts';
+import { LOAD, READ_XLSX } from './office-artifacts.ts';
 
 // Used inside the owned image as uid1001; never creates or repairs the Agent's file.
 const READ_DOCX = String.raw`
@@ -67,3 +67,6 @@ except FileExistsError:
 
 export const officeDocxReadScript = (path: string) =>
   officeReadScript(READ_DOCX, path, 'office-docx-observer');
+
+export const officeXlsxReadScript = (path: string) =>
+  officeReadScript(READ_XLSX, path, 'office-xlsx-observer');
