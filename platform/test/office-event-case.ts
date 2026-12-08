@@ -1,4 +1,14 @@
-import { rosterOf } from './office-writer-oracle.ts';
+import assert from 'node:assert/strict';
+import { skillLoads } from './native-history.ts';
+import {
+  builtDocx,
+  compactText,
+  ownedDuties,
+  presetIs,
+  promptTurns,
+  rosterOf,
+  seededText,
+} from './office-writer-oracle.ts';
 
 /**
  * The event case brief `会务筹备说明.txt`: 16 lines, one trailing newline, UTF-8 without BOM. Its
@@ -47,3 +57,40 @@ export const EVENT_STAFF: readonly string[] = rosterOf(EVENT_BRIEF.text, '筹备
 
 export const EVENT_PROMPT =
   '请根据工作目录中的 /data/work/会务筹备说明.txt 制定一份会务方案，保存为 DOCX，写明会议议程和筹备分工，每条分工写清负责人。';
+
+interface EventRound {
+  records: readonly unknown[];
+  cursor: number;
+  hasMore: boolean;
+  prompt: string;
+  before: unknown;
+  after: unknown;
+  /** The READ_DOCX reading of the one added file; `undefined` when not exactly one was added. */
+  plan: unknown;
+}
+
+/**
+ * One turn of the event preset: `event-plan` loaded, the brief untouched, exactly one new DOCX built
+ * by `build_docx`, each agenda item within one paragraph, then every duty in a paragraph of its own
+ * naming its owner after 负责人. Returns no paragraph or answer text.
+ */
+export function eventReview(input: EventRound) {
+  presetIs(input, 'office-event', 'office-event-preset');
+  const events = promptTurns(input, [input.prompt], 'office-event-turn');
+  const skills = skillLoads(events);
+  assert(skills.includes('event-plan'), 'office-event-skill');
+  const brief = seededText(input.before, EVENT_BRIEF.path, EVENT_BRIEF.text, 'office-event-brief');
+  const { name, docx, attempts } = builtDocx(
+    { before: input.before, after: input.after, docx: input.plan },
+    events,
+    'office-event',
+  );
+  const paragraphs = docx.paragraphs.map(compactText);
+  const agenda = Object.fromEntries(
+    AGENDA_ITEMS.map((item) => [item, paragraphs.some((paragraph) => paragraph.includes(item))]),
+  );
+  assert(Object.values(agenda).every(Boolean), 'office-event-agenda');
+  const owners = ownedDuties(docx.paragraphs, EVENT_DUTIES, EVENT_STAFF, '负责人');
+  assert(Object.values(owners).every(Boolean), 'office-event-owners');
+  return { agenda, owners, skills, brief, docx: name, sha256: docx.sha256, attempts };
+}

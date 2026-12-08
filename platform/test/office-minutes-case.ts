@@ -4,7 +4,7 @@ import { textWriteScript } from './office-docx-fixture.ts';
 import type { DocxTurn } from './office-docx-turn-model-fixture.mjs';
 import {
   builtDocx,
-  compactText,
+  ownedDuties,
   presetIs,
   promptTurns,
   rosterOf,
@@ -60,19 +60,6 @@ interface MinutesRound {
   minutes: unknown;
 }
 
-const ANCHOR = '责任人';
-
-// After the anchor, the earliest-placed attendee is the owner; a paragraph naming another item fails.
-function owns(paragraph: string, { item, owner }: { item: string; owner: string }) {
-  const t = compactText(paragraph);
-  if (!t.includes(item) || !t.includes(ANCHOR)) return false;
-  if (ACTION_ITEMS.some((other) => other.item !== item && t.includes(other.item))) return false;
-  const tail = t.slice(t.indexOf(ANCHOR));
-  const placed = ATTENDEES.filter((name) => tail.includes(name));
-  placed.sort((a, b) => tail.indexOf(a) - tail.indexOf(b));
-  return placed[0] === owner;
-}
-
 /**
  * One turn of the minutes preset: the template loaded, the seeded record untouched, exactly one new
  * DOCX built by `build_docx`, and every action item in a paragraph of its own naming its owner.
@@ -88,9 +75,7 @@ export function minutesReview(input: MinutesRound) {
     events,
     'office-minutes',
   );
-  const owners = Object.fromEntries(
-    ACTION_ITEMS.map((action) => [action.item, docx.paragraphs.some((p) => owns(p, action))]),
-  );
+  const owners = ownedDuties(docx.paragraphs, ACTION_ITEMS, ATTENDEES, '责任人');
   assert(Object.values(owners).every(Boolean), 'office-minutes-owners');
   return { owners, skills, record, docx: name, sha256: docx.sha256, attempts };
 }
