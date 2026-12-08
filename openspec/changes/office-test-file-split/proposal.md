@@ -27,10 +27,10 @@ Behavior-preserving moves only. Assertions, case titles, messages, generated scr
 - Rule for every other top-level symbol: it moves when every reference to it is in moved code. Otherwise it stays in `managed-policy-fixture.ts` and is exported for the scenario module. Measured on 25db808a, this moves:
   - `CANONICAL_SEED`, `LIVE_PATCH`, `PROFILE_PATCH`, `HOME_PATCH`, `TAMPERED_LIVE`;
   - `ALT_ADDRESS`, `EMPLOYEE_HOME`, `CUSTOM_PRESET_ID`, `CUSTOM_DESCRIPTION`, `CUSTOM_INSERT`;
-  - `hashBytes`, `repositoryCanonicalHash`;
+  - `hashBytes`, `repositoryCanonicalHash`, `adapterPresetIds`;
   - the imports used only by these.
 
-  `startWeb`, `STATE_MARKER`, `STATE_MARKER_BODY`, `API_KEY_VALUE`, `INVALID`, `MIGRATION_OVERLAY_SETTINGS`, `docker`, `parseJsonRecord`, `requireStringField`, `adapterPresetIds` and `sameSet` stay, because shared code also uses them. The implementer re-derives the list with the same rule.
+  `startWeb`, `STATE_MARKER`, `STATE_MARKER_BODY`, `API_KEY_ENV`, `API_KEY_VALUE`, `INVALID`, `MIGRATION_OVERLAY_SETTINGS`, `docker`, `parseJsonRecord`, `requireStringField`, `sameSet` and the `PublishedOverlay` type stay, because shared code also uses them; the ones the scenario module needs are exported. The implementer re-derives both lists with the same rule.
 
 - Dependency direction: `managed-policy-scenario.ts` imports from `managed-policy-fixture.ts`, never the reverse, so `no-circular` passes.
 - Importers: only the import line of `managed-policy.docker.test.ts` changes. The other 12 importers are untouched, including the two at 800/800: `managed-policy.integration.test.ts` and `permission-browser-fixture.mjs`.
@@ -39,14 +39,14 @@ Behavior-preserving moves only. Assertions, case titles, messages, generated scr
 
 Starts only after PR #908 (7.3) merges, from its oracle state.
 
-- First, the samples both halves use (`EXPECTED`, `PLUGIN_PAGE`, and any others found the same way) are extracted in place, values unchanged, to a new sample module `platform/test/managed-policy-oracle-samples.ts`. Test files never import from another `.test.ts`.
-- Then the office preset cases move, with the helpers and samples only they use, to `platform/test/office-preset-oracle.integration.test.ts`. On 265c212d these are `:77-175`, `:213-463` and `:783-807`. The implementer re-derives the ranges on the slice base.
-- The cordis and plugin-manager cases (`:176-212` on 265c212d) and every non-office case stay.
+- First, the samples both halves use (`EXPECTED`, `PLUGIN_PAGE`, and any others found the same way; `RETAINED_TOOLS` is already imported from `managed-policy-oracle.ts`) are extracted in place, values unchanged, to a new sample module `platform/test/managed-policy-oracle-samples.ts`. Test files never import from another `.test.ts`.
+- Then the office preset cases move, with the helpers and samples only they use, to `platform/test/office-preset-oracle.integration.test.ts`. On 265c212d these are `:77-175` and `:213-463`. The implementer re-derives the ranges on the slice base.
+- The cordis and plugin-manager cases (`:176-212` on 265c212d) and every non-office case stay. The office-general web cases (`:783-807`) also stay, next to the `WEB`, `webObservation` and `WEB_EXPECTED` samples they use, so the web samples need not be shared.
 - From then on, 7.4 and group 8 append to `office-preset-oracle.integration.test.ts`.
 
 ### Slice 3: `office-writer.integration.test.ts` → new `office-writer-delegation.integration.test.ts`
 
-- First, the samples the second half uses from the first (`NOTICE`, `PARSED`, `EVENTS`, `TURN`, `PROMPT`, `file`, and any others found the same way) are extracted in place, values unchanged, to `platform/test/office-writer-samples.ts`.
+- First, the samples the second half uses from the first (`NOTICE`, `PARSED`, `EVENTS`, `TURN`, `PROMPT`, and any others found the same way; `file` is used only before `:306` and stays) are extracted in place, values unchanged, to `platform/test/office-writer-samples.ts`.
 - Then the delegation and structured-construction cases, from `:306` (`DELEGATED_PROMPT`) to the end, move with their exclusive helpers to `platform/test/office-writer-delegation.integration.test.ts`.
 
 ### All slices
@@ -62,7 +62,7 @@ Starts only after PR #908 (7.3) merges, from its oracle state.
 
 ```text
 Issue type: refactor (test infrastructure)
-Fixture level: compact (moves only; no product code, entrypoint, state or shared resource)
+Fixture level: compact (override: the legacy-compatibility trigger touches test-file layout only, with no product code, entrypoint, state or shared resource; precedent 2026-11-25-custody-fixture-split)
 Upstream suggested level: absent (issue #914 is implementation-ready, M)
 Blast radius: every managed-policy and office oracle case, and the managed-policy Docker scenario; a lost case, a changed import or a changed generated script silently drops or alters coverage
 Selected risk packs: Legacy compatibility (every case still runs with the same title and body; generated container scripts byte-identical)
@@ -81,4 +81,4 @@ Evidence floor: identical integration case list before/after; script hashes equa
 - Slice 2: `platform/test/managed-policy-oracle.integration.test.ts`, new `platform/test/managed-policy-oracle-samples.ts` and `platform/test/office-preset-oracle.integration.test.ts`.
 - Slice 3: `platform/test/office-writer.integration.test.ts`, new `platform/test/office-writer-samples.ts` and `platform/test/office-writer-delegation.integration.test.ts`.
 - `constraints.yaml`, `eslint.config.mjs`, `vitest.config.ts` and `knip.json` do not change. No `eslint-disable max-lines` is added.
-- A pure move counts its lines twice. A slice whose diff exceeds 400 lines carries `diff-limit-exempt`, with user approval, and its PR says it is a pure move.
+- A pure move counts its lines twice. Each slice carries `diff-limit-exempt` (user approved, 2026-12-08), and its PR says it is a pure move.
