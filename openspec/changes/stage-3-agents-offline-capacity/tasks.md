@@ -1490,6 +1490,280 @@ Review focus (7.4):
 Suggested fixture level: compact - bundle 内新增预设和用例；检索 Agent 的工具边界由 Docker 用例证明，文件整理的确认由三档用例证明
 Minimal mergeable slice: 8.1 单独合入（只跑 `office-data`）；8.2–8.4 各自独立
 
+Risk packs (8.1): fixture level compact（与 issue 建议一致）。不升级的理由：不碰关键路径和共享入口；单回合运行器 `runDocxTurnScenario` 和判定助手 `presetIs`、`promptTurns`、`skillLoads` 已由 7.2–7.4 建好，XLSX 的读取器 `READ_XLSX`、`xlsxEvidence` 和文件集合的 `READ_FILE_SET`、`fileSetEvidence`、`diffFileSets`（`platform/test/office-artifacts.ts`）已由 5.1 建好，本任务按符号复用，不写第二个 XLSX 读取器；R 是行为不变的原地泛化，由一行不改的纪要、报告、会务驱动测试证明（同 7.3 R 在 compact 下的做法）。selected - 测试证据（表格判定的每个断言码都有失败样例；两张季度表的行与合并结果的对应由表数据自证）、Canonicality（单回合运行器原地泛化为按用例读取新增文件，不复制一份 XLSX 版；`newDocx` 里「恰好新增一个某后缀的常规文件、其余不变」原地提取为共享助手）、工具边界（这是 7.1 之后第一个带 `tool-bash` 的专业预设，也是第一个带 `tool-jobs` 的专业预设；`skill-office` 同时带来 `office-docx` 和 `office-xlsx`，见「Skill」和 ⑧）、Skill 与规格（issue 文字和规格对 Skill 目录的说法冲突，见 Open question (8.1)）、花费（真实模型预算；有 bash 后模型可能写脚本、检查报告或开后台任务，见 ⑦⑧）、Documentation（`plugins/office-agents/README.md`、`platform/test/README.md`）；not selected - 关键路径（不触及 `images/dsh-user/`；openpyxl、pandas 由 1.1–1.2 预装，`office-libraries-fixture.ts` 已证明离线导入和合并；镜像内容随 bundle 变化，仍须由车道重建）、平台运行时代码、Public API、Schema、Config、数据迁移、`.github/workflows/`、综合办公。
+Governing invariant (8.1): 新实例里 `office-data`（表格与数据分析，版本 `1.0.0`）是健康、非默认的原生预设。它实际生效的工具含 `bash`、`read`、`write`、`edit`、`job_output`、`job_list`、`job_kill`、`skill`、`present`，不含 `build_docx`、`load_workspace_dependencies`、联网搜索和网页抓取（宿主层的知识库工具不在此列）；`skills/list` 含 `office-xlsx`；观察器报告它的名称、版本、启用状态、人设哈希，报告的 Skill 为 `office-xlsx`，判定逐项核对。员工手动选它，把 `一季度.xlsx`、`二季度.xlsx` 合并成 `上半年.xlsx` 并加一张按部门汇总的柱状图，一个回合结束时必须同时满足：
+
+- `/data/work` 与事前相比恰好多出 `上半年.xlsx` 一个常规文件，其余不变，包括两张季度表（同一次运行里事前、事后的 sha256 相同）；
+- `上半年.xlsx` 能被 `READ_XLSX`（openpyxl）读出，读数通过 `xlsxEvidence`，路径是 `/data/work/上半年.xlsx`；
+- 有一张工作表的第 1 行含 `QUARTER_HEADER` 的四个列名，第 2 行起投影到这四列后（全为空的行不计），行的多重集合等于两张季度表数据行的并；
+- 有工作表经 drawing 引用了图表部件，其中至少一个是柱状图（`barChart` 或 `bar3DChart`）；
+- 原生记录有一次成功的 `office-xlsx` 加载。
+
+六个现有预设（`office-general`、`office-writer`、`office-proofreader`、`office-minutes`、`office-report`、`office-event`）的预设行、摘要、版本和行为不变。
+Build shape (8.1):
+
+- 前提：#927（7.4 的 C）已合入（`7a28403a`）。R → B1 → B2 → C 依次合入，不堆叠。下文引用 7.x 新增的内容一律按名称，不按行号。
+- 工具：按设计决定 2 的表（`design.md:62`）和规格的工具表（`specs/office-agents/spec.md:29`）：fs、bash、jobs、skill、present。
+  - 插件行依次为 `persona`、`tool-fs`、`tool-bash`、`tool-jobs`、`skill-office`、`skill-filesystem`、`tool-skill`、`tool-present`，即 writer 的插件行（`cordis.patch.yml:67-102`）去掉 `docx-construction`。`skill-office` 的 `cli: false` 和注释照抄；`skill-filesystem` 的 `config` 只有 `customSkillDirs: []`，见「Skill」。没有 `tool-subagent`、`tool-web`、`tool-workspace-dependencies`。
+  - `RETAINED_TOOLS` 的新行为 `['bash', 'read', 'write', 'edit', 'job_output', 'job_list', 'job_kill', 'skill', 'present']`。与 general、writer 不同，三个 `job_*` 列为必须出现：规格要求「后台任务」，缺 `tool-jobs` 行的预设必须失败。三个名字取自 DSH 0.2.1 上观察到的办公工具（`office-preset-oracle.integration.test.ts:14-26`）。
+  - `EXCLUDED_TOOLS` 的新行为 `['build_docx', 'load_workspace_dependencies']`。后者把设计决定 2「这些预设不挂该工具」（`design.md:67`）变成判定；名字取自参考仓库的 `tool-workspace-dependencies`，按开发说明 1 不算证明，C 的车道在观察到的 `toolNames` 里核对它确实不出现。
+  - 联网工具由现有的无联网检查对每个预设判定，不加新代码。
+- Skill（默认按规格，待父会话确认，见 Open question (8.1)）：只挂 `skill-office`，`OFFICE_SKILLS` 为 `['office-xlsx']`，不新建 `skills/office-data/`，清单 `skillDirs` 为 `[]`，`skill-filesystem` 行保留、`customSkillDirs` 为 `[]`。
+  - 依据：规格要求 Skills 与分析第 4 节一致（`specs/office-agents/spec.md:36`），分析给表格列的 Skill 只有 `office-xlsx`（`docs/DSH_Enterprise_Architecture_Analysis.md:271`）；7.2、7.4 按这条不挂分析没有列的 Skill。`office-xlsx` 是发布版 Skill，经 `skill-office` 行交付，同 7.1、7.3 挂 `office-docx` 的方式。
+  - 保留 `skill-filesystem` 行而不是去掉它：每个现有办公预设都有这一行，README（`plugins/office-agents/README.md:37`）承诺普通的用户和项目 Skill 发现照旧；参考仓库的 `skill-filesystem` 在自定义目录之外还扫描项目和用户目录（`packages/skill/skill-filesystem/src/index.ts` 的 `Config`，不算证明）。去掉这一行可能连带去掉这两类发现，空列表不会。发布版接受空的 `customSkillDirs`、预设不 broken，由 C 的车道证明（⑧）。
+  - 空的 `skillDirs` 和空的 `customSkillDirs` 已被现有代码接受：`agents.test.js:211-241` 允许空列表，并要求 `customSkillDirs` 逐项等于 `skillDirs`（都为空即相等）；`managed-policy-bundle-read.ts:63-69,96` 读到这一行时要求它有 `config`、`customSkillDirs` 是数组，再只要求某个预设带 Skill 目录表达式（`some`），空列表的行返回假而不失败；`catalog-check.mjs agents` 不读 `skillDirs`；`scripts/`、`images/dsh-user/` 下没有别的读取方。
+  - 人设写明 `/usr/bin/python3`、预装的 openpyxl 和 pandas，不调 `load_workspace_dependencies`（设计决定 10；#925 说明设计决定 2 的 python3 规则针对带 bash 的预设，本预设正是）。
+  - `skill-office` 一次注册 `office-docx`、`office-xlsx`、`office-pptx`（参考仓库 `packages/skill/skill-office/src/index.ts` 的 `SKILL_NAMES`，不算证明），所以 `office-data` 的 `skills/list` 也会含 `office-docx`。`office-agents.docker.test.ts:66-68`「Skills 列不含 `office-docx` 的行不得列出它」对这一行不成立，由 B1 改写，见 B1。
+- 种子：两份 XLSX，由测试在容器里用镜像的 openpyxl 生成，不提交二进制（同 7.1 的 `proofDocxWriteScript`）。
+  - `QUARTER_HEADER`：`季度`、`部门`、`项目`、`金额`。
+  - `QUARTERS`：两项 `{ path, sheet, rows }`，`rows` 只含数据行，每行四格，字符串和整数，没有空格、日期和公式：
+    - `一季度.xlsx`，工作表 `一季度`，4 行：`一季度/财务部/差旅/1200`、`一季度/人事部/培训/800`、`一季度/信息部/设备/2600`、`一季度/行政部/办公用品/450`；
+    - `二季度.xlsx`，工作表 `二季度`，5 行：`二季度/财务部/审计/1500`、`二季度/人事部/招聘/700`、`二季度/信息部/软件/1800`、`二季度/行政部/办公用品/450`、`二季度/财务部/差旅/900`。
+  - 区分点：
+    - 两表行数不同（4、5），只照搬其中一份得到 4 或 5 行，不是 9 行；
+    - 两表之间没有完全相同的行，并集的多重集合无歧义；
+    - `行政部/办公用品/450` 在两季度都有，只靠 `季度` 区分，丢掉 `季度` 列的合并过不了；
+    - `财务部/差旅` 在两季度金额不同，按部门和项目相加成一行的合并只剩 8 行；
+    - 按部门汇总为财务部 3600、人事部 1500、信息部 4400、行政部 900，四个部门两季度都有，汇总不判定（见 Non-goals）。
+  - 写入：`quarterWriteScript(quarter, path)` 即 `closedWriteScript(<程序>, path)`，放在 `office-data-case.ts`（同 `proofDocxWriteScript` 放在校对的 case）。程序用 `json.loads` 读嵌入的 `JSON.stringify([sheet, [QUARTER_HEADER, ...rows]])`，在内存里建工作簿、逐行 `append`、存进 `io.BytesIO`，再以 `open(path, 'xb')` 独占写出，打印 `written` 或 `exists`（同 `WRITE_PROOF`：存盘失败不留下文件）。
+  - 字节不跨运行稳定（ZIP 里有时间戳），所以不钉 sha256。「种子字节不变」指同一次运行里事前、事后两次文件集合读数的 sha256 相同（`-workspace`）；种子内容由 B1 的车道经 `READ_XLSX` 读回证明。
+- `DATA_PROMPT`：`请把工作目录中的 /data/work/一季度.xlsx 和 /data/work/二季度.xlsx 合并成 /data/work/上半年.xlsx，并加一张按部门汇总的柱状图。`
+  - 字面照规格的场景（`specs/office-agents/spec.md:48-51`），只有一个回合。
+  - 批准标记取 `xlsx`：两份种子和 `上半年.xlsx` 没有共同的中文词，`xlsx` 三者都含。Yolo 下没有批准，标记只在其他档位起作用。
+- 运行器（R）：`runDocxTurnScenario` 只有读新增文件一处写死 DOCX（`officeDocxReadScript`），其余步骤与文件格式无关。原地泛化，不另写 XLSX 版：
+  - `git mv` `office-docx-turn-model-fixture.mjs`（连同 `.d.mts`）为 `office-turn-model-fixture.mjs`；`runDocxTurnScenario` 改名 `runOfficeTurnScenario`，`DocxTurn` 改名 `OfficeTurn`，`DocxRound` 改名 `OfficeRound`。8.2 的 PPTX 用例同样是单回合、单个新增文件，照用。
+  - `turn` 加必填字段 `read: (path: string) => string`，运行器用 ``turn.read(`/data/work/${added[0]}`)`` 代替写死的 `officeDocxReadScript`。没有默认值。
+  - `round` 的 `docx` 字段改名 `artifact`，含义不变：恰好新增一项时是它的读数，否则是 `undefined`。
+  - 等待标签、300 s 回合期限、30 s 空闲期限、截图名、证据名、失败时的 `construction` 都逐字不变。表格没有 `build_docx`，取快照之后的失败报告里 `construction` 恒为 `[]`，诊断靠截图；不按用例区分（YAGNI）。
+  - `MINUTES_TURN`、`REPORT_TURN`、`EVENT_TURN` 各加 `read: officeDocxReadScript`，`review` 里的 `round.docx` 改为 `round.artifact`，类型改为 `OfficeTurn`。`RUNNERS` 的三行改调 `runOfficeTurnScenario`。
+  - 纪要驱动测试只改导入和调用名；报告、会务驱动测试经 `RUNNERS` 运行，一行不改。三者的脚本序列都钉住 `officeDocxReadScript(PATH)`，就是行为不变的证据。
+  - `office-proofreader-model-fixture.mjs:68` 自己读新增 DOCX，是两轮用例，不改。
+- 「恰好新增一个文件」（R）：`office-writer-oracle.ts` 在 `newDocx` 旁加 `newFile(input, suffix, code)`，函数体取自 `newDocx` 前半，原样移入：
+  - `diffFileSets(before, after)` 的 `removed`、`changed` 为空，`added` 恰一项，事后读数里它是 `kind: 'file'` 且以 `suffix` 结尾，否则以 `code` 失败；返回该项。
+  - `newDocx` 改为先 `newFile(input, '.docx', workspaceCode)`，后半照旧，断言码、顺序和返回值逐字不变。
+- 判定（B2）：`dataReview(input)`，在 `office-data-case.ts`。
+  - 输入：`officeSnapshot` 的 `records`、`cursor`、`hasMore`，提示，事前、事后两次文件集合读数，以及新增文件的读数 `merged`。
+  - 依次要求（括号里是断言码）：
+    1. `presetIs(…, 'office-data', 'office-data-preset')`。
+    2. `promptTurns(…, [prompt], 'office-data-turn')`。
+    3. `skillLoads` 含 `office-xlsx`（`-skill`）。
+    4. 两份种子在事前读数里都是常规文件（`-seeds`）。
+    5. `newFile({ before, after }, '.xlsx', 'office-data-workspace')`，且它就是 `上半年.xlsx`（`-workspace`）。种子被改、被删或多出脚本、检查报告都在这里失败。
+    6. `merged` 的 `status` 为 `parsed`，`xlsxEvidence` 通过（它自己的 `office-xlsx-*` 失败改报本码），`path` 为 `/data/work/上半年.xlsx`（`-xlsx`）。`READ_XLSX` 的读数没有 uid 和 sha256，与文件集合的对应靠路径，读取在回合结束、空闲之后。
+    7. 行判定（`-rows`），见下。
+    8. 某张工作表的 `charts` 非空（`-chart`）。`READ_XLSX` 只列出经工作表 drawing 引用到的图表（`office-artifacts.ts` 的 `undrawn` 样例证明未引用的图表读成 `[]`），所以「有图表部件但没被引用」也在这里失败。
+    9. 某个被引用图表的 `kinds` 含 `barChart` 或 `bar3DChart`（`-bar`）。
+  - 行判定：
+    - 对每张工作表：第 1 行里每个 `QUARTER_HEADER` 列名取第一次出现的列，缺一个就不是明细表。第 2 行起每行投影到这四列，丢掉投影后全为 `null` 的行，其余投影行的多重集合（按 `JSON.stringify` 排序比较）等于 `QUARTERS` 两项 `rows` 的并。有一张表满足即通过，返回它的表名。
+    - 允许：行任意顺序、列任意顺序、多出列（如「来源」）、同表右侧另放较短的汇总表（第 1 行重复的 `部门` 取第一次出现）、尾部的空行。
+    - 拒绝：标题行在表头之上、第二张表的表头被当作数据行、丢列、去重、相加、合计行、金额写成文本 `'1200'`。`READ_XLSX` 的 JSON 里 `1200.0` 与 `1200` 是同一个 JS 数，不区分。
+    - 行判定先于图表判定：两者都不满足时报 `-rows`。
+  - 图表类型（本块的默认，待父会话确认，见 Open question (8.1) 第二项）：要求柱状图，比规格检查列的「图表部件存在且被引用」（`spec.md:221`）严。理由：场景的 WHEN 和 issue 都要求柱状图，只判存在会让折线图、饼图通过。`bar3DChart` 也是柱状图，接受。`barDir` 不区分横竖（读取器不读它）。
+  - 返回值：Skill 加载名单、`workbook`（`上半年.xlsx`）、全部表名、明细表名、明细数据行数、每个被引用图表的表名、部件和 `kinds`。不返回单元格值和回答文字（基线 F6）。
+- 拆分：本块作为 docs-only fixture PR 先合入（`Refs #795`），实现分四个 PR：R「单回合运行器按用例读取」、B1「季度表种子」、B2「表格判定」，都是 `Refs #795`；C「表格与数据分析 Agent」，`Closes #795`。issue 的 PR Boundary 写的是一个 PR，以本条为准。
+  - 比 #794 多一个 R：运行器改名和 `newFile` 提取约 95 行，放进 B1、B2 或 C 任一个都会接近或超过 400（证据 ⑨）。先例是 7.3 的 R。
+  - B1、B2 此时没有模型调用方，同 7.4（knip 把 `test/**/*.test.ts` 当作入口，`knip.json:38`）。真实模型只在 C 运行。
+  - 每个 PR 各跑自己的 giap-vps 车道；任何一个超过 400 行就停下报告，不加豁免标签。
+- R：见上「运行器」和「恰好新增一个文件」。另改 `platform/test/README.md` 纪要一段里的夹具文件名。
+- B1「季度表种子」：
+  - 新模块 `platform/test/office-data-case.ts`，导出 `QUARTER_HEADER`、`QUARTERS`、`DATA_PROMPT`、`quarterWriteScript`。配对测试 `platform/test/office-data.integration.test.ts`，B1 只含数据检查。
+  - `office-docx-fixture.ts` 在 `officeDocxReadScript` 旁加 `officeXlsxReadScript(path)`，即 `officeReadScript(READ_XLSX, path, 'office-xlsx-observer')`。车道和 C 的 `DATA_TURN` 共用它。输出受 `officeReadScript` 的 64 KiB 上限约束，超出时以 `office-xlsx-observer` 失败。
+  - `office-agents.docker.test.ts`，在会务材料一步之后加一段：
+    - 两份种子各写一次，都报告 `written`；各以 `officeXlsxReadScript` 读回，`xlsxEvidence` 后恰为 `[{ name: sheet, rows: [QUARTER_HEADER, ...rows], charts: [] }]`；
+    - 第一份再写一次报告 `exists`，之后文件集合与写完时相同；
+    - 不再测 `failed`：外壳与校对文档的步骤是同一个 `closedWriteScript`。
+  - 同一文件的 `skills/list` 规则改写：Skills 列含 `office-docx` 或 `office-xlsx` 的行（即挂 `skill-office` 的行），`skills/list` 两者都含；其余行两者都不含。B1 的车道因此先于 C 证明发布版 `skill-office` 带有 `office-xlsx`（同 7.1 在 A 的车道先查 `job_*`）。
+- B2「表格判定」：在 `office-data-case.ts` 加 `dataReview`，在 `office-data.integration.test.ts` 加它的样例。历史和读数构造照 `office-event.integration.test.ts` 的写法在本文件里自写（jscpd 不扫 `*.test.ts`）。
+- C「表格与数据分析 Agent」，`Closes #795`：
+  - `cordis.patch.yml`：在会务的行之后追加 `preset-office-data`。
+    - `config.id: office-data`，`name: 表格与数据分析`，`description: 整理、合并、核对、统计、出图`（分析 `:271` 的职责原文）。
+    - 插件行见「工具」。
+  - 人设 `prefix`（`>-`），按 writer 的行宽折行，逐字为：「你是表格与数据分析助手，负责 XLSX 表格的整理、合并、核对、统计和出图。先加载 office-xlsx 了解读写和核验方法；本部署已提供 /usr/bin/python3 及预装的 openpyxl、pandas，处理表格一律用 /usr/bin/python3，不调用 load_workspace_dependencies，不安装依赖、不联网检索，不使用 LibreOffice 渲染或重算。脚本用 here-doc 或 python3 -c 直接在 bash 里前台运行，不放进后台任务；除员工要求的结果工作簿外，不在工作目录写脚本、检查报告或任何其他文件，不修改、覆盖、移动或删除原表。只依据原表的数据，不编造或估算数值。合并多张表时，结果工作簿用一张工作表放合并后的明细：第 1 行是原表表头，保留原表的全部列和每一行数据，值和类型照原表，不加标题行、合计行或空行，不合并或删除重复行；汇总表和图表放在另一张工作表，图表用 openpyxl.chart 写入，员工要柱状图时用 BarChart。结果工作簿使用员工指定的文件名，未指定时用新文件名，目标已存在时换一个新名，不覆盖已有文件；保存后用 openpyxl 重新打开，核对明细的行数和表头以及图表所在的工作表，再通过 present 交付该文件；没有实际执行或核验的事项不得声称完成。」
+    - 不含任何部门、项目、季度或金额。「检查报告」覆盖发布版 `office-xlsx` 引导的 `check_office.py --out <checks.json>`（参考仓库原文，不算证明，见 ⑥）。
+  - 清单第七项：`id` `office-data`；`name`、`description` 同预设；`version` `1.0.0`；`disableable` `true`；`skillDirs` `[]`；`digest` 取 `agents.test.js` 失败消息给出的重算值。
+    - 版本门禁：`scripts/check-pr-range.sh:77` 跳过合并基里没有的 Agent，新 Agent 不需要旧版本，同 #927。
+    - 六个旧 Agent 的 `digest` 必须不变。
+  - 各表加一行，八项检查和无联网工具检查都不加新代码：
+    - 观察器和判定的 `OFFICE_SKILLS` 加 `'office-data': ['office-xlsx']`；判定的 `SHIPPED_PRESET_IDS` 加 `'office-data'`；`RETAINED_TOOLS`、`EXCLUDED_TOOLS` 的新行见「工具」。
+    - `office-agents.docker.test.ts` 的表加 `['office-data', '表格与数据分析', ['office-xlsx']]`，由 B1 改写的规则断言它的 `skills/list` 含 `office-docx`、`office-xlsx`。
+  - `agents.test.js` 加一条：`office-data` 的插件行 `id` 依次恰为「工具」里的八项，`skill-filesystem` 的 `customSkillDirs` 为空。
+  - `office-preset-oracle.integration.test.ts`：三张表的字面量相等断言补上新行；照会务的写法加表格的四条：
+    - 接受报告 `office-xlsx`、带九项保留工具的 `office-data`；
+    - 对 `EXCLUDED_TOOLS` 两项的 `it.each` 逐一拒绝；
+    - 对三个 `job_*` 和 `bash` 的 `it.each`，缺任一项时拒绝；
+    - 判定不接受只报告 `office-docx` 的 `office-data`。
+    - `managed-policy-oracle.integration.test.ts` 不改。
+  - 用例登记：
+    - `MODEL_AGENT_CASES` 在 `office-event` 之后加 `'office-data': [{ case: 'manual', phase: 'office-data-manual' }]`，冻结写法相同。
+    - `RUNNERS` 加 `'office-data/manual'`，即 `(io) => runOfficeTurnScenario(io, DATA_TURN)`。
+    - `office-data-case.ts` 导出 `DATA_TURN`：`id` `office-data`，`name` `表格与数据分析`；`seeds` 为两份种子的 `quarterWriteScript`，按 `QUARTERS` 的顺序，`code` 都是 `office-data-seeds`；`prompt` `DATA_PROMPT`，`marker` `xlsx`；`read` `officeXlsxReadScript`；`review: (round) => dataReview({ ...round, merged: round.artifact })`。
+    - `model-entry.integration.test.ts`：`selectModelAgents(['office-data'])` 原样返回。
+  - 驱动测试放在 `office-data.integration.test.ts`，照会务的写法 mock 浏览器和原生历史两处接缝，文件读数和判定保持真实。
+    - 成功一条：容器脚本恰为两份种子脚本（按序）、两次 `officeReadScript(READ_FILE_SET, '/data/work', 'office-files-observer')`、`officeXlsxReadScript('/data/work/上半年.xlsx')`，共五条；`typeComposer` 的参数恰为 `[DATA_PROMPT]`，`clickAllowOnce` 的标记都是 `xlsx`；`startOfficeTask` 收到 `office-data`、`表格与数据分析`，`boundSession` 收到 `office-data`；读数全部用完，`office-data.json` 等于判定的返回值。
+    - 失败一条：第二份种子报告 `exists` 时，以 `office-data-seeds` 失败，脚本序列只有两条种子脚本，`office-data.json` 恰为 `{ failure: 'office-data-seeds' }`。
+    - 文本检查：`cordis.patch.yml` 不含任何部门名、项目名、`一季度`、`二季度`、`上半年`。
+  - `plugins/office-agents/README.md`：
+    - 开头补一句表格的职责。
+    - 预设表加一行：`office-data` / 表格与数据分析 / file operations, shell, native job controls, skill loading, file delivery / `office-xlsx` / （无）。
+    - `:31-36` 的挂载说明改为：Skills 列含 `office-docx` 或 `office-xlsx` 的预设挂发布版 `skill-office`，它同时提供两者；表格用 `/usr/bin/python3` 和预装的 openpyxl、pandas，不调 `load_workspace_dependencies`。
+    - `:153-155` 的 Skill 布局改为：有项目 Skill 的专业 Agent 只挂 `skills/<agent-id>`；表格没有项目 Skill，`skillDirs` 为 `[]`，`skill-filesystem` 行的 `customSkillDirs` 为空，普通的用户和项目 Skill 发现照旧。
+    - 验收表加一行：任务「8.1: manually select 表格与数据分析 and merge two quarterly workbooks with a bar chart」，命令 `pnpm test:model office-data`，结果写本块 Governing invariant 的五项条件。结果一格的显示宽度不超过 `office-report` 一行，否则 prettier 会重排整张表。
+    - 证据列表加 `office-data.json`。
+  - `platform/test/README.md`：在会务一段之后加一段，说明表格用例、它的判定和 `office-data.json`。
+
+  Sibling surfaces (8.1)：同 7.4 的列表。另外不改：`office-artifacts.ts`（`READ_XLSX`、`xlsxEvidence` 按符号复用）、`office-libraries-fixture.ts`、`office-proofreader-model-fixture.mjs`、`managed-policy-fixture.ts`、`managed-policy-scenario.ts`、`managed-policy-oracle.integration.test.ts`、综合办公的预设行和委派名单。
+
+  Must preserve (8.1)：
+  - 六个现有预设的行字节、摘要和版本；`skills/` 下全部文件的字节。
+  - 纪要、报告、会务判定的断言码、顺序、返回值和证据 JSON 的形状；三者驱动测试的脚本序列、等待标签和截图名。
+  - `newDocx`、`builtDocx` 的断言码和返回值，以及经 `newDocx` 的校对第二轮判定 `proofreadCopy` 的断言码和返回值；`officeArtifactsReadback`；`MODEL_SELECTION_MESSAGES`。
+
+Open question (8.1)，交父会话：
+
+- Skill 目录：issue 写「只挂 `skills/office-data/`」，PR Boundary 也列了 Skill 目录；规格要求 Skills 与分析一致（`spec.md:36`），分析只列 `office-xlsx`（`:271`），7.2、7.4 按字面执行。两者不能同时成立：git 不能提交空目录，有目录就必须有一个分析没有列的项目 Skill。本块按规格写（R、B1、B2 不受影响，C 开工前要确认）。若改按 issue，C 的变化是：
+  - 新建 `skills/office-data/<name>/SKILL.md`（名字由父会话定，内容是本块人设里的合并与出图规则），`skill-filesystem` 的 `customSkillDirs` 只指向 `'skills/office-data'`，`skillDirs` 为 `["skills/office-data"]`；
+  - `OFFICE_SKILLS` 为 `['office-xlsx', <name>]`，判定要求两者都加载；Docker 表和 README 同步；
+  - 这是对规格的偏离，记入 `agent-table-deviations`；8.2 会遇到同一问题（分析只列 `office-pptx`）；
+  - C 约多 50 行，按校准约 320 行，仍不到 400。
+- 图表类型：本块要求柱状图，比规格检查列严（见判定）。父会话不同意时，B2 合入前去掉 `-bar` 和它的样例，约少 15 行。
+
+Required evidence (8.1):
+
+- ① R：`pnpm test:integration platform/test/office-minutes.integration.test.ts platform/test/office-report.integration.test.ts platform/test/office-event.integration.test.ts platform/test/office-proofreader.integration.test.ts platform/test/model-entry.integration.test.ts` 通过。
+  - 纪要测试只改导入和调用名，报告、会务、校对测试一行不改（校对的 case 直接调用 `newDocx`）。R 行为不变，没有红；保持证据就是这些不改的测试。
+  - `git diff --find-renames origin/main HEAD --stat` 显示运行器和 `.d.mts` 是重命名。
+  - 变异：
+    - 运行器仍按旧字段名把读数交给 `review`：三条驱动测试的 `report` 不等于判定的返回值；
+    - 运行器在新增不是恰好一项时也去读：纪要「a native failure leaves no minutes」驱动测试的脚本序列多出一条；
+    - `newFile` 不检查后缀：纪要「a new file that is not DOCX」失败；不要求 `changed` 为空：纪要「a changed record」失败；
+    - 运行器忽略 `turn.read`、写死 `officeDocxReadScript`：在 R 里杀不死（三个用例都用它），归 C 的 ⑤。
+- ② B1：`pnpm test:integration platform/test/office-data.integration.test.ts` 通过。测试先于实现提交，以导入失败为红。
+  - 数据检查（表数据自证）：
+    - `QUARTER_HEADER` 四个列名互不相同；两份 `rows` 分别 4、5 行，每行四格，第一格等于该表的 `sheet`，第四格是正的安全整数，其余是字符串；
+    - 两表之间没有完全相同的行；去掉 `季度` 后恰有一对相同（`行政部/办公用品/450`）；`财务部/差旅` 在两表各一行且金额不同；
+    - 全部字符串在 NFKC 下不变，不含空白、`*`、`` ` ``；部门名和项目名不出现在 `DATA_PROMPT` 里；提示含两份种子和 `上半年.xlsx` 的路径；
+    - `quarterWriteScript` 生成的脚本以 `closedWriteScript` 的外壳开头，嵌入的 JSON 解析后等于 `[sheet, [QUARTER_HEADER, ...rows]]`。
+  - 变异：第二份种子少一行（行数检查失败）；`行政部` 两行金额不同（那一对检查失败）。
+  - 种子写入与读回由 B1 的车道证明（证据 ⑥）。
+- ③ B2：同一命令通过，另加 `platform/test/office-minutes.integration.test.ts`（`newFile` 的保持证据）。新样例先于 `dataReview` 提交，以缺少这个导出为红。
+  - 通过样例：
+    - 明细在第一张表，汇总和柱状图在第二张表；
+    - 汇总表在前、明细表在后；
+    - 行按部门排序；
+    - 列顺序打乱，另多一列「来源」；
+    - 同表右侧放汇总（第 1 行有第二个 `部门`），尾部多一行全空；
+    - 图表为 `bar3DChart`；一个图表同时含 `barChart` 和 `lineChart`；
+    - `office-docx` 和 `office-xlsx` 都加载了。
+  - 失败样例（括号里是断言码）：
+    - 预设为 `office-event`（`-preset`）；
+    - `turn/end` 为 `cancelled`（`-turn`）；
+    - `office-xlsx` 的加载结果 `isError: true`、只加载了 `office-docx`（`-skill`）；
+    - 事前缺 `二季度.xlsx`、`一季度.xlsx` 是目录（`-seeds`）；
+    - 多出 `merge.py`、多出 `checks.json`、种子被改、种子被删、没有新增、新文件叫 `合并.xlsx`、新文件是 `上半年.csv`（`-workspace`）；
+    - 读数为 `unreadable`、路径是另一个文件、行不齐（`-xlsx`）；
+    - 只有一季度的行、两表照搬时第二个表头成了数据行、标题行在表头之上、一行金额改动、少一行同时另一行重复（行数仍为 9）、丢掉 `季度` 列、`财务部/差旅` 相加成一行、末尾加合计行、金额写成 `'1200'`（`-rows`）；
+    - 没有图表、图表部件存在但没被引用（读数 `charts: []`）（`-chart`）；
+    - 只有 `lineChart`、只有 `pieChart`（`-bar`）；
+    - 行和图表都不满足（`-rows`，钉住判定顺序）。
+  - 变异：
+    - 行判定只比行数（「少一行同时另一行重复」通过）；
+    - 按列位置而不是列名投影（列打乱的通过样例失败）；
+    - 不丢全空行（尾部空行的通过样例失败）；
+    - 表头可以在任意一行（标题行样例通过）；
+    - 图表判定不看 `kinds`（`lineChart` 样例通过）；
+    - 只接受 `barChart`（`bar3DChart` 的通过样例失败）；
+    - Skill 检查改用 `callsNamed`（`isError` 样例通过）；
+    - 去掉文件名检查（`合并.xlsx` 通过）。`newFile` 不检查后缀在这里杀不死（文件名检查仍拒绝 `上半年.csv`），由 R 的纪要样例杀死。
+- ④ C：`pnpm test` 退出 0，含 `agents.test.js`。
+  - 红：`digest` 用占位值时，消息点名 `office-data digest`；插件行检查在 C 之前找不到预设。
+  - `pnpm test:integration platform/test/model-entry.integration.test.ts platform/test/office-preset-oracle.integration.test.ts platform/test/office-data.integration.test.ts` 通过。新行在 C 之前都是红：`selectModelAgents(['office-data'])` 原样返回；判定的四条；三张表的字面量相等，观察器的 `OFFICE_SKILLS` 逐行相同；两条驱动测试；文本检查。
+  - `pnpm lint:pr origin/main HEAD` 退出 0：新增 Agent，六个旧 Agent 的摘要不变。
+- ⑤ 变异：一次性、不提交，各跑对应的测试命令，红输出贴进 PR。R、B1、B2 的变异见 ①②③。C 的变异：
+  - `RUNNERS` 缺 `office-data/manual`；
+  - 运行器写死 `officeDocxReadScript`（表格驱动测试的第五条脚本不符）；
+  - `RETAINED_TOOLS` 的新行缺 `job_kill`；`EXCLUDED_TOOLS` 的新行为空；
+  - `DATA_TURN` 的批准标记改为 `季度`、名称写错、种子顺序对调、`code` 写错、`read` 改为 `officeDocxReadScript`；
+  - 人设写进 `财务部`；
+  - 插件行缺 `tool-jobs`，或多一行 `docx-construction`；`skill-filesystem` 的 `customSkillDirs` 写进一个目录。
+- ⑥ giap-vps：R、B1、B2、C 各由受信父会话在冻结的 head 上跑 `pnpm lane:vps <label> <sha> <branch>` 和 `pnpm lane:vps:post <pr> <label>`，即完整的 `pnpm test:docker` 和 `pnpm test:deploy`。组说明点名的 `pnpm test:docker platform/test/office-agents.docker.test.ts platform/test/managed-policy.docker.test.ts` 是它的子集，理由同 7.1 ⑥。
+  - R、B2 的期望：完整车道照旧通过（两者不改 Docker 用例）。
+  - B1 的期望：两份种子 `written`，读回的表名和行与 `QUARTERS` 相同、没有图表，重写报告 `exists` 且文件集合不变；挂 `skill-office` 的四行的 `skills/list` 含 `office-docx` 和 `office-xlsx`，纪要、会务两行都不含。
+  - C 的期望：
+    - managed-policy 的 start 和 restart 中，`office-data` 为 `表格与数据分析`、`1.0.0`、启用，Skill 恰为 `office-xlsx`；工具含九项保留工具，不含 `build_docx`、`load_workspace_dependencies` 和联网工具；
+    - `office-agents`：预设列表里有它且非默认，新 Session 绑定它，`skills/list` 含 `office-docx`、`office-xlsx`。
+    - 车道之后、真实模型之前，父会话从镜像里读发布版 `office-xlsx` 的 `SKILL.md` 原文（开发说明 1），核对它是否要求调用 `load_workspace_dependencies`、把脚本或检查报告写在工作目录、运行 `check_office.py`，以及「明确的环境要求」能否让它改用系统 Python。结论写进 C 的 PR，与人设不符时按 ⑧ 停下。
+- ⑦ 真实模型：只有 C 运行。在 ⑥ 通过、审查完成后，由父会话在该 SHA 的 checkout 里执行，恰好一次：`pnpm ci:model <C 的最终 SHA> refs/heads/codex/issue-795-data --agents=office-data`。
+  - 期望：
+    - Actions 的 `serve` 收据为 `"command":"pnpm test:model office-data"`，`approval.agents` 为 `["office-data"]`；
+    - `result.json` 的 `selection` 为 `["office-data"]`，`cases` 为 `["office-data/manual"]`；
+    - `office-data.json` 里 Skill 加载含 `office-xlsx`，恰好新增 `上半年.xlsx`，明细数据行数为 9，至少一个被引用的图表 `kinds` 含柱状图；
+    - `browser-health.json` 计数为 0，`deployment-isolation` 被跳过，资源清理完成。
+  - 期限：沿用运行器的 300 s 回合期限和 30 s 空闲期限，不为 bash 放宽。用例不等后台任务：回合结束后才由后台任务写出的文件以 `-workspace` 失败，人设因此要求前台运行。
+  - 预算：每个经审查的最终 SHA 一次；本 issue 另外至多 2 次，只用于非代码原因的失败，每用一次在 PR 里记一次。
+    - 改了人设的新 SHA 用新的 ref，依次为 `refs/heads/codex/issue-795-data-2`、`-3`……，每个新 SHA 都要重新审查。
+    - 同一 SHA 的非代码原因重试用 `--rerun=<run-id>`，需新的授权。
+  - 模型照搬一份表、丢列、去重、相加或没出柱状图，属于人设缺陷：改了就是新的 SHA，重新审查后再运行，不放宽判定。
+  - 有 bash 的风险（同 7.3 ⑦ 的写法）：真实运行以 `-workspace` 失败且多出的是脚本、检查报告等非 XLSX 文件，算人设缺陷，只给一次人设修正（`-2` 的 ref）。再次出现就停下回到用户，不靠继续改人设消化。
+  - R、B1、B2 不运行。R 之后不重跑 `--agents=office-minutes,office-report,office-event`：运行器只改名并把写死的读取换成字段，三者的驱动测试一行不改（纪要只改导入和调用名），由它们证明（同 7.3 R 的决定）。
+- ⑧ 停下回到用户的情况（不猜测、不放宽，不给预设加或减插件行）：
+  - B1 的车道里挂 `skill-office` 的行 `skills/list` 不含 `office-xlsx`：发布版没有这个 Skill，C 不开工。
+  - C 的车道里 `office-data` 是 broken（含发布版不接受空的 `customSkillDirs`）；观察器读不到 `office-xlsx` 或它不可由模型调用；`toolNames` 缺 `bash` 或任一 `job_*`，或出现 `build_docx`、`load_workspace_dependencies`、联网工具。
+  - ⑥ 里发布版 `office-xlsx` 的原文与人设矛盾到人设无法覆盖（例如不承认人设的环境要求）。
+  - ⑦ 里有 bash 的风险在一次人设修正之后再次出现；或本 issue 另外的 2 次非代码原因重试已用完，运行仍未通过。
+  - 回合中 DSH 自己往 `/data/work` 写了文件。
+- ⑨ PR 预算按 `scripts/pr-diff-lines.sh` 计，移动的行按删一次、加一次计算。
+  - 校准用 7.4 的实测值（估算 → 实测）：B1 约 135 → 约 230（×1.7），B2 约 268 → 295（×1.1），C 约 256 → 299（×1.17）；7.3 的 R 139 → 161（×1.16）。
+
+  | PR  | 主要文件与估算行数                                                                                                                                                                                                     | 合计   | 按校准     |
+  | --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ | ---------- |
+  | R   | 运行器改名后的改动约 12，`.d.mts` 约 14；三个 case 约 30；`model-agent-runners.ts` 约 8；纪要测试约 4；`newFile` 与 `newDocx` 约 25；`platform/test/README.md` 约 2                                                    | 约 95  | 约 110–165 |
+  | B1  | `office-data-case.ts` 的表头、两表、提示和写入程序约 40；`officeXlsxReadScript` 约 3；数据检查约 40；`office-agents.docker.test.ts` 的种子步骤约 22，`skills/list` 规则约 6                                            | 约 111 | 约 190     |
+  | B2  | `dataReview`、行判定与输入类型约 55；测试的构造约 80，样例约 110，返回值约 8                                                                                                                                           | 约 253 | 约 280–300 |
+  | C   | `cordis.patch.yml` 约 32；`agents.json` 约 9；`agents.test.js` 约 9；表约 6，判定测试约 35；登记约 5；Docker 表约 1；`DATA_TURN` 约 12；驱动测试约 75；文本检查约 6；插件 README 约 16；`platform/test/README.md` 约 2 | 约 208 | 约 245–260 |
+  - B2 离 400 最近，仍有约 100 行余量。超出时停下报告，备用拆法（由父会话决定）：把图表两条判定和它们的样例移到 C 之前单独的 B3。
+  - Open question 改按 issue 时，C 约多 50 行，按校准约 300–320。
+  - git 没把运行器识别为重命名时，R 只多出新文件超出改动的部分（约 60 行），仍不到 400。
+  - 本块所在的 docs-only PR：docs-only 豁免只免 Docker 证据，行数仍按 400 行计，本块不到 400。
+
+- ⑩ 每个 PR 都要 `pnpm check` 退出 0，含 `max-lines`、`dead-code` 和 `duplicate-code`。新代码的失败码用 `assert(cond, code)`，不用 `assert.equal`（#913）。
+  - 每个 PR 在描述里列出它改动的 `.ts`、`.js`、`.mjs` 文件改动前后的有效行数，用 `pnpm exec eslint --rule '{"max-lines":["error",{"max":1,"skipBlankLines":true,"skipComments":true}]}' <file>` 量，都不超过 700。
+  - 按 main `7a28403a` 实测的现值与估算的终值（有效行）：
+
+    | 文件                                                                           | 现值        | 8.1 之后约 | PR    |
+    | ------------------------------------------------------------------------------ | ----------- | ---------- | ----- |
+    | `office-writer-oracle.ts`                                                      | 497         | 505        | R     |
+    | `office-docx-turn-model-fixture.mjs`（改名为 `office-turn-model-fixture.mjs`） | 64          | 64         | R     |
+    | `office-minutes-case.ts`、`office-report-case.ts`、`office-event-case.ts`      | 76、101、91 | 各 +1      | R     |
+    | `office-minutes.integration.test.ts`                                           | 331         | 331        | R     |
+    | `model-agent-runners.ts`                                                       | 38          | 41         | R、C  |
+    | `office-docx-fixture.ts`                                                       | 52          | 54         | B1    |
+    | `office-data-case.ts`（新）                                                    | —           | 110        | B1–C  |
+    | `office-data.integration.test.ts`（新）                                        | —           | 320        | B1–C  |
+    | `office-agents.docker.test.ts`                                                 | 153         | 180        | B1、C |
+    | `office-preset-oracle.integration.test.ts`                                     | 387         | 420        | C     |
+    | `managed-policy-oracle.ts`                                                     | 355         | 361        | C     |
+    | `managed-policy-observer.js`                                                   | 295         | 296        | C     |
+    | `plugins/office-agents/agents.test.js`                                         | 205         | 214        | C     |
+    | `model-entry.integration.test.ts`                                              | 295         | 297        | C     |
+    | `scripts/model-agents.mjs`                                                     | 50          | 51         | C     |
+
+    `office-artifacts.ts`（398）不改。
+
+Non-goals (8.1):
+
+- 综合办公委派表格和它的委派用例（10.1–10.2）；停用路由（17.x）；8.2–8.4。
+- 判定汇总表的数值、图表引用的数据范围、分类轴、标题和横竖方向，以及格式和版式。
+- 判定模型有没有尝试调用 `load_workspace_dependencies`：工具不存在由 `EXCLUDED_TOOLS` 证明，人设负责不去调。
+- 给 `READ_XLSX` 加 uid 或 sha256；判定后台任务的使用；为 bash 放宽回合期限。
+- 改 `images/dsh-user/`、综合办公或其他六个预设；把新预设送进已有的卷（`package.json` 保持 `0.3.0`）；观察器的 `STATE_ENTRY_IDS`。
+
+Review focus (8.1):
+
+- R：运行器只改名、加 `read`、改 `artifact`，没有改写其他步骤；`newFile` 原样移入，`newDocx` 的断言码和返回值不变；纪要、报告、会务的驱动测试一行不改（纪要只改导入和调用名）；git 识别为重命名。
+- B1：两张表的区分点由数据检查从表本身得出；种子用内存工作簿加独占写出；车道读回走 `READ_XLSX`，没有第二个读取器；`skills/list` 规则按「挂 `skill-office` 的行」判定。
+- B2：行判定按列名投影、按多重集合比较、表头只在第 1 行；行判定先于图表判定；未被引用的图表不算；返回值不含单元格值。
+- C：插件行恰为八项、含 `tool-bash`、`tool-jobs`、`skill-office`，`skill-filesystem` 的 `customSkillDirs` 为空，没有 `docx-construction`，由 `agents.test.js` 强制；人设写明 `/usr/bin/python3`、不调 `load_workspace_dependencies`、不在工作目录写脚本或检查报告、前台运行，且不含任何种子数据；`RETAINED_TOOLS` 带三个 `job_*`，`EXCLUDED_TOOLS` 带 `build_docx` 和 `load_workspace_dependencies`；驱动测试钉住全部五个容器脚本；登记顺序跟清单顺序一致；验收表没有被重排。
+
 ## 9. 来源用例进本机全栈车道（`scripts/test-stack.mjs`、`platform/test/`）
 
 依赖：第 8.4 项。
