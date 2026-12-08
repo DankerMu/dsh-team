@@ -16,7 +16,7 @@ import {
   minutesRecordWriteScript,
   minutesReview,
 } from './office-minutes-case.ts';
-import { runDocxTurnScenario } from './office-docx-turn-model-fixture.mjs';
+import { runOfficeTurnScenario } from './office-turn-model-fixture.mjs';
 import { compactText } from './office-writer-oracle.ts';
 
 // The browser and native-history seams of the model fixture; its file reads and verdict stay real.
@@ -286,7 +286,7 @@ async function drive(turn: Record<string, unknown>, replies: unknown[]) {
   vi.mocked(officeSnapshot).mockResolvedValueOnce(turn);
   let failure: unknown;
   try {
-    await runDocxTurnScenario(
+    await runOfficeTurnScenario(
       {
         // The browser seam is mocked, so no CDP method is ever called on this page.
         page: {} as CdpPage,

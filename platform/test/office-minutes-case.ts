@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { skillLoads } from './native-history.ts';
-import { textWriteScript } from './office-docx-fixture.ts';
-import type { DocxTurn } from './office-docx-turn-model-fixture.mjs';
+import { officeDocxReadScript, textWriteScript } from './office-docx-fixture.ts';
+import type { OfficeTurn } from './office-turn-model-fixture.mjs';
 import {
   builtDocx,
   ownedDuties,
@@ -80,8 +80,8 @@ export function minutesReview(input: MinutesRound) {
   return { owners, skills, record, docx: name, sha256: docx.sha256, attempts };
 }
 
-/** The manual 会议纪要 case for `runDocxTurnScenario`: the record seeded, one prompt, `minutesReview`. */
-export const MINUTES_TURN: DocxTurn = {
+/** The manual 会议纪要 case for `runOfficeTurnScenario`: the record seeded, one prompt, `minutesReview`. */
+export const MINUTES_TURN: OfficeTurn = {
   id: 'office-minutes',
   name: '会议纪要',
   seeds: [
@@ -90,5 +90,6 @@ export const MINUTES_TURN: DocxTurn = {
   prompt: MINUTES_PROMPT,
   // 会议 marks both the record and the Skill's 会议纪要.docx.
   marker: '会议',
-  review: (round) => minutesReview({ ...round, minutes: round.docx }),
+  read: officeDocxReadScript,
+  review: (round) => minutesReview({ ...round, minutes: round.artifact }),
 };

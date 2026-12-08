@@ -1,10 +1,10 @@
 import type { CdpPage } from '../../scripts/probe-dsh-api-cdp.mjs';
 import type { ModelObserver } from './model-observer-fixture.ts';
-import { runDocxTurnScenario } from './office-docx-turn-model-fixture.mjs';
 import { EVENT_TURN } from './office-event-case.ts';
 import { MINUTES_TURN } from './office-minutes-case.ts';
 import { runOfficeProofreaderScenario } from './office-proofreader-model-fixture.mjs';
 import { REPORT_TURN } from './office-report-case.ts';
+import { runOfficeTurnScenario } from './office-turn-model-fixture.mjs';
 import { runOfficeWriterScenario } from './office-writer-model-fixture.mjs';
 
 /** What the shared real-model provisioning hands every Agent case. */
@@ -29,9 +29,9 @@ const delegated: Runner = ({ page, rpc, exec, evidence, officeObserver }) =>
     mode: 'delegated',
     observer: officeObserver,
   });
-const minutes: Runner = (io) => runDocxTurnScenario(io, MINUTES_TURN);
-const report: Runner = (io) => runDocxTurnScenario(io, REPORT_TURN);
-const event: Runner = (io) => runDocxTurnScenario(io, EVENT_TURN);
+const minutes: Runner = (io) => runOfficeTurnScenario(io, MINUTES_TURN);
+const report: Runner = (io) => runOfficeTurnScenario(io, REPORT_TURN);
+const event: Runner = (io) => runOfficeTurnScenario(io, EVENT_TURN);
 
 /**
  * One runner per `<id>/<case>` of `MODEL_AGENT_CASES` (`scripts/model-agents.mjs`); the

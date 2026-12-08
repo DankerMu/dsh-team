@@ -195,6 +195,21 @@ export function ownedDuties(
   );
 }
 
+/** Exactly one new regular file ending in `suffix` and nothing else changed, else `code`; returns its entry. */
+function newFile(input: { before: unknown; after: unknown }, suffix: string, code: string) {
+  const { added, removed, changed } = diffFileSets(input.before, input.after);
+  const entry = fileSetEvidence(input.after).entries.find((found) => found.path === added[0]);
+  assert(
+    removed.length === 0 &&
+      changed.length === 0 &&
+      added.length === 1 &&
+      entry?.kind === 'file' &&
+      entry.path.endsWith(suffix),
+    code,
+  );
+  return entry;
+}
+
 /**
  * Exactly one new regular `.docx` in `/data/work` and nothing else changed (`workspaceCode`), read
  * as uid1001 at that path with the file set's sha256 (`docxCode`).
@@ -204,16 +219,7 @@ export function newDocx(
   workspaceCode: string,
   docxCode: string,
 ) {
-  const { added, removed, changed } = diffFileSets(input.before, input.after);
-  const entry = fileSetEvidence(input.after).entries.find((found) => found.path === added[0]);
-  assert(
-    removed.length === 0 &&
-      changed.length === 0 &&
-      added.length === 1 &&
-      entry?.kind === 'file' &&
-      entry.path.endsWith('.docx'),
-    workspaceCode,
-  );
+  const entry = newFile(input, '.docx', workspaceCode);
   assert(record(input.docx).status === 'parsed', docxCode);
   const docx = docxEvidence(input.docx);
   assert(docx.path === `/data/work/${entry.path}` && docx.uid === 1001, docxCode);
