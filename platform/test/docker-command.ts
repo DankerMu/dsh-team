@@ -67,8 +67,13 @@ function processOptions(
     encoding: 'utf8' as const,
     timeout,
     killSignal: 'SIGKILL' as const,
-    maxBuffer: bounded && args[0] !== 'build' ? 64 * 1024 : 16 * 1024 * 1024,
+    maxBuffer: bounded && args[0] !== 'build' ? boundedBuffer(args) : 16 * 1024 * 1024,
   };
+}
+
+/** `logs` returns a helper's whole stdout (the escaped composition outgrows 64 KiB, #916): home-helper's cap. */
+function boundedBuffer(args: readonly string[]): number {
+  return args[0] === 'logs' ? 1024 * 1024 : 64 * 1024;
 }
 
 function commandFailure(error: unknown, timeout: number, started: number | undefined): Error {

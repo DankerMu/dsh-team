@@ -1,3 +1,7 @@
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ProfileIncompatibleError, readManagedComposition } from './index.ts';
 import type { ManagedComposition, ManagedConfigInput } from './index.ts';
@@ -89,6 +93,75 @@ function bundleObservation(entries: readonly unknown[], patch: unknown = OFFICE_
   });
 }
 
+// Docker's json-file driver stores a stdout line over 16 KiB as partial messages, and a multibyte
+// character cut at a split comes back as U+FFFD; decoding each 16 KiB part alone simulates that.
+function splitLikeJsonFileLog(bytes: Buffer): string {
+  let text = '';
+  for (let start = 0; start < bytes.length; start += 16 * 1024) {
+    text += bytes.subarray(start, start + 16 * 1024).toString('utf8');
+  }
+  return text;
+}
+
+/** Runs the generated script like the helper (`node --input-type=module -e`), only app-boot stubbed. */
+async function composeThroughHelperLog(observed: {
+  skippedBundles: readonly unknown[];
+  entries: readonly unknown[];
+}): Promise<{ output: Buffer[]; result: unknown }> {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-team-read-'));
+  try {
+    const boot = join(root, '@deepseek-ai', 'dsh-app-boot');
+    mkdirSync(boot, { recursive: true });
+    writeFileSync(join(boot, 'package.json'), '{"type":"module","main":"index.js"}');
+    writeFileSync(
+      join(boot, 'index.js'),
+      `const observed = ${JSON.stringify({ ...observed, localePatch: ZH_LOCALE_PATCH })};
+export const loadProfileDirectory = () => ({ skippedBundles: observed.skippedBundles, layers: [], patches: [] });
+export const composeEntries = () => observed.entries;
+export const loadOptionalPatches = () => null;
+export const loadOverlayPatches = () => observed.localePatch;
+export const bundlePatchPaths = () => [];
+`,
+    );
+    const output: Buffer[] = [];
+    const result = await readManagedComposition((script) => {
+      // The installed image resolves app-boot from its anchor; NODE_PATH is the global fallback.
+      const bytes = execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+        env: { NODE_PATH: root },
+      });
+      output.push(bytes);
+      return Promise.resolve(splitLikeJsonFileLog(bytes));
+    }, []).catch((failure: unknown) => failure);
+    return { output, result };
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// Over three 16 KiB parts of 3-byte CJK, so some cut lands inside a character; astral pairs,
+// units below U+1000 (whose escapes need zero padding) and the range ends U+0080 and U+FF1F.
+const PERSONA_PRESET: ManagedConfigInput['presets'][number] = {
+  id: 'preset-office-report',
+  name: PRESET_NAME,
+  config: {
+    id: 'office-report',
+    title: '报告 · é \u0080？ \u{20BB7}',
+    plugins: [
+      {
+        id: 'persona',
+        name: '@deepseek-ai/dsh-persona',
+        config: { prefix: `${'写在同一段内，目标已存在。'.repeat(1400)}\u{1F600}` },
+      },
+    ],
+  },
+};
+
+// Non-ASCII outside the entries too: the locale rows travel in the same line.
+const ZH_LOCALE_PATCH: ManagedConfigInput['localePatch'] = [
+  ...CANONICAL_LOCALE_PATCH,
+  { id: 'zh-locale', config: { label: '简体中文' } },
+];
+
 describe('readManagedComposition', () => {
   it('rejects a skipped bundle even when presets and canonical locale rows are otherwise complete', async () => {
     const observation = completeObservation({
@@ -125,6 +198,34 @@ describe('readManagedComposition', () => {
 
     expect(error).not.toBeInstanceOf(ProfileIncompatibleError);
     expect(error).toHaveProperty('message', INVALID);
+  });
+
+  it('prints the composition as ASCII-only JSON that survives the log driver splitting the line', async () => {
+    const { output, result } = await composeThroughHelperLog({
+      skippedBundles: [],
+      entries: [PERSONA_PRESET],
+    });
+
+    const [bytes = Buffer.alloc(0)] = output;
+    expect(bytes.length).toBeGreaterThan(3 * 16 * 1024);
+    expect(result).toEqual({
+      presets: [PERSONA_PRESET],
+      localePatch: ZH_LOCALE_PATCH,
+      bundles: [],
+    });
+    expect(bytes.findIndex((byte) => byte > 0x7f)).toBe(-1);
+  });
+
+  it('prints the profile-incompatible marker as the reader expects it from the running script', async () => {
+    const { output, result } = await composeThroughHelperLog({
+      skippedBundles: [{ packageName: '@deepseek-ai/dsh-base', reason: '无法读取' }],
+      entries: [PERSONA_PRESET],
+    });
+
+    expect(output.map((bytes) => bytes.toString('latin1'))).toEqual([
+      '{"profileIncompatible":true}',
+    ]);
+    expect(result).toBeInstanceOf(ProfileIncompatibleError);
   });
 
   it('short-circuits a skipped profile bundle right after loading, without names or reasons', async () => {

@@ -46,7 +46,15 @@ vi.mock('node:child_process', async (importOriginal) => {
     standIn.script === undefined
       ? original.spawn(file, args, options)
       : original.spawn(process.execPath, ['-e', standIn.script], options)) as typeof original.spawn;
-  return { ...original, spawn, default: { ...original, spawn } };
+  const spawnSync = ((file: string, args: string[], options: ChildProcess.SpawnSyncOptions) =>
+    standIn.script === undefined
+      ? original.spawnSync(file, args, options)
+      : original.spawnSync(
+          process.execPath,
+          ['-e', standIn.script],
+          options,
+        )) as typeof original.spawnSync;
+  return { ...original, spawn, spawnSync, default: { ...original, spawn, spawnSync } };
 });
 
 afterEach(() => {
@@ -165,6 +173,36 @@ it('answers a live command that exits without reading a large input, with no unc
     expect(result).toEqual({ status: 0, stdout: 'done', stderr: '' });
   });
 });
+
+// `execScript` reads a helper's whole stdout through bounded `docker logs`; the ASCII-escaped
+// managed composition outgrows 64 KiB (#916), so logs get production's 1 MiB helper cap.
+it.each([
+  ['logs', 200 * 1024, true],
+  ['logs', 1024 * 1024 + 1, false],
+  ['inspect', 64 * 1024 + 1, false],
+])(
+  'bounds `%s` stdout of %d bytes to its own buffer (accepted: %s)',
+  async (verb, size, accepted) => {
+    standIn.script = `process.stdout.write('x'.repeat(${String(size)}))`;
+    await privateConfig(async (directory) => {
+      const { command, commandAsync } = createDockerCommands('/', directory, true);
+
+      const results = [
+        command([verb, 'helper'], 10_000),
+        await commandAsync([verb, 'helper'], 10_000),
+      ];
+
+      // The synchronous path keeps spawnSync's own pid/output fields beside these.
+      for (const result of results) {
+        expect(result).toMatchObject(
+          accepted
+            ? { status: 0, stdout: 'x'.repeat(size), stderr: '' }
+            : { status: null, stdout: '', stderr: 'Web Docker operation failed' },
+        );
+      }
+    });
+  },
+);
 
 describe("compose's required-variable rejection projection", () => {
   const REJECTION =
