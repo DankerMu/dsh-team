@@ -5,9 +5,10 @@ import { startBrowserPlatform } from './instance-browser-docker-fixture.ts';
 import { configureInstanceModel, registerInstanceUser } from './instance-fixture.ts';
 import { instanceGatewayFixture } from './instance-gateway-docker-fixture.ts';
 import { diffFileSets, fileSetEvidence, READ_FILE_SET } from './office-artifacts.ts';
-import { officeDocxReadScript, officeReadScript } from './office-docx-fixture.ts';
+import { officeDocxReadScript, officeReadScript, textWriteScript } from './office-docx-fixture.ts';
 import { MINUTES_RECORD, minutesRecordWriteScript } from './office-minutes-case.ts';
 import { PROOF_PARAGRAPHS, proofDocxWriteScript } from './office-proofreader-case.ts';
+import { REPORT_MATERIALS } from './office-report-case.ts';
 import { docxEvidence } from './office-writer-oracle.ts';
 import { runUserImage } from './user-image-fixture.ts';
 
@@ -111,6 +112,33 @@ it('binds fresh Sessions to every healthy office preset with general as the nati
         const absent = '/data/work/不存在的目录/x.txt';
         expect(await exec(minutesRecordWriteScript(absent))).toEqual({ status: 'failed' });
         expect(diffFileSets(recorded, await files())).toEqual({
+          added: [],
+          removed: [],
+          changed: [],
+        });
+        // The report case's materials, through the shell the record above proved.
+        for (const { path, text } of REPORT_MATERIALS) {
+          expect(await exec(textWriteScript(text, `/data/work/${path}`))).toEqual({
+            status: 'written',
+          });
+        }
+        const materials = await files();
+        expect(diffFileSets(recorded, materials)).toEqual({
+          added: REPORT_MATERIALS.map(({ path }) => path).sort(),
+          removed: [],
+          changed: [],
+        });
+        expect(materials.entries).toEqual(
+          expect.arrayContaining(
+            REPORT_MATERIALS.map(({ path, text }) => ({
+              path,
+              kind: 'file',
+              size: Buffer.byteLength(text, 'utf8'),
+              sha256: createHash('sha256').update(text).digest('hex'),
+            })),
+          ),
+        );
+        expect(diffFileSets(materials, await files())).toEqual({
           added: [],
           removed: [],
           changed: [],
