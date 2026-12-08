@@ -51,9 +51,9 @@
 
 ## 2. Slice 2: office preset oracle cases (after PR #908)
 
-- [ ] 2.1 Extract the samples both halves share to `platform/test/managed-policy-oracle-samples.ts`, in place and with values unchanged. Move the office preset cases and their exclusive helpers to `platform/test/office-preset-oracle.integration.test.ts`. The cordis, plugin-manager and other non-office cases stay.
-- [ ] 2.2 Effective-line counts, as in 1.2. Every touched and new file ends at or below 700.
-- [ ] 2.3 Evidence, as in 1.3 (gate-unchanged and README steps included), without script hashes: the case list is identical, apart from the file. Moved blocks are verbatim, and `pnpm check` passes. Also run `pnpm test:integration platform/test/managed-policy-oracle.integration.test.ts platform/test/office-preset-oracle.integration.test.ts`.
+- [x] 2.1 Extract the samples both halves share to `platform/test/managed-policy-oracle-samples.ts`, in place and with values unchanged. Move the office preset cases and their exclusive helpers to `platform/test/office-preset-oracle.integration.test.ts`. The cordis, plugin-manager and other non-office cases stay.
+- [x] 2.2 Effective-line counts, as in 1.2. Every touched and new file ends at or below 700.
+- [x] 2.3 Evidence, as in 1.3 (gate-unchanged and README steps included), without script hashes: the case list is identical, apart from the file. Moved blocks are verbatim, and `pnpm check` passes. Also run `pnpm test:integration platform/test/managed-policy-oracle.integration.test.ts platform/test/office-preset-oracle.integration.test.ts`.
 - [ ] 2.4 Exact-head giap-vps lane.
 
 ## 3. Slice 3: office-writer delegation cases
