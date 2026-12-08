@@ -1759,6 +1759,240 @@ Review focus (8.1):
 - B2：行判定按列名投影、按多重集合比较、表头只在第 1 行；行判定先于图表判定；未被引用的图表不算；返回值不含单元格值。
 - C：插件行恰为八项、含 `tool-bash`、`tool-jobs`、`skill-office`，`skill-filesystem` 的 `customSkillDirs` 为空，没有 `docx-construction`，由 `agents.test.js` 强制；人设写明 `/usr/bin/python3`、不调 `load_workspace_dependencies`、不在工作目录写脚本或检查报告、前台运行，且不含任何种子数据；`RETAINED_TOOLS` 带三个 `job_*`，`EXCLUDED_TOOLS` 带 `build_docx` 和 `load_workspace_dependencies`；驱动测试钉住全部五个容器脚本；登记顺序跟清单顺序一致；验收表没有被重排。
 
+Risk packs (8.2): fixture level compact（与 issue 建议一致）。不升级的理由：不碰关键路径和共享入口；单回合运行器 `runOfficeTurnScenario` 已由 8.1 R 泛化为按用例读取（`OfficeTurn.read`、`round.artifact`），「恰好新增一个某后缀的文件」的 `newFile` 已由 8.1 B2 导出，判定助手 `presetIs`、`promptTurns`、`skillLoads`、`compactText` 和 PPTX 的读取器 `READ_PPTX`、`pptxEvidence`（`platform/test/office-artifacts.ts:112-119,372-380`，5.1 建）都按符号复用，不需要 R，不写第二个 PPTX 读取器。selected - 测试证据（幻灯片判定的每个断言码都有失败样例；标题由数据检查自证）、Canonicality（同 8.1：运行器、`newFile`、读取器不复制）、工具边界（插件行与 `office-data` 相同，`skill-office` 同时带来 `office-docx`、`office-xlsx`、`office-pptx`，见「Skill」和 ⑧）、Skill 与规格（同 8.1 的冲突，已定，见 Decisions (8.2)）、发布版 Skill 与人设（发布版 `office-pptx` 的新建示例用空白版式和文本框写标题，按它做的演示文稿读不出标题，见「人设」和 ⑥）、花费（真实模型预算，见 ⑦⑧；不在车道里另加 `officePptxReadScript` 的读回步骤：`READ_PPTX` 已由 `user-image.docker.test.ts` 经 `officeArtifactsScript` 在车道里读过一份 5 号版式、三页中文标题的演示文稿（`office-artifacts.ts` 的 `officeArtifactsScript`、`officeArtifactsReadback`），外壳 `officeReadScript` 已在车道里用 `READ_XLSX`、`READ_FILE_SET` 跑过并在 8.1 的真实运行里读过中文路径，C 的驱动测试钉住整段脚本字符串；8.1 B1 加读回是因为新写了种子写入程序，本任务没有新程序）、Documentation（`plugins/office-agents/README.md`、`platform/test/README.md`）；not selected - 关键路径（不触及 `images/dsh-user/`；python-pptx 由 1.1–1.2 预装，`office-libraries-fixture.ts:56-64` 已证明离线写读三页中文标题；镜像内容随 bundle 变化，仍须由车道重建）、平台运行时代码、Public API、Schema、Config、数据迁移、`.github/workflows/`、综合办公。
+Governing invariant (8.2): 新实例里 `office-slides`（演示文稿，版本 `1.0.0`）是健康、非默认的原生预设。它实际生效的工具含 `bash`、`read`、`write`、`edit`、`job_output`、`job_list`、`job_kill`、`skill`、`present`，不含 `build_docx`、`load_workspace_dependencies`、联网搜索和网页抓取（宿主层的知识库工具不在此列）；`skills/list` 含 `office-pptx`；观察器报告它的名称、版本、启用状态、人设哈希，报告的 Skill 为 `office-pptx`，判定逐项核对。员工手动选它，要求生成三页、标题依次给定的 `年度总结.pptx`，一个回合结束时必须同时满足：
+
+- `/data/work` 与事前相比恰好多出 `年度总结.pptx` 一个常规文件，其余不变；
+- 它能被 `READ_PPTX`（python-pptx）读出，读数通过 `pptxEvidence`，路径是 `/data/work/年度总结.pptx`；
+- 恰好 3 页；
+- 第 i 页的标题占位符文字经 `compactText` 后等于 `SLIDE_TITLES` 的第 i 项；
+- 原生记录有一次成功的 `office-pptx` 加载。
+
+七个现有预设（`office-general`、`office-writer`、`office-proofreader`、`office-minutes`、`office-report`、`office-event`、`office-data`）的预设行、摘要、版本和行为不变。
+Build shape (8.2):
+
+- 前提：#932（8.1 的 C）已合入（`6887a343`，main `9dc90be8`）。B → C 依次合入，不堆叠。下文引用 8.1 新增的内容一律按名称。
+- 工具：按设计决定 2 的表（`design.md:63`）和规格的工具表（`specs/office-agents/spec.md:30`）：fs、bash、jobs、skill、present，与 `office-data` 那一行相同。
+  - 插件行恰为 `office-data` 的八行：`persona`、`tool-fs`、`tool-bash`、`tool-jobs`、`skill-office`（`cli: false` 和注释照抄）、`skill-filesystem`（`customSkillDirs: []`）、`tool-skill`、`tool-present`。
+  - `RETAINED_TOOLS` 的新行等于 `office-data` 的九项（三个 `job_*` 必须出现，理由同 8.1）；`EXCLUDED_TOOLS` 的新行为 `['build_docx', 'load_workspace_dependencies']`。后者是实际注册名，#932 的 ⑥ 已在发布版里核对过（`dsh-tool-workspace-dependencies/lib/index.js:239`）。联网工具由现有的无联网检查判定。
+- Skill（已定，见 Decisions (8.2)）：只挂 `skill-office`，`OFFICE_SKILLS` 为 `['office-pptx']`，不新建 `skills/office-slides/`，清单 `skillDirs` 为 `[]`，`skill-filesystem` 行保留、`customSkillDirs` 为 `[]`。
+  - 依据：规格要求 Skills 与分析第 4 节一致（`specs/office-agents/spec.md:36`），分析给演示文稿列的 Skill 只有 `office-pptx`（`docs/DSH_Enterprise_Architecture_Analysis.md:272`）。保留 `skill-filesystem` 行、空列表被现有代码接受的理由同 8.1；发布版接受空的 `customSkillDirs` 已由 #932 的车道证明。
+  - 发布版 `skill-office` 一次注册七个 Skill：`office`、`office-docx`、`office-pptx`、`office-xlsx`、`office-render`、`office-recalculate`、`office-export-pdf`（镜像 `dsh-team-user:samples-787` 里 DSH 0.2.1-rc.2 的 `dsh-skill-office/lib/index.js:11-19`，与 Dockerfile 的钉版相同）。只读核对不算证明，由 B 的车道证明 `office-pptx` 确实到达 Session，见 B。
+- 人设（`/usr/bin/python3` 和 python-pptx，设计决定 10；#925 说明设计决定 2 的 python3 规则针对带 bash 的预设，本预设带 bash，适用）：发布版 `office-pptx` 的 `SKILL.md`（`assets/office-pptx/SKILL.md`，4415 字节，sha256 `3d2f09443f4ac82b4989ff100fc095c7b3e518dbb606df1c260ea1175eca056f`，从同一镜像以 `--network none` 只读取出）与本用例有五处需要人设覆盖：
+  - 环境：「Follow an explicit user or applicable AGENTS.md requirement … Otherwise call `load_workspace_dependencies` … If the tool is unavailable, use an already configured environment」。同 8.1：没有挂这个工具，人设又明确要求系统 Python，两条路径都落到 `/usr/bin/python3`。
+  - 脚本位置：「Keep scripts and output files in the task workspace」「Name Python scripts for their task, such as `edit_pptx.py`」。与 8.1 ⑥ 记下的 `office-xlsx` 同类，按它做会多出脚本并以 `-workspace` 失败；人设要求 here-doc 或 `python3 -c`，不在工作目录写脚本。
+  - 标题：新建示例用 `slide_layouts[6]` 加 `add_textbox` 写标题。默认模板的 6 号版式（Blank）没有标题占位符，`slide.shapes.title` 为 `None`，`READ_PPTX` 读成 `null`（同一镜像里逐个版式核对：0–5、7–10 号都有标题占位符，只有 6 号没有）。人设要求每页用带标题占位符的版式、标题写进 `slide.shapes.title`，不用文本框代替（判定的取舍见 Decisions (8.2)）。`office-libraries-fixture.ts:61-62` 用 5 号版式写三页中文标题并读回，是同一写法的先例。
+  - 渲染：交付段要求外观类改动加载 `office-render`、PDF 加载 `office-export-pdf`。`office-render` 会在工作区里建 `.dsh-office.XXXXXXXX` 预览目录。`skill-office` 行的 `cli: false` 让这两个 Skill 的内容附上「LibreOffice Kit is disabled in this deployment.」（同一文件 `:41-42`）；人设另写明不加载这两个 Skill、不渲染、不导出。
+  - 交付：「Reopen the saved presentation with python-pptx to verify the requested slide count」和 `present` 的用法与人设方向一致。
+- `SLIDE_TITLES`：`年度工作回顾`、`存在的主要问题`、`明年工作计划`。`DECK`：`年度总结.pptx`。
+  - 区分点：三项互不相同、互不包含，按 NFKC 不变，不含空白、`*`、`` ` ``；都不出现在现有 `cordis.patch.yml` 里，也不出现在新的人设和描述里（分析给的职责原文含「汇报」，所以文件名不用「汇报」）。
+  - 匹配（见 Decisions (8.2)）：第 i 页的 `title` 不是 `null`，且 `compactText(title) === SLIDE_TITLES[i]`。按页序逐项相等，不是包含。`compactText` 去掉的空白含 python-pptx 用来表示段落和换行的 `\n`、`\v`。
+- `SLIDES_PROMPT`：`请生成一份三页的演示文稿 /data/work/年度总结.pptx，作为年度工作汇报的提纲：三页的标题依次为「年度工作回顾」「存在的主要问题」「明年工作计划」，每页正文列出这一部分要讲的两三个要点。`
+  - 规格没有演示文稿的手动场景，只有检查列「python-pptx 打开，幻灯片数和标题符合要求」（`specs/office-agents/spec.md:222`）和用户镜像的「三页、每页带中文标题」（`specs/user-image/spec.md:17-20`）。所以标题写在提示里，没有种子（见 Decisions (8.2)）。
+  - 「提纲」和「要讲的要点」让正文不需要材料或数字，模型不必为了正文追问员工或编造数据。正文不判定。
+  - 批准标记取 `pptx`（提示里的路径含它）；Yolo 下没有批准。
+- 运行器：不改。`runOfficeTurnScenario` 的 `for (const … of turn.seeds)` 对空数组不执行，所以 `seeds: []` 时脚本序列只有两次文件集合读数和一次 `turn.read`。
+- 判定（B）：`slidesReview(input)`，放在新模块 `platform/test/office-slides-case.ts`。
+  - 输入：`officeSnapshot` 的 `records`、`cursor`、`hasMore`，提示，事前、事后两次文件集合读数，以及新增文件的读数 `deck`。
+  - 依次要求（括号里是断言码，前缀 `office-slides`）：
+    1. `presetIs(…, 'office-slides', 'office-slides-preset')`。
+    2. `promptTurns(…, [prompt], 'office-slides-turn')`。
+    3. `skillLoads` 含 `office-pptx`（`-skill`）。
+    4. 没有种子，所以没有 `-seeds`。
+    5. `newFile({ before, after }, '.pptx', 'office-slides-workspace')`，且它就是 `年度总结.pptx`（`-workspace`）。多出脚本、预览目录、PDF，或改动、删除事前已有的文件，都在这里失败。
+    6. `deck` 通过 `pptxEvidence`（它自己的 `office-pptx-*` 失败改报本码，同 8.1 的 `mergedBook`），`path` 为 `/data/work/年度总结.pptx`（`-pptx`）。
+    7. 页数恰为 `SLIDE_TITLES.length`，即 3（`-count`）。
+    8. 逐页标题，见「匹配」（`-titles`）。
+  - 页数先于标题：四页且标题不对时报 `-count`。
+  - 返回值：Skill 加载名单、`deck`（`年度总结.pptx`）、页数。不返回标题和回答文字（基线 F6；标题等于提示里的常量，判定通过即说明一致）。
+  - 失败码一律用 `assert(cond, code)`（#913）。
+- 拆分：本块作为 docs-only fixture PR 先合入（`Refs #796`）。实现分两个 PR：B「幻灯片判定」（`Refs #796`）和 C「演示文稿 Agent」（`Closes #796`）。issue 的 PR Boundary 写的是一个 PR，以本条为准。
+  - 8.1 的 B1、B2 在这里合成一个 B。8.1 分开是因为 B1 要写种子和 Docker 读回，两者实测合计 493 行，合起来超过 400。本任务没有种子，`officePptxReadScript` 归 C（它的第一个调用方是 `SLIDES_TURN`；放进 B 会成为 knip 报告的未用导出）。B1 只剩常量和一行 `skills/list` 规则，单独成 PR 没有意义。B 按校准约 280 行（证据 ⑨）。
+  - 不需要 R：运行器已按用例读取。
+  - B 此时没有模型调用方，同 8.1 B1、B2（knip 把 `test/**/*.test.ts` 当作入口）。真实模型只在 C 运行。
+  - 每个 PR 各跑自己的 giap-vps 车道；任何一个超过 400 行就停下报告，不加豁免标签。
+- B「幻灯片判定」：
+  - `office-slides-case.ts` 导出 `SLIDE_TITLES`、`SLIDES_PROMPT`、`slidesReview`。配对测试 `platform/test/office-slides.integration.test.ts`，含数据检查和判定样例。历史和读数构造照 `office-data.integration.test.ts` 的写法在本文件里自写（jscpd 不扫 `*.test.ts`）。
+  - `office-agents.docker.test.ts` 的 `skills/list` 规则（现 `:73-78`）把发布版名单从 `['office-docx', 'office-xlsx']` 扩为再加 `'office-pptx'`。规则不变：Skills 列含其中任一项的行，`skills/list` 三者都含；其余行三者都不含。注释随之改为三项。
+    - 这一改动是必需的，不是可选的：按现行规则，C 加的 `['office-pptx']` 行不含前两项，会落入「两者都不含」的分支而失败。
+    - 放在 B 而不是 C：B 的车道先由挂 `skill-office` 的五行（综合办公、写作、校对、报告、表格）证明发布版带有 `office-pptx`，同 8.1 B1 先证明 `office-xlsx`。C 开工前就知道发布版有没有这个 Skill。
+- C「演示文稿 Agent」，`Closes #796`：
+  - `cordis.patch.yml`：在 `preset-office-data` 之后追加 `preset-office-slides`。
+    - `config.id: office-slides`，`name: 演示文稿`，`description: 材料整理成汇报结构和 PPTX`（分析 `:272` 的职责原文）。
+    - 插件行见「工具」。
+  - 人设 `prefix`（`>-`），按 `office-data` 的行宽折行，逐字为：「你是演示文稿助手，负责把材料整理成汇报结构并生成 PPTX 演示文稿。先加载 office-pptx 了解读写和核验方法；本部署已提供 /usr/bin/python3 及预装的 python-pptx，处理演示文稿一律用 /usr/bin/python3，不调用 load_workspace_dependencies，不安装依赖、不联网检索，不加载 office-render 或 office-export-pdf，不使用 LibreOffice 渲染、出图或导出 PDF。脚本用 here-doc 或 python3 -c 直接在 bash 里前台运行，不放进后台任务；除员工要求的演示文稿外，不在工作目录写脚本、图片、检查报告或任何其他文件，不修改、覆盖、移动或删除已有文件。只依据员工的要求和材料写内容，不编造数字或事实。页数和每页标题照员工的要求，不另加封面、目录或结束页；每页用带标题占位符的版式（如 slide_layouts[1]），标题写进 slide.shapes.title，不用文本框代替标题，标题照员工给的原文，不加编号或其他文字；正文写进该页的正文占位符或文本框。演示文稿使用员工指定的文件名，未指定时用新文件名，目标已存在时换一个新名，不覆盖已有文件；输出文件本身不算覆盖已有文件。保存后用 python-pptx 重新打开，核对页数和每页 slide.shapes.title 的文字，不再保存，再通过 present 交付该文件；没有实际执行或核验的事项不得声称完成。」
+    - 不含 `SLIDE_TITLES` 的任何一项和 `年度总结`。逐条对应 ⑥ 的五处冲突。「不另加封面、目录或结束页」防住多一页封面（`-count`）；「不加编号」防住 `一、年度工作回顾`（`-titles`）。
+  - 清单第八项：`id` `office-slides`；`name`、`description` 同预设；`version` `1.0.0`；`disableable` `true`；`skillDirs` `[]`；`digest` 取 `agents.test.js` 失败消息给出的重算值。版本门禁跳过新 Agent，同 8.1。七个旧 Agent 的 `digest` 必须不变。
+  - `office-docx-fixture.ts` 在 `officeXlsxReadScript` 旁加 `officePptxReadScript(path)`，即 `officeReadScript(READ_PPTX, path, 'office-pptx-observer')`。
+  - 各表加一行，八项检查和无联网工具检查都不加新代码：
+    - 观察器和判定的 `OFFICE_SKILLS` 加 `'office-slides': ['office-pptx']`；`SHIPPED_PRESET_IDS` 加 `'office-slides'`；`RETAINED_TOOLS`、`EXCLUDED_TOOLS` 的新行见「工具」。
+    - `office-agents.docker.test.ts` 的表加 `['office-slides', '演示文稿', ['office-pptx']]`，由 B 改写的规则断言它的 `skills/list` 含三个发布版 Skill。
+  - `agents.test.js` 里 `office-data` 那一条原地改为 `it.each(['office-data', 'office-slides'])`，消息里的 `office-data` 换成 `%s`、`${id}`，标题改为 `'gives %s files, shell, jobs and skill-office only, with no bundle Skill directory'`（原标题写死了 `office-xlsx`）：插件行 `id` 依次恰为八项，`customSkillDirs` 为空。
+  - `office-preset-oracle.integration.test.ts`：三张表的字面量相等断言补上新行。8.1 的四条表格判定原地改为对 `[['office-data', 'office-xlsx'], ['office-slides', 'office-pptx']]` 的 `describe.each`，`data` 助手改名为按 `id` 取预设，判定的期望照旧：
+    - 接受报告本行 Skill、带九项保留工具的预设；
+    - 带 `EXCLUDED_TOOLS` 任一项时拒绝；
+    - 缺 `bash` 或任一 `job_*` 时拒绝；
+    - 只报告 `office-docx` 时拒绝。
+    - `managed-policy-oracle.integration.test.ts` 不改。
+  - 用例登记：
+    - `MODEL_AGENT_CASES` 在 `office-data` 之后加 `'office-slides': [{ case: 'manual', phase: 'office-slides-manual' }]`，冻结写法相同。
+    - `RUNNERS` 加 `'office-slides/manual'`，即 `(io) => runOfficeTurnScenario(io, SLIDES_TURN)`。
+    - `office-slides-case.ts` 导出 `SLIDES_TURN`：`id` `office-slides`，`name` `演示文稿`；`seeds` `[]`；`prompt` `SLIDES_PROMPT`；`marker` `pptx`；`read` `officePptxReadScript`；`review: (round) => slidesReview({ ...round, deck: round.artifact })`。
+    - `model-entry.integration.test.ts`：`selectModelAgents(['office-slides'])` 原样返回。
+  - 驱动测试放在 `office-slides.integration.test.ts`，照 `office-data` 的写法 mock 浏览器和原生历史两处接缝，文件读数和判定保持真实。
+    - 成功一条：容器脚本恰为两次 `officeReadScript(READ_FILE_SET, '/data/work', 'office-files-observer')` 和 `officePptxReadScript('/data/work/年度总结.pptx')`，共三条；`typeComposer` 的参数恰为 `[SLIDES_PROMPT]`，`clickAllowOnce` 的标记都是 `pptx`；`startOfficeTask` 收到 `office-slides`、`演示文稿`，`boundSession` 收到 `office-slides`；读数全部用完，`office-slides.json` 等于判定的返回值。
+    - 失败一条（没有种子，不能照 8.1 用「种子已存在」）：事后多出 `年度总结.pptx` 和 `build_deck.py` 两项时，以 `office-slides-workspace` 失败。脚本序列只有两次文件集合读数（新增不是恰好一项，运行器不读），`office-slides.json` 恰为 `{ failure: 'office-slides-workspace', construction: [] }`。
+    - 文本检查：`cordis.patch.yml` 含 `    - id: preset-office-slides\n`，不含 `SLIDE_TITLES` 的任何一项和 `年度总结`。
+  - `plugins/office-agents/README.md`：
+    - 开头补一句演示文稿的职责。
+    - 预设表加一行：`office-slides` / 演示文稿 / file operations, shell, native job controls, skill loading, file delivery / `office-pptx` / （无）。
+    - `:33-38` 的挂载说明改为：Skills 列含 `office-docx`、`office-xlsx` 或 `office-pptx` 的预设挂发布版 `skill-office`，它同时提供三者；演示文稿用 `/usr/bin/python3` 和预装的 python-pptx，不调 `load_workspace_dependencies`。
+    - `:157-162` 的 Skill 布局：「Data has no project Skill」改为表格和演示文稿都没有项目 Skill。
+    - 验收表加一行：任务「8.2: manually select 演示文稿 and build a three-slide deck with given titles」，命令 `pnpm test:model office-slides`，结果写本块 Governing invariant 的五项条件。结果一格的显示宽度不超过 `office-report` 一行，否则 prettier 会重排整张表。
+    - 证据列表加 `office-slides.json`。
+  - `platform/test/README.md`：在表格一段之后加一段，说明演示文稿用例、它的判定和 `office-slides.json`。
+
+  Sibling surfaces (8.2)：同 8.1 的列表。另外不改：运行器 `office-turn-model-fixture.mjs`（连同 `.d.mts`）、`office-writer-oracle.ts`（`newFile`、`compactText` 已导出）、`office-artifacts.ts`（`READ_PPTX`、`pptxEvidence` 按符号复用）、`office-data-case.ts`、`office-data.integration.test.ts`、`office-libraries-fixture.ts`、`managed-policy-oracle.integration.test.ts`、综合办公的预设行和委派名单。
+
+  Must preserve (8.2)：
+  - 七个现有预设的行字节、摘要和版本；`skills/` 下全部文件的字节。
+  - 表格判定 `dataReview` 和 `DATA_TURN` 的断言码、顺序、返回值和证据 JSON 的形状；表格驱动测试的脚本序列。
+  - 改为参数化后，`office-data` 在 `agents.test.js` 和判定测试里的每条期望照旧：插件行、空 `customSkillDirs`、九项保留工具、两项排除工具、只报告 `office-docx` 时拒绝。
+  - `skills/list` 规则对七个现有行的结论：挂 `skill-office` 的五行含全部发布版名单，纪要、会务两行都不含。
+
+Decisions (8.2):
+
+- Skill 目录，已定（parent, 2026-12-08，见 Decisions (8.1) 末句「8.2（`office-pptx`）同理」）：按规格，不按 issue 文字。`office-slides` 只挂 `skill-office`，`OFFICE_SKILLS` 为 `['office-pptx']`，不新建 `skills/office-slides/`，清单 `skillDirs` 为 `[]`，`skill-filesystem` 行保留、`customSkillDirs` 为 `[]`。#796 正文三处沿用设计决定 4 的转述：Module / Scope 列出 `skills/office-slides/`，Desired behavior 写「只挂 `skills/office-slides/`」，PR Boundary 写「Skill 目录」。理由同 8.1：分析只列 `office-pptx`（`docs/DSH_Enterprise_Architecture_Analysis.md:272`），按 issue 做就要加一个分析没有列的 Skill，违反 `spec.md:36` 的 MUST。C 的 PR 描述写明这一偏离。
+- 以下由本 fixture 提出，已定（parent, 2026-12-08，审查起草结果后确认）：
+  - 输入：标题写在提示里，没有种子。理由：规格没有演示文稿的手动场景，检查列只要求页数和标题。在这个前提下，不需要种子也能让敷衍的答案失败：多一页封面、少一页、标题换序、加编号、按发布版示例用文本框写标题，都过不了判定。备选是 7.x 那样经 `textWriteScript` 写一份材料，再要求「按材料整理」。没有采用：材料只影响不判定的正文，还要多一个 `-seeds`、一条种子脚本和一处 Docker 列表。
+  - 标题即标题占位符：`READ_PPTX` 读 `slide.shapes.title`，用文本框写的「标题」读成 `null`，以 `-titles` 失败。理由：python-pptx 和 PowerPoint 的大纲、导航与无障碍读取都以标题占位符为该页标题；5.1 建读取器时就这样定义。备选是把读取器改成取第一个文本框，没有采用：要改共享的 `office-artifacts.ts`，而且「第一个文本框」没有确定含义。发布版示例的写法由人设覆盖（⑥ 核对，⑦⑧ 处理）。
+  - 匹配：按页序，`compactText` 后严格相等。理由：沿用 7.x 对空白和标记的处理（`compactText`），又不放过编号、括注这类多出的文字。备选「包含」会让 `一、年度工作回顾` 通过，没有采用。
+  - `skills/list` 规则的扩充放在 B（见上）。
+
+Required evidence (8.2):
+
+- ① B：`pnpm test:integration platform/test/office-slides.integration.test.ts` 通过。`skills/list` 规则只在 `office-agents.docker.test.ts` 里，由 B 的车道证明（④），本命令不覆盖它。新测试先于 `office-slides-case.ts` 提交，以导入失败为红。
+  - 数据检查：
+    - `SLIDE_TITLES` 恰为三项，互不相同、互不包含，都满足 `compactText(t) === t`；
+    - `SLIDES_PROMPT` 按顺序含 `「t」`（三项的下标递增），含 `/data/work/年度总结.pptx` 和「三页」。
+  - 通过样例：
+    - 原样三页（返回值逐项相等，JSON 里不含任何标题）；
+    - 一个标题前后有空格、中间有 `\v`；
+    - 一个标题写成 `**存在的主要问题**`；
+    - `office-docx` 和 `office-pptx` 都加载了；
+    - 事前已有一个无关文件且未变。
+  - 失败样例（括号里是断言码）：
+    - 预设为 `office-data`（`-preset`）；
+    - `turn/end` 为 `cancelled`（`-turn`）；
+    - `office-pptx` 的加载结果 `isError: true`、只加载了 `office-xlsx`（`-skill`）；
+    - 以下情形（`-workspace`）：
+      - 没有新增；
+      - 多出 `build_deck.py`；
+      - 多出 `.dsh-office.x1` 目录；
+      - 多出 `年度总结.pdf`；
+      - 只有 `年度总结.pdf`；
+      - 新文件叫 `演示文稿.pptx`；
+      - 事前已有的文件被改；
+    - 读数为 `unreadable`、路径是另一个文件、某页多一个字段（`-pptx`）；
+    - 两页、首页多一张封面的四页（`-count`，后者钉住页数先于标题）；
+    - 第 2 页标题为 `null`（文本框标题）、第 2 页标题为空串、第 1 页与第 3 页对调、`一、年度工作回顾`（`-titles`）。
+  - 变异：
+    - 标题用 `includes` 而不是相等：编号样例通过；
+    - 不经 `compactText`：空白和标记的通过样例失败；
+    - 按集合比较而不是按页序：对调样例通过；
+    - 页数改为 `>= 3`：封面样例改报 `-titles`；
+    - 跳过 `null` 标题：文本框样例通过；
+    - Skill 检查改用 `callsNamed`：`isError` 样例通过；
+    - 去掉文件名检查：`演示文稿.pptx` 通过。
+- ② C：`pnpm test` 退出 0，含 `agents.test.js`。
+  - 红：`digest` 用占位值时，消息点名 `office-slides digest`；参数化后的插件行检查在 C 之前找不到预设。
+  - `pnpm test:integration platform/test/model-entry.integration.test.ts platform/test/office-preset-oracle.integration.test.ts platform/test/office-slides.integration.test.ts` 通过。新行在 C 之前都是红：`selectModelAgents(['office-slides'])` 原样返回；`office-slides` 的四条判定；三张表的字面量相等，观察器的 `OFFICE_SKILLS` 逐行相同；两条驱动测试；文本检查。`office-data` 的四条在参数化前后都绿。
+  - `pnpm lint:pr origin/main HEAD` 退出 0：新增 Agent，七个旧 Agent 的摘要不变。
+- ③ 变异：一次性、不提交，各跑对应的测试命令，红输出贴进 PR。B 的变异见 ①。C 的变异：
+  - `RUNNERS` 缺 `office-slides/manual`；
+  - `SLIDES_TURN` 的 `read` 改为 `officeXlsxReadScript`、批准标记改为 `年度`、名称写错、`seeds` 多一条；
+  - `RETAINED_TOOLS` 的新行缺 `job_kill`；`EXCLUDED_TOOLS` 的新行为空；
+  - 人设写进 `年度工作回顾`；
+  - 插件行缺 `tool-jobs`，或多一行 `docx-construction`；`skill-filesystem` 的 `customSkillDirs` 写进一个目录。
+- ④ giap-vps：B、C 各由受信父会话在冻结的 head 上跑 `pnpm lane:vps <label> <sha> <branch>` 和 `pnpm lane:vps:post <pr> <label>`，即完整的 `pnpm test:docker` 和 `pnpm test:deploy`。组说明点名的 Docker 命令是它的子集，理由同 7.1 ⑥。
+  - B 的期望：完整车道照旧通过。挂 `skill-office` 的五行，`skills/list` 都含 `office-docx`、`office-xlsx`、`office-pptx`；纪要、会务两行三者都不含。
+  - C 的期望：
+    - managed-policy 的 start 和 restart 中，`office-slides` 为 `演示文稿`、`1.0.0`、启用，Skill 恰为 `office-pptx`；工具含九项保留工具，不含 `build_docx`、`load_workspace_dependencies` 和联网工具；
+    - `office-agents`：预设列表里有它且非默认，新 Session 绑定它，`skills/list` 含三个发布版 Skill。
+- ⑤ 发布版 Skill 复核（C 的车道之后、真实模型之前）：父会话从车道镜像里读 `assets/office-pptx/SKILL.md`（开发说明 1）。
+  - sha256 等于「人设」记下的 `3d2f0944…056f` 时，五处冲突的结论原样写进 C 的 PR。
+  - 不等时重读原文，逐条核对人设能否覆盖，不能覆盖就按 ⑧ 停下。
+- ⑥ 本 fixture 已做的只读核对（不算证明，作为 ⑤ 的基线）：
+  - 发布版 `office-pptx` 的五处冲突，见「人设」；
+  - 同一镜像里 `skill-office` 注册的七个名字，以及 `cli: false` 时附加的停用说明；
+  - python-pptx 1.0.2 默认模板只有 6 号版式没有标题占位符。
+- ⑦ 真实模型：只有 C 运行。在 ④⑤ 通过、审查完成后，由父会话在该 SHA 的 checkout 里执行，恰好一次：`pnpm ci:model <C 的最终 SHA> refs/heads/codex/issue-796-slides --agents=office-slides`。
+  - 期望：
+    - Actions 的 `serve` 收据为 `"command":"pnpm test:model office-slides"`，`approval.agents` 为 `["office-slides"]`；
+    - `result.json` 的 `selection` 为 `["office-slides"]`，`cases` 为 `["office-slides/manual"]`；
+    - `office-slides.json` 里 Skill 加载含 `office-pptx`，`deck` 为 `年度总结.pptx`，页数为 3；
+    - `browser-health.json` 计数为 0，`deployment-isolation` 被跳过，资源清理完成。
+  - 期限：沿用运行器的 300 s 回合期限和 30 s 空闲期限，不为 bash 放宽。用例不等后台任务。
+  - 预算：每个经审查的最终 SHA 一次；本 issue 另外至多 2 次，只用于非代码原因的失败，每用一次在 PR 里记一次。
+    - 改了人设的新 SHA 用新的 ref，依次为 `refs/heads/codex/issue-796-slides-2`、`-3`……，每个新 SHA 都要重新审查。
+    - 同一 SHA 的非代码原因重试用 `--rerun=<run-id>`，需新的授权。
+  - 以下属于人设缺陷，只给一次人设修正（`-2` 的 ref）；再次出现就停下回到用户，不放宽判定：
+    - 模型照发布版示例用文本框写标题（`-titles`）；
+    - 加封面或结束页（`-count`）；
+    - 多出脚本、预览目录或 PDF（`-workspace`）；
+    - 其余判定失败同样算：`-titles` 的编号、引号、换序，`-count` 少页，`-workspace` 文件名不对，`-skill` 没有成功加载 `office-pptx`。与上面三类共用这一次 `-2` 修正，再次出现按 ⑧ 停下。
+  - B 不运行。
+- ⑧ 停下回到用户的情况（不猜测、不放宽，不给预设加或减插件行）：
+  - B 的车道里挂 `skill-office` 的行 `skills/list` 不含 `office-pptx`：发布版没有这个 Skill，C 不开工。
+  - C 的车道里 `office-slides` 是 broken；观察器读不到 `office-pptx` 或它不可由模型调用；`toolNames` 缺 `bash` 或任一 `job_*`，或出现 `build_docx`、`load_workspace_dependencies`、联网工具。
+  - ⑤ 里发布版 `office-pptx` 的原文与人设矛盾到人设无法覆盖。
+  - ⑦ 里人设缺陷在一次修正之后再次出现；或本 issue 另外的 2 次非代码原因重试已用完，运行仍未通过。
+  - 回合中 DSH 自己往 `/data/work` 写了文件。
+- ⑨ PR 预算按 `scripts/pr-diff-lines.sh` 计。校准用 8.1 的实测值（估算 → 实测）：B1 约 111 → 194（×1.75），B2 约 253 → 299（×1.18），C 约 208 → 321（×1.54）。
+
+  | PR  | 主要文件与估算行数                                                                                                                                                                                                                                                                                        | 合计   | 按校准     |
+  | --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ | ---------- |
+  | B   | `office-slides-case.ts` 的常量、提示、输入类型和 `slidesReview` 约 60；测试的数据检查约 20、构造约 45、样例约 75、返回值约 10；`skills/list` 规则约 4                                                                                                                                                     | 约 214 | 约 270–330 |
+  | C   | `cordis.patch.yml` 约 46；`agents.json` 约 9；`agents.test.js` 约 8；表约 16，判定测试参数化约 30；登记约 6；Docker 表约 1；`officePptxReadScript` 约 3；`SLIDES_TURN` 约 12；驱动测试（导入、两处 `vi.mock`、`drive` 助手和两条用例）加文本检查约 120；插件 README 约 24；`platform/test/README.md` 约 2 | 约 290 | 约 290–340 |
+  - B 按部分校准：常量、数据检查和规则约 32 × 1.75 ≈ 56，判定、构造和样例约 182 × 1.18 ≈ 215，合计约 270；上限按 ×1.54 取约 330。C 按 8.1 C 的文件逐个类比约 290（`pr-diff-lines.sh` 用 `--ignore-all-space`，`describe.each` 带来的整体缩进不计，但每改一行计一删一加），上限取约 340（8.1 C 的驱动部分在测试文件里实测加了 141 行，含 `vi.mock` 和 `drive`）。两者都不到 400，但 C 的余量只有约 60 行。
+  - B 超出时停下报告，备用拆法（由父会话决定）：数据检查、常量和 `skills/list` 规则单独作 B1，判定和样例作 B2。
+  - C 的判定测试如果不参数化、照 8.1 抄四条，约多 12 行；参数化只是为了不留两份同样的期望。`it.each(['build_docx', 'load_workspace_dependencies'])` 的字面量保留，不改成从 `EXCLUDED_TOOLS[id]` 推出，免得 8.1 的期望被削弱。
+  - 本块所在的 docs-only PR：docs-only 豁免只免 Docker 证据，行数仍按 400 行计，本块不到 400。
+
+- ⑩ 每个 PR 都要 `pnpm check` 退出 0，含 `max-lines`、`dead-code` 和 `duplicate-code`。
+  - 每个 PR 在描述里列出它改动的 `.ts`、`.js`、`.mjs` 文件改动前后的有效行数，用 `pnpm exec eslint --rule '{"max-lines":["error",{"max":1,"skipBlankLines":true,"skipComments":true}]}' <file>` 量，都不超过 700。
+  - 按 main `9dc90be8` 实测的现值与估算的终值（有效行）：
+
+    | 文件                                       | 现值 | 8.2 之后约 | PR   |
+    | ------------------------------------------ | ---- | ---------- | ---- |
+    | `office-slides-case.ts`（新）              | —    | 70         | B、C |
+    | `office-slides.integration.test.ts`（新）  | —    | 270        | B、C |
+    | `office-agents.docker.test.ts`             | 186  | 188        | B、C |
+    | `office-docx-fixture.ts`                   | 54   | 56         | C    |
+    | `office-preset-oracle.integration.test.ts` | 427  | 440        | C    |
+    | `managed-policy-oracle.ts`                 | 362  | 368        | C    |
+    | `managed-policy-observer.js`               | 296  | 297        | C    |
+    | `plugins/office-agents/agents.test.js`     | 217  | 219        | C    |
+    | `model-entry.integration.test.ts`          | 297  | 299        | C    |
+    | `scripts/model-agents.mjs`                 | 51   | 52         | C    |
+    | `model-agent-runners.ts`                   | 41   | 43         | C    |
+
+    不改：`office-data.integration.test.ts`（395）、`office-data-case.ts`（123）、`office-writer-oracle.ts`（501）、`office-artifacts.ts`（398）、`office-turn-model-fixture.mjs`（64）。
+
+Non-goals (8.2):
+
+- 综合办公委派演示文稿和它的委派用例（10.1–10.2）。规格「只跑改动的 Agent」（`specs/office-agents/spec.md:235-236`）说 `test:model office-slides` 运行手动用例「和它的委派用例」，后者由 10.2 登记，本任务只登记 `manual`，同 7.x、8.1。
+- 停用 `office-slides` 后的委派拒绝（`specs/office-agents/spec.md:69-70`）和停用路由（17.x）；8.1、8.3、8.4。
+- 判定正文、版式、字号、幻灯片尺寸、图表和渲染效果；判定模型有没有加载 `office-render` 等其他发布版 Skill（它们在工作区留下的文件由 `-workspace` 拒绝）。
+- 判定模型有没有尝试调用 `load_workspace_dependencies`：工具不存在由 `EXCLUDED_TOOLS` 证明，人设负责不去调。
+- 改 `READ_PPTX`、`pptxEvidence`（例如取文本框作标题、加 sha256）；为 bash 放宽回合期限。
+- 改 `images/dsh-user/`、综合办公或其他七个预设；把新预设送进已有的卷（`package.json` 保持 `0.3.0`）；观察器的 `STATE_ENTRY_IDS`。
+
+Review focus (8.2):
+
+- B：判定按「依次要求」的顺序，断言码恰为七个（没有 `-seeds`）；标题按页序、`compactText` 后严格相等，`null` 不通过；页数先于标题；返回值不含标题；`skills/list` 规则只扩名单，七个现有行的结论不变，C 的新行落在「三者都含」分支。
+- C：插件行与 `office-data` 恰好相同，由参数化的 `agents.test.js` 强制；人设逐字、不含标题和文件名，写明 `/usr/bin/python3`、不调 `load_workspace_dependencies`、不加载 `office-render`、标题占位符、不加封面、不在工作目录写脚本；`SLIDES_TURN` 的 `seeds` 为空、`read` 为 `officePptxReadScript`；参数化后 `office-data` 的期望一条不少；驱动测试钉住全部三个容器脚本；登记顺序跟清单顺序一致；验收表没有被重排。
+
 ## 9. 来源用例进本机全栈车道（`scripts/test-stack.mjs`、`platform/test/`）
 
 依赖：第 8.4 项。
