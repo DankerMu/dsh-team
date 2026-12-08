@@ -1863,7 +1863,7 @@ Build shape (8.2):
 Decisions (8.2):
 
 - Skill 目录，已定（parent, 2026-12-08，见 Decisions (8.1) 末句「8.2（`office-pptx`）同理」）：按规格，不按 issue 文字。`office-slides` 只挂 `skill-office`，`OFFICE_SKILLS` 为 `['office-pptx']`，不新建 `skills/office-slides/`，清单 `skillDirs` 为 `[]`，`skill-filesystem` 行保留、`customSkillDirs` 为 `[]`。#796 正文三处沿用设计决定 4 的转述：Module / Scope 列出 `skills/office-slides/`，Desired behavior 写「只挂 `skills/office-slides/`」，PR Boundary 写「Skill 目录」。理由同 8.1：分析只列 `office-pptx`（`docs/DSH_Enterprise_Architecture_Analysis.md:272`），按 issue 做就要加一个分析没有列的 Skill，违反 `spec.md:36` 的 MUST。C 的 PR 描述写明这一偏离。
-- 以下由本 fixture 提出，待父会话审查时确认：
+- 以下由本 fixture 提出，已定（parent, 2026-12-08，审查起草结果后确认）：
   - 输入：标题写在提示里，没有种子。理由：规格没有演示文稿的手动场景，检查列只要求页数和标题。在这个前提下，不需要种子也能让敷衍的答案失败：多一页封面、少一页、标题换序、加编号、按发布版示例用文本框写标题，都过不了判定。备选是 7.x 那样经 `textWriteScript` 写一份材料，再要求「按材料整理」。没有采用：材料只影响不判定的正文，还要多一个 `-seeds`、一条种子脚本和一处 Docker 列表。
   - 标题即标题占位符：`READ_PPTX` 读 `slide.shapes.title`，用文本框写的「标题」读成 `null`，以 `-titles` 失败。理由：python-pptx 和 PowerPoint 的大纲、导航与无障碍读取都以标题占位符为该页标题；5.1 建读取器时就这样定义。备选是把读取器改成取第一个文本框，没有采用：要改共享的 `office-artifacts.ts`，而且「第一个文本框」没有确定含义。发布版示例的写法由人设覆盖（⑥ 核对，⑦⑧ 处理）。
   - 匹配：按页序，`compactText` 后严格相等。理由：沿用 7.x 对空白和标记的处理（`compactText`），又不放过编号、括注这类多出的文字。备选「包含」会让 `一、年度工作回顾` 通过，没有采用。
