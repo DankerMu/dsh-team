@@ -92,6 +92,8 @@ it('selects every case without ids and returns a valid selection unchanged', () 
   expect(selectModelAgents(report)).toBe(report);
   const event = ['office-event'];
   expect(selectModelAgents(event)).toBe(event);
+  const data = ['office-data'];
+  expect(selectModelAgents(data)).toBe(data);
 });
 
 it.each([[''], ['office-unknown'], ['plugins/office-agents']])(

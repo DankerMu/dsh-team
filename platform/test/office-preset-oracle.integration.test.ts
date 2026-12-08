@@ -61,6 +61,10 @@ it('retains the shipped tool expectations except the agent-scoped subagent tool'
     'office-minutes': ['read', 'write', 'edit', 'build_docx', 'skill', 'present'],
     'office-report': ['read', 'write', 'edit', 'build_docx', 'skill', 'present'],
     'office-event': ['read', 'write', 'edit', 'build_docx', 'skill', 'present'],
+    'office-data': [
+      ...['bash', 'read', 'write', 'edit'],
+      ...['job_output', 'job_list', 'job_kill', 'skill', 'present'],
+    ],
   });
 });
 
@@ -72,6 +76,7 @@ it('requires each office preset Skills and forbids its excluded tools by preset 
     'office-minutes': ['minutes-template'],
     'office-report': ['office-docx', 'report-structure'],
     'office-event': ['event-plan'],
+    'office-data': ['office-xlsx'],
   });
   expect(EXCLUDED_TOOLS).toEqual({
     'office-general': ['build_docx'],
@@ -80,6 +85,7 @@ it('requires each office preset Skills and forbids its excluded tools by preset 
     'office-minutes': ['bash', 'job_output', 'job_list', 'job_kill'],
     'office-report': ['bash', 'job_output', 'job_list', 'job_kill'],
     'office-event': ['bash', 'job_output', 'job_list', 'job_kill'],
+    'office-data': ['build_docx', 'load_workspace_dependencies'],
   });
   // A manifest-derived officeNames keyed off the ids would leave every office check vacuous.
   const ids = Object.keys(OFFICE_SKILLS).sort();
@@ -385,6 +391,48 @@ it('rejects office-event without build_docx', () => {
 
   expect(() => {
     assertManagedPolicyRuntime(event(tools), EVENT_EXPECTED);
+  }).toThrow('Invalid managed policy runtime observation');
+});
+
+// The data row: office-xlsx only, bash and the three job tools required, build_docx and the
+// workspace dependency loader excluded.
+const data = (skills: readonly string[], toolNames: readonly string[]) => ({
+  ...OFFICE_RUNTIME,
+  presets: officeSkills('office-data', skills).presets.map((preset) => ({ ...preset, toolNames })),
+});
+const DATA_EXPECTED = { ...namedOffice('office-data'), retainedTools: RETAINED_TOOLS };
+const dataTools = () => [...RETAINED_TOOLS['office-data']];
+
+it('accepts office-data reporting office-xlsx with its nine retained tools', () => {
+  expect(dataTools()).toHaveLength(9);
+  expect(() => {
+    assertManagedPolicyRuntime(data(['office-xlsx'], dataTools()), DATA_EXPECTED);
+  }).not.toThrow();
+});
+
+it.each(['build_docx', 'load_workspace_dependencies'])(
+  'rejects office-data carrying %s',
+  (tool) => {
+    expect(() => {
+      assertManagedPolicyRuntime(data(['office-xlsx'], [...dataTools(), tool]), DATA_EXPECTED);
+    }).toThrow('Invalid managed policy runtime observation');
+  },
+);
+
+it.each(['bash', 'job_output', 'job_list', 'job_kill'])(
+  'rejects office-data without %s',
+  (tool) => {
+    const tools = dataTools().filter((name) => name !== tool);
+
+    expect(() => {
+      assertManagedPolicyRuntime(data(['office-xlsx'], tools), DATA_EXPECTED);
+    }).toThrow('Invalid managed policy runtime observation');
+  },
+);
+
+it('rejects office-data reporting only office-docx', () => {
+  expect(() => {
+    assertManagedPolicyRuntime(data(['office-docx'], dataTools()), DATA_EXPECTED);
   }).toThrow('Invalid managed policy runtime observation');
 });
 

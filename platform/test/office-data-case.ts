@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { skillLoads } from './native-history.ts';
 import { fileSetEvidence, xlsxEvidence } from './office-artifacts.ts';
-import { closedWriteScript } from './office-docx-fixture.ts';
+import { closedWriteScript, officeXlsxReadScript } from './office-docx-fixture.ts';
+import type { OfficeTurn } from './office-turn-model-fixture.mjs';
 import { newFile, presetIs, promptTurns } from './office-writer-oracle.ts';
 
 /** The columns of both quarter tables, in order. */
@@ -136,3 +137,18 @@ export function dataReview(input: DataRound) {
   const sheets = book.sheets.map(({ name }) => name);
   return { skills, workbook: path, sheets, detail: detail.name, rows: detail.rows.length, charts };
 }
+
+/** The 表格与数据分析 case: both quarters seeded in order, one merge prompt, the new XLSX read back. */
+export const DATA_TURN: OfficeTurn = {
+  id: 'office-data',
+  name: '表格与数据分析',
+  seeds: QUARTERS.map((quarter) => ({
+    script: quarterWriteScript(quarter, `/data/work/${quarter.path}`),
+    code: 'office-data-seeds',
+  })),
+  prompt: DATA_PROMPT,
+  // xlsx marks both seeds and 上半年.xlsx; Yolo asks none.
+  marker: 'xlsx',
+  read: officeXlsxReadScript,
+  review: (round) => dataReview({ ...round, merged: round.artifact }),
+};

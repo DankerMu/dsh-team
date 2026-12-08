@@ -168,6 +168,20 @@ describe('cordis.patch.yml presets', () => {
       ...['skill-filesystem', 'tool-skill', 'tool-present'],
     ]);
   });
+
+  it('gives office-data files, shell, jobs and office-xlsx only, with no bundle Skill directory', () => {
+    const { plugins } = presetOf('office-data').config;
+    const skills = plugins.find((row) => row.id === 'skill-filesystem');
+
+    expect(
+      plugins.map((row) => row.id),
+      'office-data plugin rows',
+    ).toEqual([
+      ...['persona', 'tool-fs', 'tool-bash', 'tool-jobs', 'skill-office'],
+      ...['skill-filesystem', 'tool-skill', 'tool-present'],
+    ]);
+    expect(skills?.config?.customSkillDirs, 'office-data customSkillDirs').toEqual([]);
+  });
 });
 
 describe('agents.json', () => {
