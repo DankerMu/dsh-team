@@ -3,6 +3,7 @@ import type { ModelObserver } from './model-observer-fixture.ts';
 import { runDocxTurnScenario } from './office-docx-turn-model-fixture.mjs';
 import { MINUTES_TURN } from './office-minutes-case.ts';
 import { runOfficeProofreaderScenario } from './office-proofreader-model-fixture.mjs';
+import { REPORT_TURN } from './office-report-case.ts';
 import { runOfficeWriterScenario } from './office-writer-model-fixture.mjs';
 
 /** What the shared real-model provisioning hands every Agent case. */
@@ -28,6 +29,7 @@ const delegated: Runner = ({ page, rpc, exec, evidence, officeObserver }) =>
     observer: officeObserver,
   });
 const minutes: Runner = (io) => runDocxTurnScenario(io, MINUTES_TURN);
+const report: Runner = (io) => runDocxTurnScenario(io, REPORT_TURN);
 
 /**
  * One runner per `<id>/<case>` of `MODEL_AGENT_CASES` (`scripts/model-agents.mjs`); the
@@ -38,4 +40,5 @@ export const RUNNERS: Readonly<Record<string, Runner>> = {
   'office-writer/delegated': delegated,
   'office-proofreader/manual': runOfficeProofreaderScenario,
   'office-minutes/manual': minutes,
+  'office-report/manual': report,
 };

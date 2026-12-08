@@ -36,6 +36,7 @@ const OFFICE_SKILLS = {
   'office-writer': ['office-docx', 'official-writing'],
   'office-proofreader': ['office-docx', 'proofreading'],
   'office-minutes': ['minutes-template'],
+  'office-report': ['office-docx', 'report-structure'],
 };
 // Catalog rows whose loader state is reported (#409): the office presets, the forced-on knowledge
 // base and the overlay's required inserts.

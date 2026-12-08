@@ -1,7 +1,41 @@
 import { createHash } from 'node:crypto';
-import { expect, it } from 'vitest';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, it, vi } from 'vitest';
+import type { CdpPage } from '../../scripts/probe-dsh-api-cdp.mjs';
+import { clickAllowOnce, typeComposer } from '../../scripts/probe-dsh-api-ui.mjs';
+import { RUNNERS } from './model-agent-runners.ts';
+import type { ModelObserver } from './model-observer-fixture.ts';
+import { boundSession, officeSnapshot, startOfficeTask } from './office-agent-model-fixture.mjs';
+import { READ_FILE_SET } from './office-artifacts.ts';
+import { officeDocxReadScript, officeReadScript, textWriteScript } from './office-docx-fixture.ts';
 import { minutesRecordWriteScript } from './office-minutes-case.ts';
-import { REPORT_MATERIALS, REPORT_PROMPT, reportReview } from './office-report-case.ts';
+import {
+  REPORT_MATERIALS,
+  REPORT_PROMPT,
+  REPORT_TURN,
+  reportReview,
+} from './office-report-case.ts';
+
+// The browser and native-history seams of the model fixture; its file reads and verdict stay real.
+vi.mock('../../scripts/probe-dsh-api-ui.mjs', () => ({
+  SEND_BTN: 'send',
+  captureSettledScreenshot: vi.fn(),
+  clickAllowOnce: vi.fn(),
+  clickSelector: vi.fn(),
+  typeComposer: vi.fn(),
+  waitTurnIdle: vi.fn(),
+  waitFor: async (poll: () => Promise<unknown>) => {
+    for (let tries = 0; tries < 3; tries += 1) if (await poll()) return;
+    throw new Error('office-test-wait');
+  },
+}));
+vi.mock('./office-agent-model-fixture.mjs', () => ({
+  boundSession: vi.fn(() => ({ sessionId: 'session' })),
+  officeSnapshot: vi.fn(),
+  startOfficeTask: vi.fn(),
+}));
 
 const sha256 = (data: string) => createHash('sha256').update(data).digest('hex');
 const facts = REPORT_MATERIALS.map(({ fact }) => fact);
@@ -90,13 +124,20 @@ it('leaves no other digit, percent sign or 《…》 name in a material once its
   expect(residue.map((text) => /[0-9０-９%％《》]/u.test(text))).toEqual([false, false, false]);
 });
 
-it('keeps facts apart, NFKC-stable, compact and out of the prompt', () => {
+const bundle = (path: string) =>
+  readFileSync(new URL(`../../plugins/office-agents/${path}`, import.meta.url), 'utf8');
+
+it('keeps facts apart, NFKC-stable, compact and out of the prompt, persona and Skill', () => {
+  // The whole patch holds the persona; a folded line break would read as a space, not a match.
+  const shipped =
+    bundle('cordis.patch.yml') + bundle('skills/office-report/report-structure/SKILL.md');
+
   expect(
     facts.filter((fact, i) => facts.some((other, j) => i !== j && other.includes(fact))),
   ).toEqual([]);
   expect(facts.filter((fact) => fact.normalize('NFKC') !== fact)).toEqual([]);
   expect(facts.filter((fact) => /[\s*`]/u.test(fact))).toEqual([]);
-  expect(facts.filter((fact) => REPORT_PROMPT.includes(fact))).toEqual([]);
+  expect(facts.filter((fact) => `${REPORT_PROMPT}${shipped}`.includes(fact))).toEqual([]);
 });
 
 // The materials' file-set entries: the byte lengths and sha256 the byte test above pins.
@@ -310,3 +351,78 @@ it.each(facts.map((fact, index) => [fact, index] as const))(
     expect(() => reportReview({ ...ROUND, ...rewrite(index) })).toThrow('office-report-facts');
   },
 );
+
+// Each material's create-only write, in material order, built here from the literal work path.
+const SEEDS = REPORT_MATERIALS.map(({ path, text: bytes }) =>
+  textWriteScript(bytes, `/data/work/${path}`),
+);
+const FILE_SET = officeReadScript(READ_FILE_SET, '/data/work', 'office-files-observer');
+// The mocked .mjs exports are untyped (allowJs without checkJs); each is a vi.fn() above.
+const secondArguments = (mock: unknown) =>
+  vi.mocked(mock as (...args: unknown[]) => unknown).mock.calls.map((call) => call[1]);
+// Runs the registered runner; `exec` answers the shell reads in order and keeps each script.
+async function drive(replies: unknown[], turn?: Record<string, unknown>) {
+  const run = RUNNERS['office-report/manual'];
+  if (!run) throw new Error('office-report/manual has no runner');
+  const scripts: string[] = [];
+  const evidence = mkdtempSync(join(tmpdir(), 'dsh-team-report-'));
+  if (turn) vi.mocked(officeSnapshot).mockResolvedValueOnce(turn);
+  let failure: unknown;
+  try {
+    await run({
+      // The browser seam is mocked, so no CDP method is ever called on this page.
+      page: {} as CdpPage,
+      rpc: () => Promise.resolve({ items: [] }),
+      exec: (script: string) => {
+        scripts.push(script);
+        return Promise.resolve(JSON.stringify(replies.shift()));
+      },
+      evidence,
+      // The one-turn runner never reads the office observer.
+      officeObserver: {} as ModelObserver,
+    }).catch((error: unknown) => {
+      failure = error;
+    });
+    return {
+      failure,
+      scripts,
+      report: JSON.parse(readFileSync(join(evidence, 'office-report.json'), 'utf8')) as unknown,
+    };
+  } finally {
+    rmSync(evidence, { recursive: true, force: true });
+  }
+}
+
+it('drives one report turn and keeps only the verdict in office-report.json', async () => {
+  const written = SEEDS.map(() => ({ status: 'written' }));
+  const replies = [...written, ROUND.before, ROUND.after, ROUND.summary];
+
+  const { failure, scripts, report } = await drive(replies, history());
+
+  expect(failure).toBeUndefined();
+  expect(scripts).toEqual([...SEEDS, FILE_SET, FILE_SET, officeDocxReadScript(PATH)]);
+  expect(secondArguments(typeComposer)).toEqual([REPORT_PROMPT]);
+  expect(secondArguments(clickAllowOnce)).toEqual(['工作']);
+  expect(vi.mocked(startOfficeTask).mock.calls.map(([, id, name]) => [id, name])).toEqual([
+    ['office-report', '工作总结与报告'],
+  ]);
+  expect(vi.mocked(boundSession).mock.calls.map(([, , preset]) => preset)).toEqual([
+    'office-report',
+  ]);
+  expect(REPORT_TURN.seeds.map((seed) => seed.code)).toEqual(
+    REPORT_MATERIALS.map(() => 'office-report-materials'),
+  );
+  expect(replies).toEqual([]);
+  expect(report).toEqual(reportReview(ROUND));
+});
+
+it('stops at the second material when it already exists, before any snapshot', async () => {
+  const replies = [{ status: 'written' }, { status: 'exists' }];
+
+  const { failure, scripts, report } = await drive(replies);
+
+  expect(failure).toMatchObject({ message: 'office-report-materials' });
+  expect(scripts).toEqual(SEEDS.slice(0, 2));
+  expect(replies).toEqual([]);
+  expect(report).toEqual({ failure: 'office-report-materials' });
+});

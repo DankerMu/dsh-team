@@ -150,6 +150,15 @@ describe('cordis.patch.yml presets', () => {
       ...['skill-filesystem', 'tool-skill', 'tool-present'],
     ]);
   });
+
+  it('gives office-report files, build_docx, office-docx, Skills and delivery only: no bash', () => {
+    const ids = presetOf('office-report').config.plugins.map((row) => row.id);
+
+    expect(ids, 'office-report plugin rows').toEqual([
+      ...['persona', 'tool-fs', 'docx-construction', 'skill-office'],
+      ...['skill-filesystem', 'tool-skill', 'tool-present'],
+    ]);
+  });
 });
 
 describe('agents.json', () => {

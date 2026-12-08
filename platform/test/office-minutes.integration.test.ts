@@ -356,3 +356,15 @@ it('records the build_docx classification when a native failure leaves no minute
     construction: [{ ok: false, nativeFailed: true }],
   });
 });
+
+// Last in this file: the run stops before officeSnapshot, so the snapshot drive queues stays unused.
+it('stops at the record when it already exists, before any snapshot', async () => {
+  const replies = [{ status: 'exists' }];
+
+  const { failure, scripts, report } = await drive(history(), replies);
+
+  expect(failure).toMatchObject({ message: 'office-minutes-record' });
+  expect(scripts).toEqual([minutesRecordWriteScript('/data/work/会议记录.txt')]);
+  expect(replies).toEqual([]);
+  expect(report).toEqual({ failure: 'office-minutes-record' });
+});

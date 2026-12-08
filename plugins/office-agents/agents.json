@@ -36,6 +36,15 @@
       "disableable": true,
       "skillDirs": ["skills/office-minutes"],
       "digest": "e6fac210a704f83fcd5c5905168213cded5ebeb0dc73d12aa6716e92c75ee151"
+    },
+    {
+      "id": "office-report",
+      "name": "工作总结与报告",
+      "description": "整合材料成总结、汇报",
+      "version": "1.0.0",
+      "disableable": true,
+      "skillDirs": ["skills/office-report"],
+      "digest": "9441261794d56e8bb0df2314a8799027853df16c841f129cdf62d5a6c4573eb1"
     }
   ]
 }
