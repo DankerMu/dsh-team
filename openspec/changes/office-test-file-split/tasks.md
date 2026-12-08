@@ -58,7 +58,7 @@
 
 ## 3. Slice 3: office-writer delegation cases
 
-- [ ] 3.1 Extract the samples both halves share to `platform/test/office-writer-samples.ts`, in place and with values unchanged. Move the cases from `DELEGATED_PROMPT` to the end, with their exclusive helpers, to `platform/test/office-writer-delegation.integration.test.ts`.
-- [ ] 3.2 Effective-line counts, as in 1.2. Every touched and new file ends at or below 700.
-- [ ] 3.3 Evidence, as in 2.3 (gate-unchanged and README steps included). Run `pnpm test:integration platform/test/office-writer.integration.test.ts platform/test/office-writer-delegation.integration.test.ts`.
+- [x] 3.1 Extract the samples both halves share to `platform/test/office-writer-samples.ts`, in place and with values unchanged. Move the cases from `DELEGATED_PROMPT` to the end, with their exclusive helpers, to `platform/test/office-writer-delegation.integration.test.ts`.
+- [x] 3.2 Effective-line counts, as in 1.2. Every touched and new file ends at or below 700.
+- [x] 3.3 Evidence, as in 2.3 (gate-unchanged and README steps included). Run `pnpm test:integration platform/test/office-writer.integration.test.ts platform/test/office-writer-delegation.integration.test.ts`.
 - [ ] 3.4 Exact-head giap-vps lane.
