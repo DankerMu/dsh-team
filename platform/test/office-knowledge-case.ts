@@ -3,6 +3,7 @@ import { record } from './container-start-docker-fixture.ts';
 import { answerText, callsNamed, skillLoads } from './native-history.ts';
 import { diffFileSets } from './office-artifacts.ts';
 import { textWriteScript } from './office-docx-fixture.ts';
+import type { OfficeTurn } from './office-turn-model-fixture.mjs';
 import { compactText, presetIs, promptTurns, seededText } from './office-writer-oracle.ts';
 
 /** The spec's question for a turn with no knowledge library to search. */
@@ -74,3 +75,16 @@ export function knowledgeReview(input: KnowledgeRound) {
   assert(compactText(answerText(events, turn)).includes('未检索'), 'office-knowledge-answer');
   return { skills, searches: callsNamed(events, SEARCH).length };
 }
+
+/** The 制度与知识检索 case: the seed, the spec question, the verdict; no new file to read. */
+export const KNOWLEDGE_TURN: OfficeTurn = {
+  id: 'office-knowledge',
+  name: '制度与知识检索',
+  seeds: KNOWLEDGE_SEEDS,
+  prompt: KNOWLEDGE_PROMPT,
+  // 报销 is the question's word; Yolo asks none, and no tier gates the knowledge tools.
+  marker: '报销',
+  // One added file fails as the verdict would, without running a read script.
+  read: () => assert.fail('office-knowledge-workspace'),
+  review: (round) => knowledgeReview(round),
+};
