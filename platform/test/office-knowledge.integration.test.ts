@@ -15,6 +15,7 @@ import {
   KNOWLEDGE_SEED,
   KNOWLEDGE_SEEDS,
   knowledgeReview,
+  knowledgeSourceReview,
 } from './office-knowledge-case.ts';
 
 // The browser and native-history seams of the model fixture; its file reads and verdict stay real.
@@ -107,6 +108,7 @@ const search = (step: number, message?: object, meta?: object) =>
 const CITATION = load(0, 'citation');
 const ANSWER = '本轮未检索知识库，请先选择知识库再提问。';
 const history = ({
+  prompt = KNOWLEDGE_PROMPT,
   preset = 'office-knowledge',
   end = 'completed',
   steps = [CITATION] as object[][],
@@ -115,7 +117,7 @@ const history = ({
   const rows = [
     { type: 'agent-preset/selected', data: { agentPreset: preset } },
     { type: 'turn/start', data: { turn: 1 } },
-    { type: 'user/message', data: { source: { kind: 'user' }, content: text(KNOWLEDGE_PROMPT) } },
+    { type: 'user/message', data: { source: { kind: 'user' }, content: text(prompt) } },
     ...steps.flat(),
     { type: 'assistant/message', data: { turn: 1, message: { content: text(answer) } } },
     { type: 'turn/end', data: { turn: 1, reason: { kind: end } } },
@@ -246,6 +248,138 @@ it.each([
   ],
 ])('rejects %s', (_name, code, change) => {
   expect(() => knowledgeReview({ ...ROUND, ...change })).toThrow(`office-knowledge-${code}`);
+});
+
+// The policies library and its two seed files (scripts/seed-stack.mjs), and the lane's question.
+const POLICIES = 'dsh-team-seed-policies';
+const EXPENSE = 'expense-policy.txt';
+const ATTENDANCE = 'attendance-policy.txt';
+const QUESTION = '在琥珀报销台报销需要上传哪些材料';
+const CHUNK = '琥珀报销台须上传电子发票与行程单。';
+const chunk = (documentName: string, datasetName = POLICIES) => ({
+  content: CHUNK,
+  documentName,
+  datasetName,
+});
+const found = (step: number, chunks: object[], result = 'ok') =>
+  search(
+    step,
+    { content: text(`知识库检索：${String(chunks.length)} 条结果`) },
+    { result, chunks },
+  );
+const FOUND = found(1, [chunk(EXPENSE)]);
+const BOTH = found(1, [chunk(EXPENSE), chunk(ATTENDANCE)]);
+const CITED = `需上传发票原件（来源：${EXPENSE}，知识库：${POLICIES}）。`;
+const FORMAT = '（来源：文件名，知识库：知识库名）';
+const sourced = (options: Parameters<typeof history>[0] = {}) => ({
+  ...ROUND,
+  ...history({ prompt: QUESTION, steps: [CITATION, FOUND], answer: CITED, ...options }),
+  prompt: QUESTION,
+  dataset: POLICIES,
+});
+const SOURCED = { skills: ['citation'], searches: 1, sources: [EXPENSE], cited: [EXPENSE] };
+const PAIR = { ...SOURCED, sources: [EXPENSE, ATTENDANCE], cited: [EXPENSE, ATTENDANCE] };
+
+it.each([
+  ["the Skill's own format", {}, SOURCED],
+  [
+    'ASCII punctuation',
+    { answer: `需上传发票原件(来源:${EXPENSE},知识库:${POLICIES})。` },
+    SOURCED,
+  ],
+  ['a space before the colon', { answer: `需上传发票原件（来源 ：${EXPENSE}）。` }, SOURCED],
+  ['a bold, backticked name', { answer: `需上传发票原件（来源：**\`${EXPENSE}\`**）。` }, SOURCED],
+  [
+    'names in 「」 and 《》',
+    { answer: `需上传发票原件（来源：「${EXPENSE}」；来源：《${EXPENSE}》）` },
+    SOURCED,
+  ],
+  [
+    'two citations of two retrieved files',
+    {
+      steps: [CITATION, BOTH],
+      answer: `需上传发票原件（来源：${EXPENSE}）。考勤（来源：${ATTENDANCE}）。`,
+    },
+    PAIR,
+  ],
+  [
+    'one citation listing two retrieved files with 、',
+    { steps: [CITATION, BOTH], answer: `需上传发票原件（来源：${EXPENSE}、${ATTENDANCE}）。` },
+    PAIR,
+  ],
+  [
+    'the library named before the source',
+    { answer: `需上传发票原件（知识库：${POLICIES}，来源：${EXPENSE}）。` },
+    SOURCED,
+  ],
+  [
+    "the Skill's format copied beside a real citation",
+    { answer: `引用格式为${FORMAT}。${CITED}` },
+    SOURCED,
+  ],
+  [
+    'a no-results search, then an ok one',
+    { steps: [CITATION, found(1, [], 'no-results'), found(2, [chunk(EXPENSE)])] },
+    { ...SOURCED, searches: 2 },
+  ],
+])('accepts sources cited as %s and returns names only', (_name, options, verdict) => {
+  const review = knowledgeSourceReview(sourced(options));
+
+  expect(review).toEqual(verdict);
+  expect(JSON.stringify(review)).not.toMatch(/发票|行程单/u);
+});
+
+it.each([
+  [
+    'no ok search',
+    'retrieval',
+    sourced({ steps: [CITATION, found(1, [chunk(EXPENSE)], 'no-results')] }),
+  ],
+  ['an ok search with no chunks', 'retrieval', sourced({ steps: [CITATION, found(1, [])] })],
+  [
+    'a chunk from another library',
+    'scope',
+    sourced({
+      steps: [
+        CITATION,
+        found(1, [chunk(EXPENSE), chunk('product-catalog.txt', 'dsh-team-seed-products')]),
+      ],
+    }),
+  ],
+  ['an answer without 来源', 'citation', sourced({ answer: '需上传发票原件和费用明细单。' })],
+  ["only the Skill's format copied", 'citation', sourced({ answer: `需上传发票原件${FORMAT}。` })],
+  [
+    'an empty name after 来源',
+    'citation',
+    sourced({ answer: `需上传发票原件（来源：，知识库：${POLICIES}）。` }),
+  ],
+  [
+    'a seed file not retrieved, beside a retrieved one',
+    'citation',
+    sourced({ answer: `${CITED}考勤另见（来源：${ATTENDANCE}，知识库：${POLICIES}）。` }),
+  ],
+  [
+    'a 、 list with one file not retrieved',
+    'citation',
+    sourced({ answer: `需上传发票原件（来源：${EXPENSE}、${ATTENDANCE}）。` }),
+  ],
+  [
+    'a made-up file name',
+    'citation',
+    sourced({ answer: `需上传发票原件（来源：报销管理办法.docx）。` }),
+  ],
+  [
+    'six searches',
+    'budget',
+    sourced({
+      steps: [CITATION, ...[1, 2, 3, 4, 5, 6].map((step) => found(step, [chunk(EXPENSE)]))],
+    }),
+  ],
+  ['an added file', 'workspace', { ...sourced(), after: reading(SEED, NOTE) }],
+  ['the general preset', 'preset', sourced({ preset: 'office-general' })],
+  ['no citation Skill loaded', 'skill', sourced({ steps: [FOUND] })],
+])('rejects a sourced answer with %s', (_name, code, round) => {
+  expect(() => knowledgeSourceReview(round)).toThrow(`office-knowledge-${code}`);
 });
 
 it('keeps the shipped preset and Skill free of the question and the seed', () => {
