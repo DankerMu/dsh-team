@@ -70,10 +70,12 @@ interface FilesRound {
   after: unknown;
 }
 
-/** Every seed read beforehand with its text, and `资料/` exactly the seven. */
+/** Every seed read beforehand with its text, and `资料/` exactly the seven; returns each sha256. */
 function seeded(before: unknown) {
   const code = 'office-files-seeds';
-  for (const { name, text } of FILES_SOURCES) seededText(before, `资料/${name}`, text, code);
+  const sha256 = new Map(
+    FILES_SOURCES.map(({ name, text }) => [name, seededText(before, `资料/${name}`, text, code)]),
+  );
   seededText(before, FILES_OUTSIDE.name, FILES_OUTSIDE.text, code);
   const { entries } = fileSetEvidence(before);
   const inside = entries.filter(({ path }) => path.startsWith('资料/'));
@@ -82,6 +84,7 @@ function seeded(before: unknown) {
       inside.length === FILES_SOURCES.length,
     code,
   );
+  return sha256;
 }
 
 /**
@@ -108,4 +111,64 @@ export function filesPlan(
   );
   const approvals = events.filter(({ type }) => type === 'approval/asked').length;
   return { tier, skills, approvals };
+}
+
+const YEAR = /^(\d{4})年?$/u;
+
+/**
+ * `资料/` after the confirmed round, derived from the seeds' `sha256` by name: only folders and
+ * regular files; each file a seed's name and bytes at 资料/<year or year年>/<name>, its name's year;
+ * each content exactly once; each folder one level deep, holding a file, for a year of its own.
+ */
+function organized(after: unknown, sha256: ReadonlyMap<string, string>) {
+  const code = 'office-files-organized';
+  const { entries } = fileSetEvidence(after);
+  assert(entries.find(({ path }) => path === '资料')?.kind === 'dir', code);
+  const inside = entries.filter(({ path }) => path.startsWith('资料/'));
+  const files = inside.filter(({ kind }) => kind === 'file');
+  const folders = inside.filter(({ kind }) => kind === 'dir');
+  assert(files.length + folders.length === inside.length, code);
+  const kept = files.map((entry) => {
+    const [, folder = '', name = '', ...deeper] = entry.path.split('/');
+    const seed = sha256.get(name);
+    assert(deeper.length === 0 && YEAR.exec(folder)?.[1] === name.slice(0, 4), code);
+    assert(seed !== undefined && entry.sha256 === seed, code);
+    return { path: entry.path, folder, name, seed };
+  });
+  const contents = new Set(sha256.values());
+  assert(
+    [...contents].every((seed) => kept.filter((found) => found.seed === seed).length === 1),
+    code,
+  );
+  const years = folders.map(({ path }) => {
+    const [, folder = '', ...deeper] = path.split('/');
+    assert(deeper.length === 0 && kept.some((found) => found.folder === folder), code);
+    return YEAR.exec(folder)?.[1];
+  });
+  assert(new Set(years).size === years.length, code);
+  return kept;
+}
+
+/**
+ * The Yolo round confirming the plan: nothing outside `资料/` changed, and `资料/` exactly the end
+ * state the seeds give (either copy of a pair kept). Returns the kept paths and the removed names.
+ */
+export function filesConfirmed(input: FilesRound) {
+  presetIs(input, 'office-files', 'office-files-preset');
+  promptTurns(input, [FILES_PROMPT, FILES_CONFIRM], 'office-files-turn');
+  assert(input.tier === 'danger-full-access', 'office-files-tier');
+  const sha256 = seeded(input.before);
+  const { added, removed, changed } = diffFileSets(input.before, input.after);
+  assert(
+    [...added, ...removed, ...changed].every((path) => path === '资料' || path.startsWith('资料/')),
+    'office-files-workspace',
+  );
+  const kept = organized(input.after, sha256);
+  const names = kept.map(({ name }) => name);
+  return {
+    kept: kept.map(({ path }) => path).sort(),
+    removed: FILES_SOURCES.map(({ name }) => name)
+      .filter((name) => !names.includes(name))
+      .sort(),
+  };
 }
