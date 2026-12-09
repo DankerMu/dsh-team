@@ -81,6 +81,7 @@ export const SHIPPED_PRESET_IDS = [
   'office-data',
   'office-slides',
   'office-files',
+  'office-knowledge',
 ] as const;
 export const RETAINED_TOOLS = {
   standard: ['bash', 'read'],
@@ -136,6 +137,7 @@ export const OFFICE_SKILLS: Readonly<Record<string, readonly string[]>> = {
   'office-data': ['office-xlsx'],
   'office-slides': ['office-pptx'],
   'office-files': ['file-organizing'],
+  'office-knowledge': ['citation'],
 };
 /** Preset id -> tools that must not appear, judged on every observed preset. */
 export const EXCLUDED_TOOLS: Readonly<Record<string, readonly string[]>> = {
@@ -149,6 +151,19 @@ export const EXCLUDED_TOOLS: Readonly<Record<string, readonly string[]>> = {
   'office-data': ['build_docx', 'load_workspace_dependencies'],
   'office-slides': ['build_docx', 'load_workspace_dependencies'],
   'office-files': ['build_docx', 'load_workspace_dependencies'],
+  // Its exact set is EXACT_TOOLS; this empty row keeps the key set equal to OFFICE_SKILLS.
+  'office-knowledge': [],
+};
+/**
+ * Preset id -> its whole tool set, judged on every observed preset as sorted equality, where
+ * "contains" cannot say "exactly". Knowledge mounts no tool-fs: DSH's global working_directory,
+ * the knowledge-base plugin's two global tools (present once its token is set) and its own two.
+ */
+export const EXACT_TOOLS: Readonly<Record<string, readonly string[]>> = {
+  'office-knowledge': [
+    ...['working_directory', 'knowledge_base_search', 'knowledge_base_list'],
+    ...['skill', 'present'],
+  ],
 };
 
 function invalid(): never {
@@ -327,6 +342,11 @@ function inheritsHostTools(
   return (expected.hostTools ?? []).every((name) => preset.toolNames.includes(name));
 }
 
+function hasExactTools(preset: ManagedPolicyPresetObservation): boolean {
+  const exact = Object.hasOwn(EXACT_TOOLS, preset.id) ? EXACT_TOOLS[preset.id] : undefined;
+  return exact === undefined || sameStrings([...preset.toolNames].sort(), [...exact].sort());
+}
+
 function matchesExpectedPreset(
   preset: ManagedPolicyPresetObservation,
   expected: ManagedPolicyRuntimeExpectation,
@@ -338,6 +358,7 @@ function matchesExpectedPreset(
     (readLimit === undefined || preset.readLimit === readLimit) &&
     retainsExpectedTools(preset, expected) &&
     inheritsHostTools(preset, expected) &&
+    hasExactTools(preset) &&
     matchesOffice(preset, expected.officeNames?.[preset.id], expected.officeVersions?.[preset.id])
   );
 }

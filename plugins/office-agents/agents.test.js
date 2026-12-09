@@ -194,6 +194,17 @@ describe('cordis.patch.yml presets', () => {
       ...['skill-filesystem', 'tool-skill', 'tool-present'],
     ]);
   });
+
+  it('gives office-knowledge its own Skill directory, skill loading and delivery only: no files, shell, jobs or build_docx', () => {
+    const ids = presetOf('office-knowledge').config.plugins.map((row) => row.id);
+
+    expect(ids, 'office-knowledge plugin rows').toEqual([
+      'persona',
+      'skill-filesystem',
+      'tool-skill',
+      'tool-present',
+    ]);
+  });
 });
 
 describe('agents.json', () => {

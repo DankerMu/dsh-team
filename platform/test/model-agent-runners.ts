@@ -3,6 +3,7 @@ import type { ModelObserver } from './model-observer-fixture.ts';
 import { DATA_TURN } from './office-data-case.ts';
 import { EVENT_TURN } from './office-event-case.ts';
 import { runOfficeFilesScenario } from './office-files-model-fixture.mjs';
+import { KNOWLEDGE_TURN } from './office-knowledge-case.ts';
 import { MINUTES_TURN } from './office-minutes-case.ts';
 import { runOfficeProofreaderScenario } from './office-proofreader-model-fixture.mjs';
 import { REPORT_TURN } from './office-report-case.ts';
@@ -37,6 +38,7 @@ const report: Runner = (io) => runOfficeTurnScenario(io, REPORT_TURN);
 const event: Runner = (io) => runOfficeTurnScenario(io, EVENT_TURN);
 const data: Runner = (io) => runOfficeTurnScenario(io, DATA_TURN);
 const slides: Runner = (io) => runOfficeTurnScenario(io, SLIDES_TURN);
+const knowledge: Runner = (io) => runOfficeTurnScenario(io, KNOWLEDGE_TURN);
 
 /**
  * One runner per `<id>/<case>` of `MODEL_AGENT_CASES` (`scripts/model-agents.mjs`); the
@@ -52,4 +54,5 @@ export const RUNNERS: Readonly<Record<string, Runner>> = {
   'office-data/manual': data,
   'office-slides/manual': slides,
   'office-files/manual': runOfficeFilesScenario,
+  'office-knowledge/manual': knowledge,
 };
