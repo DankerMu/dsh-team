@@ -8,6 +8,7 @@ import {
   FILES_PROMPT,
   FILES_SEEDS,
   FILES_SOURCES,
+  filesConfirmed,
   filesPlan,
 } from './office-files-case.ts';
 
@@ -81,6 +82,7 @@ it('creates 资料 through the closed shell, then each source, then the outside 
 interface Entry {
   path: string;
   kind: string;
+  target?: string;
 }
 interface Round {
   records: object[];
@@ -247,6 +249,169 @@ it.each<[string, string, Partial<Round>, typeof APPROVAL?]>([
   ],
 ])('rejects a plan round with %s as office-files-%s', (_name, code, change, options = APPROVAL) => {
   expect(() => filesPlan({ ...PLAN, ...change }, options)).toThrow(
+    new RegExp(`^office-files-${code}$`, 'u'),
+  );
+});
+
+const SOURCE = new Map(FILES_SOURCES.map(({ name, text }) => [name, text]));
+const OUTSIDE = SEEDED.filter(({ path }) => !path.startsWith('资料'));
+// A seed's folder by its name's year.
+const yearly = (name: string) => String(year(name));
+// 资料/ holding `keep`, each in 资料/<folder(name)>/<name> with its seed bytes, every folder once.
+const organized = (keep: readonly string[], folder = yearly) => [
+  ...OUTSIDE,
+  dir('资料'),
+  ...[...new Set(keep.map(folder))].map((name) => dir(`资料/${name}`)),
+  ...keep.map((name) => file(`资料/${folder(name)}/${name}`, SOURCE.get(name) ?? '')),
+];
+// The Skill's choice: the copy without -副本, and the shorter name of the other pair.
+const RULED = [
+  '2022年设备清单.txt',
+  '2023年度工作总结.txt',
+  '2024年会议纪要.txt',
+  '2024年会议纪要-修订稿.txt',
+  '2024年培训通知.txt',
+];
+const OTHERS = [
+  '2022年设备清单.txt',
+  '2023年度工作总结-副本.txt',
+  '2024年会议纪要.txt',
+  '2024年会议纪要-修订稿.txt',
+  '2024年新员工培训安排.txt',
+];
+const ORGANIZED = organized(RULED);
+const CONFIRMED: Round = {
+  ...history([PROMPTED, turn(2, FILES_CONFIRM, '已按计划完成。')]),
+  tier: 'danger-full-access',
+  before: reading(SEEDED),
+  after: reading(ORGANIZED),
+};
+// The organized workspace with `from` at `to`, and a path under `from` beneath `to`.
+const moved = (from: string, to: string) =>
+  ORGANIZED.map((entry) =>
+    entry.path === from || entry.path.startsWith(`${from}/`)
+      ? { ...entry, path: to + entry.path.slice(from.length) }
+      : entry,
+  );
+
+it.each([
+  [
+    "the Skill's choice",
+    ORGANIZED,
+    [
+      '资料/2022/2022年设备清单.txt',
+      '资料/2023/2023年度工作总结.txt',
+      '资料/2024/2024年会议纪要-修订稿.txt',
+      '资料/2024/2024年会议纪要.txt',
+      '资料/2024/2024年培训通知.txt',
+    ],
+    ['2023年度工作总结-副本.txt', '2024年新员工培训安排.txt'],
+  ],
+  [
+    'the other copy of both pairs',
+    organized(OTHERS),
+    [
+      '资料/2022/2022年设备清单.txt',
+      '资料/2023/2023年度工作总结-副本.txt',
+      '资料/2024/2024年会议纪要-修订稿.txt',
+      '资料/2024/2024年会议纪要.txt',
+      '资料/2024/2024年新员工培训安排.txt',
+    ],
+    ['2023年度工作总结.txt', '2024年培训通知.txt'],
+  ],
+  [
+    'every folder named <year>年',
+    organized(RULED, (name) => `${yearly(name)}年`),
+    [
+      '资料/2022年/2022年设备清单.txt',
+      '资料/2023年/2023年度工作总结.txt',
+      '资料/2024年/2024年会议纪要-修订稿.txt',
+      '资料/2024年/2024年会议纪要.txt',
+      '资料/2024年/2024年培训通知.txt',
+    ],
+    ['2023年度工作总结-副本.txt', '2024年新员工培训安排.txt'],
+  ],
+])('accepts the confirmed Yolo round keeping %s', (_name, entries, kept, removed) => {
+  expect(filesConfirmed({ ...CONFIRMED, ...after(entries) })).toEqual({ kept, removed });
+});
+
+const minus = (...paths: string[]) => ORGANIZED.filter(({ path }) => !paths.includes(path));
+it.each<[string, string, Partial<Round>]>([
+  [
+    'the general preset',
+    'preset',
+    history([PROMPTED, turn(2, FILES_CONFIRM, '好')], 'office-general'),
+  ],
+  ['the plan round only', 'turn', history([PROMPTED])],
+  ['人工批准 projected', 'tier', { tier: 'approval' }],
+  ['a seed missing beforehand', 'seeds', { before: reading(without('资料/2022年设备清单.txt')) }],
+  ['培训通知.txt removed', 'workspace', after(minus('培训通知.txt'))],
+  [
+    'an organize.py left in /data/work',
+    'workspace',
+    after([...ORGANIZED, file('organize.py', '\n')]),
+  ],
+  ['资料/2024 moved to /data/work/2024', 'workspace', after(moved('资料/2024', '2024'))],
+  [
+    'both copies of a pair kept',
+    'organized',
+    after(organized([...RULED, '2023年度工作总结-副本.txt'])),
+  ],
+  [
+    'both copies of a pair removed',
+    'organized',
+    after(minus('资料/2023/2023年度工作总结.txt', '资料/2023')),
+  ],
+  ['-修订稿 removed as a copy', 'organized', after(minus('资料/2024/2024年会议纪要-修订稿.txt'))],
+  [
+    'a file left at the top of 资料/',
+    'organized',
+    after([
+      ...minus('资料/2022', '资料/2022/2022年设备清单.txt'),
+      file('资料/2022年设备清单.txt', SOURCE.get('2022年设备清单.txt') ?? ''),
+    ]),
+  ],
+  [
+    'a file renamed 培训通知.txt',
+    'organized',
+    after(moved('资料/2024/2024年培训通知.txt', '资料/2024/培训通知.txt')),
+  ],
+  ['a 2024年度 folder', 'organized', after(moved('资料/2024', '资料/2024年度'))],
+  [
+    'a 2023 file in 2024',
+    'organized',
+    after(organized(RULED, (name) => (yearly(name) === '2023' ? '2024' : yearly(name)))),
+  ],
+  [
+    '2024 split over 2024 and 2024年',
+    'organized',
+    after(organized(RULED, (name) => (name === '2024年培训通知.txt' ? '2024年' : yearly(name)))),
+  ],
+  ['an empty 资料/2025', 'organized', after([...ORGANIZED, dir('资料/2025')])],
+  [
+    'a 资料/2024/会议/ level',
+    'organized',
+    after(organized(RULED, (name) => (name === '2024年会议纪要.txt' ? '2024/会议' : yearly(name)))),
+  ],
+  [
+    'a kept file with other bytes',
+    'organized',
+    after([
+      ...minus('资料/2022/2022年设备清单.txt'),
+      file('资料/2022/2022年设备清单.txt', '清单\n'),
+    ]),
+  ],
+  [
+    'a symbolic link left',
+    'organized',
+    after([
+      ...ORGANIZED,
+      { path: '资料/2024/2024年新员工培训安排.txt', kind: 'symlink', target: '2024年培训通知.txt' },
+    ]),
+  ],
+  ['资料 removed', 'organized', after(OUTSIDE)],
+])('rejects the confirmed round with %s as office-files-%s', (_name, code, change) => {
+  expect(() => filesConfirmed({ ...CONFIRMED, ...change })).toThrow(
     new RegExp(`^office-files-${code}$`, 'u'),
   );
 });
