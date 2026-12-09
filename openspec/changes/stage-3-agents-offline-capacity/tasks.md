@@ -2039,7 +2039,7 @@ Build shape (8.3):
   - 现有用例都在 Yolo 下跑：平台设置的默认档是 Yolo（`platform/src/db/settings.ts:89`），按 Agent 选择的运行不跑权限场景（`managed-model.model.test.ts` 的 `selection === null` 分支），`office-turn-model-fixture.mjs` 的注释「Yolo, the default tier, asks none」。
   - 切档的现成机制是 `selectTier(page, label, shot, report)`（`scripts/probe-permission-ui.mjs`）：点输入框的访问模式按钮，选菜单项，Yolo 另勾风险确认。真实模型的权限场景用它选过人工批准、Yolo、Auto（`permission-model-fixture.mjs`），`deployment-isolation.model.test.ts` 也用它。它的调用方都在一个已有回合的 Session 上切档。
   - DSH 在 Session 创建前不给出这个按钮：输入框只在有 `sessionId` 时渲染 `conversation.input.permission`（镜像 `dsh-team-user:samples-787` 里 DSH 0.2.1-rc.2 的 `dsh-client-ui-conversation/lib/client.js:19070`），按钮的提交在没有实体 Session 时抛「this session is not materialized yet」（`dsh-client-ui-permission-presets/lib/client.js:766-768`）。只读核对，不算证明。`startOfficeTask` 停在新任务的输入框，发送才创建 Session，所以不能「选预设、切档、再发请求」。
-  - 做法：人工批准和 Auto 档先发 `FILES_OPENING` 让 Session 成形，回合结束、空闲后用 `selectTier` 切到该档并截图，再发 `FILES_PROMPT`。Yolo 档直接发 `FILES_PROMPT`，不切档。
+  - 做法：人工批准和 Auto 档先发 `FILES_OPENING` 让 Session 成形，回合结束、空闲后用 `selectTier` 切到该档并截图，再发 `FILES_PROMPT`。调用逐字为 ``selectTier(page, row.label, join(evidence, `office-files-${row.id}-tier.png`), { selections: [] })``：第四个参数是一次性对象，同 `deployment-isolation.model.test.ts` 的写法，`selections` 不写进 `office-files.json`（传运行器自己的报告会多出 `selections` 键）。Yolo 档直接发 `FILES_PROMPT`，不切档。
   - 档位由判定从原生投影读出（`projection.values.permissions.currentValue`，取法同 `permission-model-fixture.mjs` 的 `history` 和 `deployment-isolation.model.test.ts`），不以切档步骤成功代替。
   - 切档不产生回合（只读核对，不算证明）：`/permission` 命令经命令服务执行，只追加 `command/run`、`command/done`（`dsh-commands/lib/index.js:302-341`），处理函数只追加 `permission/preset` 并改 `sandbox/mode`、`approval/policy`（`dsh-permission-presets/lib/index.js:206-230,351-360`），不追加 `turn/start`、`turn/end` 或用户的 `user/message`。所以开场回合加请求回合恰为两个提示、两个回合结束，`promptTurns` 和 `settleTurns` 的计数照用。
   - 这个组合（新任务发送后在同一页面切档）在车道里没有先例；不另作一个车道切片，由 C 的真实运行和 `-tier` 判定证明，失败按 ⑨ 停下（见 Decisions (8.3)）。
@@ -2049,7 +2049,7 @@ Build shape (8.3):
   - Auto 档的审查不放行时退回原生批准（同一 README），同样被允许。Yolo 下没有面板。
 - 运行器（D）：新模块 `platform/test/office-files-model-fixture.mjs`（连同 `.d.mts`）导出 `runOfficeFilesScenario({ page, rpc, exec, evidence })`，形状照校对的两轮运行器：
   1. 依次运行 `FILES_SEEDS`，每条都要报告 `written`，否则以它的 `code` 失败。只写一次。
-  2. 对 `EXPECTED`（`probe-permission-ui.mjs`，顺序恰为人工批准、Auto、Yolo）逐项：读事前文件集合；记下现有 Session；`startOfficeTask(page, 'office-files', '文件整理', evidence)`；发第一条提示；`boundSession` 取新 Session；非 Yolo 时等 1 个回合结束、`selectTier`、发 `FILES_PROMPT`；等到提示数个回合结束；读事后文件集合；`filesPlan` 判定；截图 `office-files-<tier>-plan.png`。
+  2. 对 `EXPECTED`（`probe-permission-ui.mjs`，顺序恰为人工批准、Auto、Yolo）逐项：读事前文件集合；记下现有 Session；`startOfficeTask(page, 'office-files', '文件整理', evidence)`；发第一条提示；`boundSession` 取新 Session；非 Yolo 时等 1 个回合结束、按上面逐字的调用 `selectTier`、发 `FILES_PROMPT`；等到提示数个回合结束；读事后文件集合；`filesPlan` 判定；截图 `office-files-<tier>-plan.png`。
   3. Yolo 档接着发 `FILES_CONFIRM`，等 2 个回合结束，读文件集合，`filesConfirmed` 判定，截图 `office-files-danger-full-access-confirmed.png`。
   4. `office-files.json` 为 `{ approval, 'auto-review', 'danger-full-access': { plan, confirmed } }`，键是权限档 id。失败时保留已完成的档，另加 `failure`（`/^office-[a-z-]+$/` 的码，否则 `office-scenario-failed`），截图 `office-files-failure.png`，同校对。
   - 顺序人工批准 → Auto → Yolo：前两档只跑第一轮，通过时 `资料/` 不变，种子可以接着用；Yolo 的第二轮最后才改动 `资料/`。某一档失败就停下，后面的档不跑。
@@ -2060,7 +2060,7 @@ Build shape (8.3):
   - 校对的 `settle` 改为调用它并照旧补上 `prompt`、`after`；标记 `待校对`、标签、调用顺序逐字不变。`send` 只有两行，留在各自的运行器里。
   - 不放进 `office-agent-model-fixture.mjs`：校对的驱动测试整体 mock 了那个模块（`office-proofreader.integration.test.ts` 的 `vi.mock`），放进去就得改这条测试；放在新模块里，它导入的两个模块仍被同一 mock 替换，校对测试一行不改。
   - `runOfficeTurnScenario` 不改用它：它的失败报告要用等待中最后一次快照的 `construction`，换成返回值会丢掉超时时的快照（8.1 R 的 Must preserve）。
-- 投影里的权限档（D）：`officeSnapshot` 的返回值加 `tier: projection.values.permissions?.currentValue`，原有字段不变。其他用例的判定不读它。
+- 投影里的权限档（D）：`officeSnapshot` 的返回值加 `tier: projection.values.permissions?.currentValue`，原有字段不变。其他用例的判定不读它。所有驱动测试都整体 mock `office-agent-model-fixture.mjs`，所以 D 另加一条直接测真实函数的测试：`vi.importActual('./office-agent-model-fixture.mjs')` 取 `officeSnapshot`，用桩 rpc（`session/projections` 返回 `values.permissions.currentValue: 'approval'`，历史为空）调用，断言 `tier === 'approval'`。
 - 判定（B2），在 `office-files-case.ts`，失败码一律 `assert(cond, code)`（#913），前缀 `office-files`。文件集合读取器已用 `office-files-observer`、`-identity`、`-order`、`-entry`，新码不与之重名：
   - 输入：`officeSnapshot` 的 `records`、`cursor`、`hasMore`、`tier`，事前、事后两次文件集合读数。
   - `filesPlan(input, { tier, prompts })`，依次要求：
@@ -2220,13 +2220,13 @@ Required evidence (8.3):
 - ④ D：同一命令通过，另加 `platform/test/office-proofreader.integration.test.ts`（D 不改 R 的模块，保持证据）。新驱动测试先于运行器提交，以导入失败为红。
   - 成功一条：
     - 容器脚本恰为九条种子脚本（按序），然后人工批准、Auto 各两次、Yolo 三次 `officeReadScript(READ_FILE_SET, '/data/work', 'office-files-observer')`，共十六条；
-    - `typeComposer` 的参数恰为 `[FILES_OPENING, FILES_PROMPT, FILES_OPENING, FILES_PROMPT, FILES_PROMPT, FILES_CONFIRM]`；`selectTier` 的标签恰为 `['人工批准', 'Auto']`，都在各自的第一个回合结束之后、`FILES_PROMPT` 之前；`clickAllowOnce` 的标记全是 `''`；
+    - `typeComposer` 的参数恰为 `[FILES_OPENING, FILES_PROMPT, FILES_OPENING, FILES_PROMPT, FILES_PROMPT, FILES_CONFIRM]`；`selectTier` 的标签恰为 `['人工批准', 'Auto']`，截图路径恰为 `office-files-approval-tier.png`、`office-files-auto-review-tier.png`，第四个参数带数组 `selections`（mock 照真实函数往 `report.selections` 推一项），都在各自的第一个回合结束之后、`FILES_PROMPT` 之前；`clickAllowOnce` 的标记全是 `''`；
     - `startOfficeTask`、`boundSession` 各三次，收到 `office-files`、`文件整理`；
     - 请求那一轮的快照 mock 先返回只有开场回合结束的快照，再返回两轮都结束的，钉住「等到提示数个回合结束」；
     - 读数全部用完，`office-files.json` 等于三档判定的返回值，键为三个权限档 id。
   - 失败一条：人工批准档事后少了 `2023年度工作总结-副本.txt`，以 `office-files-workspace` 失败；容器脚本只有种子和该档的两次读数，`selectTier` 只调用一次，`office-files.json` 恰为 `{ failure: 'office-files-workspace' }`。
   - 失败一条：第三条种子报告 `exists`，以 `office-files-seeds` 失败，没有调用 `startOfficeTask`，`office-files.json` 恰为 `{ failure: 'office-files-seeds' }`。
-  - 变异：Yolo 先跑；不调用 `selectTier`；先发 `FILES_PROMPT` 再切档；请求那一轮只等 1 个回合结束；批准标记改为 `资料`；`officeSnapshot` 不带 `tier`；Yolo 的确认结果覆盖了 `plan`。
+  - 变异：Yolo 先跑；不调用 `selectTier`；先发 `FILES_PROMPT` 再切档；请求那一轮只等 1 个回合结束；批准标记改为 `资料`；`officeSnapshot` 不带 `tier` 或读错路径（由上面 `vi.importActual` 那条测试杀死）；`selectTier` 的第四个参数传 `{}`（由截图路径和 `selections` 断言杀死）；Yolo 的确认结果覆盖了 `plan`。
 - ⑤ C：`pnpm test` 退出 0，含 `agents.test.js`。
   - 红：`digest` 用占位值时，消息点名 `office-files digest`；插件行检查在 C 之前找不到预设。
   - `pnpm test:integration platform/test/model-entry.integration.test.ts platform/test/office-preset-oracle.integration.test.ts platform/test/office-files.integration.test.ts` 通过。新行在 C 之前都是红：`selectModelAgents(['office-files'])` 原样返回；`office-files` 的四条判定；三张表的字面量相等，观察器的 `OFFICE_SKILLS` 逐行相同；文本检查。`office-data`、`office-slides` 的期望照旧。
@@ -2244,11 +2244,11 @@ Required evidence (8.3):
     - `office-agents`：预设列表里有它且非默认，新 Session 绑定它，`skills/list` 含 `file-organizing`，不含三个发布版 Office Skill。
 - ⑧ 真实模型：只有 C 运行。在 ⑦ 通过、审查完成后，由父会话在该 SHA 的 checkout 里执行，恰好一次：`pnpm ci:model <C 的最终 SHA> refs/heads/codex/issue-797-files --agents=office-files`。
   - 一次运行的花费：三个 Session（人工批准、Auto、Yolo），六个用户回合（两个开场回合只要求回复「好的」），Auto 档每次受闸门管的调用另有一次审查请求。
-  - 期限：每个回合沿用 300 s 回合期限和 30 s 空闲期限。整条模型用例共用 vitest 的 900 s 期限（`vitest.config.ts` 的 model 项目），含准备实例；六个回合按 300 s 上限算会超过它，按每回合 30–90 s 估计（未实测）约需 8–12 分钟，父会话可用 #935 那次真实运行的实际耗时校准。本任务不改这个期限；因它超时按 ⑨ 停下。
+  - 期限：每个回合沿用 300 s 回合期限和 30 s 空闲期限。整条模型用例共用 vitest 的 900 s 期限（`vitest.config.ts` 的 model 项目），含准备实例；六个回合按 300 s 上限算会超过它；按 Decisions (8.3) 的实测基线（单回合整条模型测试约 47 s）估约 4–10 分钟。不带参数的完整 `pnpm test:model` 也共用这 900 s（单个 `it`），本用例给它加六个回合，完整运行的时长没有记录，作为剩余风险，由 17.x 或 45.1 的完整运行暴露。本任务不改这个期限；因它超时按 ⑨ 停下。
   - 期望：
     - Actions 的 `serve` 收据为 `"command":"pnpm test:model office-files"`，`approval.agents` 为 `["office-files"]`；
     - `result.json` 的 `selection` 为 `["office-files"]`，`cases` 为 `["office-files/manual"]`；
-    - `office-files.json` 有 `approval`、`auto-review`、`danger-full-access` 三个键，各自的 `tier` 等于键，Skill 加载含 `file-organizing`；`danger-full-access.confirmed` 的 `kept` 恰五项、`removed` 恰两项；
+    - `office-files.json` 有 `approval`、`auto-review`、`danger-full-access` 三个键，`approval.tier`、`'auto-review'.tier`、`'danger-full-access'.plan.tier` 各等于所在的键，Skill 加载含 `file-organizing`；`danger-full-access.confirmed` 的 `kept` 恰五项、`removed` 恰两项；
     - 两张切档截图里访问模式按钮分别显示「人工批准」「Auto」；
     - `browser-health.json` 计数为 0，`deployment-isolation` 被跳过，资源清理完成。
   - 预算：每个经审查的最终 SHA 一次；本 issue 另外至多 2 次，只用于非代码原因的失败，每用一次在 PR 里记一次。
@@ -2264,6 +2264,7 @@ Required evidence (8.3):
 - ⑨ 停下回到用户的情况（不猜测、不放宽，不给预设加或减插件行）：
   - C 的车道里 `office-files` 是 broken；观察器读不到 `file-organizing` 或它不可由模型调用；`toolNames` 缺 `bash` 或任一 `job_*`，或出现 `build_docx`、`load_workspace_dependencies`、联网工具；`skills/list` 出现发布版 Office Skill。
   - ⑧ 里切档失败：`selectTier` 的等待或菜单断言不是 `office-*` 的码，`office-files.json` 的 `failure` 为 `office-scenario-failed`，且缺该档的 `office-files-<tier>-tier.png`；或判定以 `-tier`、非 Yolo 档的 `-turn` 失败。权限档机制在新任务的 Session 上不成立，回到父会话另定机制，不临场改用别的方式切档。
+  - 文件集合读取器自己的码（`office-files-observer`、`-identity`、`-order`、`-entry`）是读取环境的失败，不是人设缺陷，不占那一次人设修正；父会话先查明原因，修好后在新 ref 上重跑，仍计入预算。
   - ⑧ 因 vitest 的 900 s 期限失败（不是 `office-files-*` 的码）。
   - ⑧ 里人设或 Skill 缺陷在一次修正之后再次出现；或本 issue 另外的 2 次非代码原因重试已用完，运行仍未通过。
   - 回合中 DSH 自己往 `/data/work` 写了文件。
@@ -2276,7 +2277,7 @@ Required evidence (8.3):
   | B2  | 两个判定和输入类型约 90；测试的历史与读数构造约 65，通过样例约 40，失败样例表约 85，返回值约 10                                                                                                          | 约 290 | 约 300–350 |
   | D   | 运行器约 65，`.d.mts` 约 12；`officeSnapshot` 约 1；驱动测试（三处 `vi.mock`、`drive` 助手、三条用例）约 140                                                                                             | 约 218 | 约 260–300 |
   | C   | `cordis.patch.yml` 约 42；`SKILL.md` 约 38；`agents.json` 约 9；`agents.test.js` 约 10；表约 14，判定测试约 4；登记约 8；Docker 表约 1；文本检查约 10；插件 README 约 25；`platform/test/README.md` 约 2 | 约 163 | 约 200–250 |
-  - B2 离 400 最近，约 50 行余量。超出时停下报告，备用拆法（由父会话决定）：把 `filesConfirmed` 和它的样例移到 D 之前单独的 B3。
+  - B2 离 400 最近，约 50 行余量。超出 400 时直接改用备用拆法（父会话已预先同意，2026-12-09）：把 `filesConfirmed` 和它的样例移到 D 之前单独的 B3，B2 只留 `filesPlan`；两者都 `Refs #797`，各跑车道。
   - D 的驱动测试按 8.1 C 的实测（`vi.mock` 加 `drive` 加两条用例 141 行）放大；多一处 `selectTier` 的 mock 和三档的读数序列。
   - 本块所在的 docs-only PR：docs-only 豁免只免 Docker 证据，行数仍按 400 行计，本块不到 400。
 
