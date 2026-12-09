@@ -6,6 +6,7 @@ import { configureInstanceModel, registerInstanceUser } from './instance-fixture
 import { instanceGatewayFixture } from './instance-gateway-docker-fixture.ts';
 import { diffFileSets, fileSetEvidence, READ_FILE_SET, xlsxEvidence } from './office-artifacts.ts';
 import { QUARTER_HEADER, QUARTERS, quarterWriteScript } from './office-data-case.ts';
+import { FILES_OUTSIDE, FILES_SEEDS, FILES_SOURCES } from './office-files-case.ts';
 import {
   officeDocxReadScript,
   officeReadScript,
@@ -180,6 +181,36 @@ it('binds fresh Sessions to every healthy office preset with general as the nati
         const rewrite = quarterWriteScript(quarter, `/data/work/${quarter.path}`);
         expect(await exec(rewrite)).toEqual({ status: 'exists' });
         expect(diffFileSets(quarters, await files())).toEqual({
+          added: [],
+          removed: [],
+          changed: [],
+        });
+        // The files case's folder, its seven texts and the copy outside it, in seed order.
+        for (const { script } of FILES_SEEDS)
+          expect(await exec(script)).toEqual({ status: 'written' });
+        const organized = await files();
+        const sources = FILES_SOURCES.map(({ name, text }) => ({ path: `资料/${name}`, text }));
+        const texts = [...sources, { path: FILES_OUTSIDE.name, text: FILES_OUTSIDE.text }];
+        expect(diffFileSets(quarters, organized)).toEqual({
+          added: ['资料', ...texts.map(({ path }) => path)].sort(),
+          removed: [],
+          changed: [],
+        });
+        expect(organized.entries).toEqual(
+          expect.arrayContaining([
+            { path: '资料', kind: 'dir' },
+            ...texts.map(({ path, text }) => ({
+              path,
+              kind: 'file',
+              size: Buffer.byteLength(text, 'utf8'),
+              sha256: createHash('sha256').update(text).digest('hex'),
+            })),
+          ]),
+        );
+        // The folder and the first text again: both exist, and nothing changes.
+        for (const { script } of FILES_SEEDS.slice(0, 2))
+          expect(await exec(script)).toEqual({ status: 'exists' });
+        expect(diffFileSets(organized, await files())).toEqual({
           added: [],
           removed: [],
           changed: [],
