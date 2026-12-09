@@ -119,7 +119,7 @@ Skill 按 Agent 分目录：每个专业 Agent 的 `customSkillDirs` 只指向 `
 
 生产与开发用同一模型（决定 20），车道不需要可切换的提供方，也没有另一个模型上的重跑；缺少密钥时在创建资源前失败，不跳过。
 
-制度与知识检索的两条用例分开放（`knowledge-case-placement`）：「未选库时不检索」留在 giap-vps 的 `pnpm test:model`；「回答带来源」放在本机全栈车道 `pnpm test:stack`，用真实开发模型和真实 RAGFlow 测试栈，作为该车道里唯一的真实模型用例、单独选择运行，密钥只从环境变量 `DMXAPI_KEY` 读取；内网真实 RAGFlow 上的来源由 3.7 复核。这需要修改 stack-verification「本机浏览器与确定性模型」里「本机通道不调用外部模型」的规定，只对这一条选中的用例放开。
+制度与知识检索的用例分开放（`knowledge-case-placement`）：giap-vps 的 `pnpm test:model` 上实例没有知识库工具，那里的手动用例只证明「没有检索工具时说明未检索」；「回答带来源」和「全不选时不检索」（工具可用、范围为空）放在本机全栈车道 `pnpm test:stack`，用真实开发模型和真实 RAGFlow 测试栈，是该车道里唯一的真实模型用例、单独选择运行（一次运行两个回合），密钥只从环境变量 `DMXAPI_KEY` 读取；内网真实 RAGFlow 上的来源由 3.7 复核。这需要修改 stack-verification「本机浏览器与确定性模型」里「本机通道不调用外部模型」的规定，只对这一条选中的用例放开。
 
 ### 7. 真实模型的花费规则（`model-budget`）
 
