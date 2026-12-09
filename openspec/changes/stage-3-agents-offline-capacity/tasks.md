@@ -2641,47 +2641,64 @@ Build shape (9.1):
 - 前提：#950（8.4 的 C）已合入，main `ab65aa98`。V → L → S 依次合入，不堆叠。选择入口只在最后一个 PR（S）里接通，之前的 PR 不改变 `pnpm test:stack` 的行为。
 - 已核对的事实（只读，行号按 main `ab65aa98`）：
   - 驱动 `scripts/test-stack.mjs`：不读参数；`runTestStack` 第一步就 `mkdtemp` 建运行目录（`:207`），在前提检查之前；用例进程的环境是 `{ ...options.env, DSH_TEAM_CI_RESOURCE_JOURNAL }`（`:225`），不删任何变量；用例由 `vitest run --project stack` 启动（`:273-276`）。
-  - 用例 `platform/test/platform-stack.stack.test.ts`：只有一个 `it`；`composeScenario` 在 `pollHealth` 之后调用 `converse(lifecycle, run, target, model, context)`，确定性 provider 在 `converse` 里才启动，模型配置由 `prepareDeploymentAccounts` 经 `PUT /_platform/api/admin/model-config` 保存。该文件有效行 788。
+  - 用例 `platform/test/platform-stack.stack.test.ts`：只有一个 `it`；`composeScenario` 在 `pollHealth` 之后调用 `converse(lifecycle, run, target, model, context)`，确定性 provider 在 `converse` 里才启动，模型配置由 `prepareDeploymentAccounts` 经 `PUT /_platform/api/admin/model-config` 保存。该文件有效行 788；`it` 回调的圈复杂度是 14，上限 15（`constraints.yaml` 的 `max_complexity`）。`PASSWORD`、`PLATFORM`、`startInstance`、`panelSession`、`ConversationEvidence` 都是这个文件的私有符号，别的文件不能导入一个 `*.stack.test.ts`（会把其中的 `it` 一起注册）。
   - 今天没有「不调用外部模型」的机械断言，只有浏览器侧的零对外请求和 provider 计数。本任务加上的机械保证是：不选时驱动删掉用例进程环境里的 `DMXAPI_KEY`。
   - Compose 部署加真实模型已有先例：`deployment-isolation.model.test.ts` 用同一个接口保存 `https://www.dmxapi.cn/v1`、`deepseek-v4.1-flash`。本机 Docker Desktop 的容器能到达该地址（不带密钥请求 `/v1/models` 回 401）。
   - 默认权限档是 `yolo`（`platform/src/db/settings.ts:89`），本机车道现有回合都不处理批准。
   - 预设选择（DSH 0.2.1-rc.2 `dsh-client-ui-agent-preset`，镜像与 main 的钉定版本一致）：当前 Session 存在且为空白时，座位菜单的选择立即经 `agentPresets.select(sessionId, id)` 生效，Session ID 不变，投影 `agentPreset` 随之更新；Session 不再空白时选择被丢弃。`/kb-scope` 之后 Session 是否仍算空白没有核对，所以**先选预设，再设范围**。
+  - 面板资源扫描：`knowledge-panel-stack-fixture.ts` 的 `PanelNeedles` 是固定四个字段的接口，`resourceScan` 只遍历常量 `NEEDLE_KINDS`，多传的字段会被静默忽略；它只扫 DSH 的 HTML、脚本和面板路由的回答，不扫事件流和 `/_platform`。
+  - `knip.json` 只把 `test/**/*.test.ts` 当入口，没有测试导入的导出会让 `pnpm dead-code` 失败。
   - 范围控件：`knowledge-scope-stack-fixture.ts` 的 `scopeSession(scenario, label, script)` 给出 `scope` 驱动，已有 `newSession`（点「新会话」，等 `POST /api/session/create`）、`open`、`write(id, 'none' | 数据集 ID, 期望)`、`close`、`send`、`turnEnd`、`expectScope`；`readScope(rpc, id)` 读投影里的选择和该轮的范围快照。驱动的每一步等待都以 `session.timeout` 为上限。
   - 检索结果：`tool/result` 的 `data.meta` 为 `{ result, chunks: [{ documentName, datasetName, … }] }`（`plugins/knowledge-base/index.js:598-605`），文本每个片段一行「`[n] 文件：<文件名>；所属知识库：<库名>`」。来源从 `meta.chunks` 读，不解析文本（`knowledge-search-stack-fixture.ts` 的 `searchEvidence` 同样做法）。
   - 真实 rc2 在默认检索参数下，对 policies 库单独检索「报销需要提交哪些材料」没有片段；「在琥珀报销台报销需要上传哪些材料」（`ragflow-stack-fixture.ts` 的 `SEARCH_QUESTION`）有片段，现有车道把它当作 policies 库的正对照。
   - `Skill citation` 规定的来源格式是「（来源：文件名，知识库：知识库名）」。
 - V（判定，纯函数）：`platform/test/office-knowledge-case.ts` 增加 `knowledgeSourceReview(round)`，与 `knowledgeReview` 共用前置检查。依次要求：
   1. 预设为 `office-knowledge`（`office-knowledge-preset`）；恰有一个已完成的回合，用户消息等于 `round.prompt`（`office-knowledge-turn`）；加载了 `citation`（`office-knowledge-skill`）。
-  2. `knowledge_base_search` 的调用不超过 5 次（`office-knowledge-budget`）。
+  2. `knowledge_base_search` 的调用不超过 5 次（`office-knowledge-budget`）。这是事后判定，拦不住已经发生的检索，见「花费」。
   3. 至少一条检索结果 `isError !== true`、`meta.result === 'ok'` 且 `meta.chunks` 非空（`office-knowledge-retrieval`）。「检索到的文件名」是这些结果里全部 `documentName` 的集合。
   4. 这些片段的 `datasetName` 全部等于 `round.dataset`（`office-knowledge-scope`）。
-  5. 回答文本做 NFKC，去掉 `*` 和反引号，保留换行。取每一处 `来源:` 之后、到 `,`、`;`、`。`、`(`、`)`、换行或 `知识库` 之前的文字，去掉首尾空白和成对的引号、书名号，作为「引用的文件名」。至少有一处，且每一处都在「检索到的文件名」里（`office-knowledge-citation`）。
+  5. 引用的文件名（`office-knowledge-citation`）：
+     - 回答文本做 NFKC，去掉 `*` 和反引号，保留换行。
+     - 取每一处 `来源` 加可有的空白加 `:` 之后、到 `,`、`;`、`。`、`(`、`)`、换行或 `知识库` 之前的文字，按 `、` 拆开，每一段去掉首尾空白和成对的引号、书名号。
+     - 空串和 Skill 格式说明里的占位词 `文件名` 不算引用，跳过（模型可能把「（来源：文件名，知识库：知识库名）」这句格式说明抄进回答）。
+     - 剩下的至少有一个，且每一个都在「检索到的文件名」里。
+     - 不处理的写法：Markdown 链接、`来源文件：` 之类别的标签、文件名本身含分隔符（种子文件名固定，不含）。真实运行里出现前两种而失败时按 ⑧ 停下。
   6. 种子文件在事前文件集合里（`office-knowledge-seeds`），事后文件集合与事前相同（`office-knowledge-workspace`）。
   - 返回 `{ skills, searches, sources, cited }`，不含回答文字和片段内容。`knowledgeReview` 的行为和现有样例不变。
-- L（车道，新文件 `platform/test/knowledge-source-stack-fixture.ts`）：导出与 `converse` 同形的 `sourceLane(lifecycle, run, target, model, context)`，以及收尾检查和证据行。不用 `model`（确定性 provider 的配置文件仍被挂进平台容器，但 provider 不启动）。
+- L（车道，新文件 `platform/test/knowledge-source-stack-fixture.ts`，另改 `knowledge-panel-stack-fixture.ts` 和 `office-agent-model-fixture.mjs` 各一处）：导出与 `converse` 同形的 `sourceLane(lifecycle, run, target, model, context)`，以及选择读取、收尾检查和证据行。不用 `model`（确定性 provider 的配置文件仍被挂进平台容器，但 provider 不启动）。密码字面量、平台容器名、启动实例和浏览器会话参数在本文件里各自写一份，不从 `platform-stack.stack.test.ts` 导入。
   1. 读 `DMXAPI_KEY`（缺失时抛「`DMXAPI_KEY is required for real-model verification`」，与模型车道同文）；`prepareDeploymentAccounts` 保存 `https://www.dmxapi.cn/v1`、`deepseek-v4.1-flash` 和该密钥；`configureRagflow` 保存 RAGFlow 配置；检索参数保持默认；启动员工实例。
-  2. 在实例里写种子 `KNOWLEDGE_SEED`，读事前文件集合（`officeReadScript(READ_FILE_SET, '/data/work', …)`，容器内执行方式同 `instanceGatewayFixture` 的 `exec`）。
-  3. 一个 `scopeSession` 浏览器会话，`timeout` 300 秒，密钥放进面板资源扫描的 needles。两个回合各做：`newSession` → 座位菜单选「制度与知识检索」（选择器同 `office-agent-model-fixture.mjs` 的 `startOfficeTask`）→ 等投影 `agentPreset === 'office-knowledge'` → 设范围 → `expectScope` → 截图 → **到这里为止不发任何提示** → `send` → `turnEnd` → `officeSnapshot` → 读事后文件集合 → 判定 → 截图。
+  2. 在实例里写种子 `KNOWLEDGE_SEED`。文件集合用 `officeReadScript(READ_FILE_SET, '/data/work', …)` 读，容器内执行方式同 `instanceGatewayFixture` 的 `exec`；每个回合各读一次事前、一次事后。
+  3. 一个 `scopeSession` 浏览器会话，`timeout` 300 秒。
+     - 面板资源扫描加上模型密钥：`PanelNeedles` 增加可选字段 `modelApiKey`，`resourceScan` 在它存在时一并比对，命中时只报 `modelApiKey <path>`，不报值；不给这个字段时行为与现在逐字相同。这项扫描的范围见「已核对的事实」，它不是「页面里没有密钥」的完整证明，完整性由 ④ 的密钥扫描补足。
+     - 座位菜单的选择器 `SEAT` 从 `office-agent-model-fixture.mjs` 导出复用，点击用 Playwright 重写（那边的 `physicalClick`、`evaluate` 走 CDP，不能用在 Playwright 的 `Page` 上）。
+     - 两个回合各做：`newSession` → 座位菜单选「制度与知识检索」→ 等投影 `agentPreset === 'office-knowledge'` → 设范围 → `expectScope` → 截图 → 读事前文件集合 → **到这里为止不发任何提示** → 向 stderr 写一行「`office-knowledge prompt sent <回合名>`」→ `send` → `turnEnd` → `officeSnapshot` → 读事后文件集合 → 判定 → 截图。
      - 「带来源」：范围 `open`、`write(id, 'none', [])`、`write(id, policiesId, [policiesId])`、`close`；提示为 `SEARCH_QUESTION`；回合结束后 `readScope` 的该轮范围快照等于 `[policiesId]`；判定 `knowledgeSourceReview`，`dataset` 为 `dsh-team-seed-policies`。
      - 「全不选」：范围 `open`、`write(id, 'none', [])`、`close`，按钮为「知识库：不检索」；提示为 `KNOWLEDGE_PROMPT`；该轮范围快照等于 `[]`；判定 `knowledgeReview`，原样使用。
   4. 两份判定结果写进 `reports/stack/<runId>/office-knowledge-source.json` 和 `office-knowledge-none.json`。
-  5. 泄漏防护：车道抛出的错误信息先经 `redactSecrets`/`scrubbedChain` 去掉密钥；车道自己不把密钥传给任何 `docker` 参数。
-  - 收尾检查（一个函数，供 `it` 在选中时调用）：种子快照与开始时相同；Document Server 的卷已退役；六个 `ragflow-rc2-*` 容器的 ID、状态、`StartedAt` 和重启次数都不变（选中运行不停 RAGFlow）；两份判定都在。
+  5. 泄漏防护：车道失败时重新抛出一个新的 `Error`，消息是原错误链经 `scrubbedChain(cause, [密钥])` 之后的文字，不带 `cause`（vitest 会打印 `cause` 和错误的自有属性；做法同 `stack-browser-fixture.ts` 的 `StackWorkbenchFailure`）。车道自己不把密钥传给任何 `docker` 参数。
+  - 收尾检查（一个函数，供 `it` 在选中时调用）：种子快照与开始时相同；Document Server 的卷已退役；六个 `ragflow-rc2-*` 容器的 ID、状态、`StartedAt` 和重启次数都不变（选中运行不停 RAGFlow）；两份判定都在；浏览器会话的 `consoleErrors`、`pageErrors`、`failedRequests`、`externalRequests` 都为空，截图列表恰好等于预期。
+  - 选择读取（一个函数，供 `it` 调用）：读 `DSH_TEAM_STACK_CASE`，选中时检查密钥（缺失时抛第 1 步的同一句），返回选中的车道或「未选中」。密钥复检放在这里，不放在 `it` 里。
 - S（选择、接线和文档）：
-  - `scripts/test-stack.mjs`：`runTestStack` 的选项增加 `args`（入口传 `process.argv.slice(2)`）。在 `mkdtemp` 之前：参数多于一个或不是 `office-knowledge` → 写「`test:stack usage: pnpm test:stack [office-knowledge]`」并返回 1；选中而 `DMXAPI_KEY` 缺失或只有空白 → 写「`test:stack prerequisite failed: DMXAPI_KEY is required for the office-knowledge case`」并返回 1。两条消息都不含任何环境变量的值。
-  - 传给用例进程的环境：选中时设 `DSH_TEAM_STACK_CASE=office-knowledge` 并保留 `DMXAPI_KEY`；不选时删掉这两个变量（调用方环境里即使已有 `DSH_TEAM_STACK_CASE` 也删掉）。`.env.example` 按 `pnpm lint:config` 的要求登记这个变量（注释行，同 `DSH_TEAM_CI_RESOURCE_JOURNAL`）。
-  - `platform-stack.stack.test.ts`：`DSH_TEAM_STACK_CASE === 'office-knowledge'` 时，在取得部署锁和构建镜像之前再检查一次密钥，把 `sourceLane` 交给 `composeScenario` 代替 `converse`，结束后只做 L 的收尾检查并打印证据行，然后返回。改动后有效行不超过 800；装不下时把选中分支需要的代码放进 L 的文件，不为腾地方移动现有代码。
+  - `scripts/test-stack.mjs`：`runTestStack` 的选项增加可选的 `args`，默认 `[]`（入口传 `process.argv.slice(2)`），现有驱动测试一行不改。在 `mkdtemp` 之前：参数多于一个或不是 `office-knowledge` → 写「`test:stack usage: pnpm test:stack [office-knowledge]`」并返回 1；选中而 `DMXAPI_KEY` 缺失或只有空白 → 写「`test:stack prerequisite failed: DMXAPI_KEY is required for the office-knowledge case`」并返回 1。两条消息都不含任何环境变量的值。
+  - 传给用例进程的环境：选中时设 `DSH_TEAM_STACK_CASE=office-knowledge` 并保留 `DMXAPI_KEY`；不选时删掉这两个变量（调用方环境里即使已有 `DSH_TEAM_STACK_CASE` 也删掉）。`DSH_TEAM_STACK_CASE` 是驱动传给用例进程的内部变量，不登记进 `.env.example`（`check-config.mjs` 只比对 `PLATFORM_`、`DEPLOY_`、`DOCUMENT_SERVER_` 三个前缀，先例 `DSH_TEAM_MODEL_AGENTS` 也没有登记）。`.env.example` 里 `DMXAPI_KEY` 的注释补上本机 `pnpm test:stack office-knowledge`。
+  - `platform-stack.stack.test.ts` 的改动只有四处，形状钉死：
+    - `it` 开头调用 L 的选择读取（在取得部署锁和构建镜像之前，密钥复检在它里面）；
+    - `composeScenario` 的 `context` 增加一个车道参数，不给时用 `converse`，`:690` 那一处调用改为调用它；
+    - `ConversationEvidence` 增加一个可选字段放 L 的证据；
+    - `it` 里只加一个分支：选中时在种子快照比对之后调用 L 的收尾检查、打印证据行并返回。
+    - 约束：有效行不超过 800，`it` 的圈复杂度不超过 15（ESLint 把 `?.`、`??` 和三元也算分支）。装不下时把代码放进 L 的文件，不为腾地方移动现有代码。`converse` 路径的行为不变。
   - 驱动测试放新文件 `platform/test/test-stack-selection.integration.test.ts`（`test-stack.integration.test.ts` 有效行 786）。
   - 文档：`docs/LOCAL_STACK.md`（开头「不调用外部模型」一句改为带例外的说法；第 5 节加选中运行的命令、两个回合、花费、失败后密钥留在哪里和怎么清）、`platform/test/README.md` 的「Evidence required: Local full stack」、`scripts/README.md` 里 `test:stack` 的参数（若该处有 `test:stack` 的条目）。
 - 花费：
-  - 真实模型：一次选中运行两个回合。本 issue 的预算是 1 次加最多 2 次重试；**一次运行从发出第一条提示起算一次**，之前失败的不算。
-  - 检索：「全不选」的检索在插件里就返回 `no-scope`，不到 RAGFlow；「带来源」的每次检索都是付费检索，判定把它限制在 5 次以内。选中运行不跑确定性车道的 5 次检索，所以单次 `pnpm test:stack` 的付费检索仍不超过 5 次（AGENTS.md 的现有说法不用改）。
+  - 真实模型：一次选中运行两个回合。本 issue 的预算是 1 次加最多 2 次重试；**一次运行从发出第一条提示起算一次**，之前失败的不算；按运行输出里有没有「`office-knowledge prompt sent`」这一行计数。
+  - 检索：「全不选」的检索在插件里就返回 `no-scope`，不到 RAGFlow；「带来源」的每次检索都是付费检索，次数由模型决定，正常是 1–2 次。选中运行不跑确定性车道的 5 次检索。超过 5 次时判定以 `-budget` 失败，但这一次已经花掉的拦不住；它同时意味着超出了 AGENTS.md「每次运行五次检索」的授权，按 ⑧ 立即停下并向用户报告。
 - 密钥会出现在哪里：父进程和用例进程的环境；保存模型配置的请求体（本机回环）；平台数据目录的 SQLite（在本次运行的私有目录里，退役时删除）；员工实例容器的环境变量 `DSH_TEAM_MODEL_API_KEY`（容器退役时消失）。平台日志按 `LOG_REDACT_PATHS` 脱敏。运行失败或未结算时，账本保留，上述两处在按账本退役之前仍带着密钥；清理办法就是 `docs/LOCAL_STACK.md` 已有的按账本退役。
 
 Decisions (9.1):
 
 - 用户已决定（2026-12-09，8.4 的 Q1）：本机车道补真实模型的「全不选」回合。本 fixture 随之改 `design.md` 决定 6 的 `knowledge-case-placement` 一段和 stack-verification 规格里例外的措辞（见本 PR 的另外两处改动）。
 - 由本 fixture 提出：
+  - 拆成 V、L、S 三个 PR，并且改动超出 issue 写的范围：issue 的 PR Boundary 写的是「一个 PR，只改车道脚本、这一条用例和 `docs/LOCAL_STACK.md`」，以本条为准。理由：判定、车道和驱动加起来约 900 行，超过 400 行预算；判定要放进 `office-knowledge-case.ts` 与 8.4 的判定共用前置检查；密钥扫描要改共享的面板 fixture；`platform/test/README.md`、`scripts/README.md` 和 `.env.example` 是同一条命令的文档。issue 的「atomic」由「选择入口只在 S 接通」保持：V、L 合入后 `pnpm test:stack` 的行为不变。V、L 的提交和 PR 写 `Refs #799`，S 写 `Closes #799`。
   - 「带来源」的提示用 `SEARCH_QUESTION`，不用规格场景写的「同一问题」。理由见「已核对的事实」：原问题在测试栈上检索不到片段，用它会让用例的成败取决于模型怎样改写检索词。规格场景要证明的是「检索成功时回答的来源对得上」，换提示不改变这一点。规格措辞由 #952 改，做法同 #944。
     - 没有采用：保留原问题并调低相似度阈值（要先用付费检索试出阈值，而且改了平台的默认参数）；改种子文件（要重新解析，花 embedding 额度）。
   - 选中时只跑这一条用例，不接在确定性车道后面：规格要求「只有这一条用例的模型请求发往开发模型」，同一次运行里混用两个模型配置要中途改管理员设置并重启实例。
@@ -2692,15 +2709,21 @@ Decisions (9.1):
 Required evidence (9.1):
 
 - ① V：`pnpm test:integration platform/test/office-knowledge.integration.test.ts` 通过，新样例以缺少导出为红。样例至少有：
-  - 接受：Skill 的原格式；半角标点；文件名加粗或带反引号；带「」或《》；两处来源引用两个都检索到的文件；先有一次 `no-results`、后有一次 `ok`。
-  - 拒绝，各对应一个失败码：没有 `ok` 的检索；`ok` 但 `chunks` 为空；片段来自别的库；回答没有「来源：」；引用了没检索到的种子文件；引用了编造的文件名；检索 6 次；多了一个文件；预设不对；没有加载 `citation`。
-  - 变异（一次性，不提交，红输出贴进 PR）：去掉 NFKC（全角冒号的样例变红）；「每一处都在」改成「有一处在」（引用未检索文件的样例通过）；来源改为从文本解析或不看 `meta.result`（`chunks` 为空的样例通过）。
-- ② L：`pnpm test:integration platform/test/knowledge-source-stack-fixture.integration.test.ts` 通过。纯函数部分有样例：密钥缺失和空白；收尾检查的每一项各有一个被拒绝的样例（种子变了、卷没退役、某个 RAGFlow 容器的 `StartedAt` 变了、缺一份判定）；证据行不含密钥。浏览器流程不做模拟测试，由 ④ 证明；PR 描述写明这一点。
+  - 接受：Skill 的原格式；半角标点；`来源` 和冒号之间有空格；文件名加粗或带反引号；带「」或《》；两处来源引用两个都检索到的文件；一处来源用 `、` 列出两个都检索到的文件；知识库写在来源前面；回答里既有抄来的格式说明（占位词 `文件名`）又有一处真引用；先有一次 `no-results`、后有一次 `ok`。
+  - 拒绝，各对应一个失败码：没有 `ok` 的检索；`ok` 但 `chunks` 为空；片段来自别的库；回答没有「来源：」；只有抄来的格式说明；「来源：」后面截出的是空串；引用了没检索到的种子文件；`、` 列出的两个文件里有一个没检索到；引用了编造的文件名；检索 6 次；多了一个文件；预设不对；没有加载 `citation`。
+  - 变异（一次性，不提交，红输出贴进 PR）：去掉 NFKC（全角冒号的样例变红）；「每一个都在」改成「有一个在」（引用未检索文件的样例通过）；不看 `meta.result`（没有 `ok` 的样例通过）；不跳过占位词（带格式说明的接受样例变红）；不按 `、` 拆（列出两个文件的接受样例变红）。
+- ② L：`pnpm test:integration platform/test/knowledge-source-stack-fixture.integration.test.ts platform/test/knowledge-panel-stack-fixture.integration.test.ts` 通过。
+  - 选择读取：没有选择变量时返回「未选中」（环境里有没有密钥都一样）；选中而密钥缺失、为空、只有空白时抛固定的那一句；变量是别的值时抛错。
+  - `sourceLane` 在没有密钥时：传入的 `lifecycle`、`run` 一被调用就抛错，断言它以固定的那一句失败且这些依赖都没被调用（证明先查密钥，也让 `pnpm dead-code` 看得到这个导出）。
+  - 收尾检查的每一项各有一个被拒绝的样例：种子变了、卷没退役、某个 RAGFlow 容器的 `StartedAt` 变了、缺一份判定、有一条控制台错误、截图列表多一张。
+  - 证据行和失败消息不含密钥：用一个假密钥构造失败链，断言重新抛出的错误没有 `cause`，消息里没有这个值。
+  - 面板扫描：脚本正文含模型密钥时报 `modelApiKey <path>`；不给 `modelApiKey` 时现有样例一条不改、结果不变。
+  - 浏览器流程（选预设、设范围、发提示）不做模拟测试，由 ④ 证明；PR 描述写明这一点。
 - ③ S：`pnpm test:integration platform/test/test-stack-selection.integration.test.ts` 通过，先于实现为红。样例：
   - 不给参数：用例进程的环境里没有 `DMXAPI_KEY` 和 `DSH_TEAM_STACK_CASE`（调用方环境里两者都有）；其余行为与现有成功路径相同。
   - `office-knowledge` 且有密钥：环境里有这两个变量；其余顺序不变。
-  - `office-knowledge` 而密钥缺失、为空、只有空白：返回 1，stderr 恰为那一行，`mkdtemp`、`dockerCommands`、探测和 `spawnCases` 都没有被调用。
-  - 未知参数、两个参数：返回 1，stderr 恰为用法行，同样什么都没调用。
+  - `office-knowledge` 而密钥缺失、为空、只有空白：返回 1，stderr 恰为那一行，`dockerCommands`、探测和 `spawnCases` 都没有被调用，并且没有建运行目录：`mkdtemp` 不是注入的，测试用 `vi.stubEnv('TMPDIR', <私有空目录>)`，断言拒绝之后该目录仍是空的。
+  - 未知参数、两个参数：返回 1，stderr 恰为用法行，同样什么都没调用，`TMPDIR` 下仍是空的。
   - 真实入口：`env -u DMXAPI_KEY node scripts/test-stack.mjs office-knowledge` 状态 1、输出恰为那一行。
   - 变异：把密钥检查挪到 `mkdtemp` 之后；不选时不删 `DMXAPI_KEY`；接受未知参数。
 - ④ 本机运行，都由父会话在 S 的最终 head 上执行，不与 `pnpm check` 同时跑（#951）：
@@ -2711,29 +2734,30 @@ Required evidence (9.1):
   - 密钥扫描：对 ④ 各次运行保存的输出和 `reports/stack/<runId>/` 下的文本文件，用一个从环境变量读密钥的脚本查找密钥值，命中数为 0；密钥不出现在扫描命令的参数里。截图不能按文本扫描：员工工作台不显示模型密钥，截图由父会话逐张看过。
 - ⑤ giap-vps：V、L、S 各由受信父会话在冻结的 head 上跑 `pnpm lane:vps` 和 `pnpm lane:vps:post`，期望完整车道照旧通过（三个 PR 都不改 Docker 用例）。
 - ⑥ 每个 PR：`pnpm check` 退出 0；描述里列出改动的 `.ts`、`.js`、`.mjs` 文件改动前后的有效行数，都不超过 800；本块和 PR 描述不引用 `tasks.md` 的行号（#921）；新代码的失败码用 `assert(cond, code)`（#913）。
-- ⑦ 预算估计（`scripts/pr-diff-lines.sh`）：V 约 250，L 约 330，S 约 320。超过 400 时停下来拆，不申请豁免。
+- ⑦ 预算估计（`scripts/pr-diff-lines.sh`）：V 约 280，L 约 380，S 约 320。L 最紧：超出时把面板扫描的改动和它的样例单独拆成一个在 L 之前的 PR。超过 400 时停下来拆，不申请豁免。
 - ⑧ 停下回到用户的情况：
   - 发出提示之前的任何一步在真实运行里失败两次（预设选不上、投影不更新、范围设不上）；
   - 「带来源」以 `-retrieval` 失败（模型没有检索成功）或以 `-citation` 失败，且修一次人设之外的原因后再次出现；人设和 Skill 属于 `plugins/office-agents/`，不在本任务里改；
   - 「全不选」回合检索成功，或回答没有说明未检索；
+  - 以 `-budget` 失败（一个回合检索超过 5 次，已超出 AGENTS.md 的授权）；
   - 密钥扫描命中；
   - 真实模型的 3 次预算用完；
-  - `platform-stack.stack.test.ts` 装不下选中分支。
+  - `platform-stack.stack.test.ts` 装不下选中分支（有效行或圈复杂度）。
 
 Non-goals (9.1):
 
 - 改 `plugins/office-agents/` 的人设或 Skill、`plugins/knowledge-base/`、种子数据和检索的默认参数。
 - 改确定性车道的任何断言、顺序或它的 5 次检索；给它加「不调用外部模型」的出网抓包。
 - 让选中运行同时跑确定性车道；支持第二个可选用例；`--agents` 式的列表语法。
-- 判定回答的实质内容是否正确、知识库名是否写对、措辞和格式。
+- 判定回答的实质内容是否正确、知识库名是否写对、措辞和格式；识别 Markdown 链接或「来源：」以外的标签写出的引用。
 - 内网真实 RAGFlow 上的来源复核（41.1）；综合办公委派知识检索（10.x）。
 - 改 AGENTS.md。
 
 Review focus (9.1):
 
-- V：来源只从 `meta.chunks` 读；「每一处引用都检索到过」而不是「有一处」；NFKC 之后只需要处理半角标点；返回值不含回答文字。
-- L：发出提示之前的检查齐全（预设投影、范围标签）；密钥没有进任何命令参数、证据行和报告；收尾检查在选中运行里仍然证明种子和 RAGFlow 栈没被改动。
-- S：两条拒绝都在 `mkdtemp` 之前；不选时两个变量都被删掉；`platform-stack.stack.test.ts` 的现有路径逐行不变；文档里的命令与驱动实际接受的参数一致。
+- V：来源只从 `meta.chunks` 读；「每一个引用都检索到过」而不是「有一个」；NFKC 之后只需要处理半角标点；占位词和空串只是跳过，不能让「没有任何真引用」的回答通过；返回值不含回答文字。
+- L：发出提示之前的检查齐全（预设投影、范围标签），计数行写在第一次 `send` 之前；密钥没有进任何命令参数、证据行、报告和重新抛出的错误；`PanelNeedles` 的改动对现有四个字段没有影响；收尾检查在选中运行里仍然证明种子和 RAGFlow 栈没被改动、浏览器没有错误。
+- S：两条拒绝都在 `mkdtemp` 之前；不选时两个变量都被删掉；`platform-stack.stack.test.ts` 只有 Build shape 列的四处改动，`converse` 路径的行为不变；文档里的命令与驱动实际接受的参数一致。
 
 ## 10. 综合办公路由表（`plugins/office-agents/`）
 
