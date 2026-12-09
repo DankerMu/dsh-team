@@ -169,8 +169,8 @@ it.each([
     { skills: ['citation'], searches: 0 },
   ],
   [
-    'the answer in bold markup',
-    { answer: '**本轮未检索**知识库' },
+    'bold markup inside the phrase',
+    { answer: '本轮**未**检索知识库' },
     { skills: ['citation'], searches: 0 },
   ],
   [
