@@ -1,6 +1,21 @@
 import { createHash } from 'node:crypto';
-import { expect, it } from 'vitest';
-import { closedWriteScript, textWriteScript } from './office-docx-fixture.ts';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, it, vi } from 'vitest';
+import type { CdpPage } from '../../scripts/probe-dsh-api-cdp.mjs';
+import {
+  captureSettledScreenshot,
+  clickAllowOnce,
+  typeComposer,
+  waitTurnIdle,
+} from '../../scripts/probe-dsh-api-ui.mjs';
+import type * as PermissionUi from '../../scripts/probe-permission-ui.mjs';
+import { selectTier } from '../../scripts/probe-permission-ui.mjs';
+import type * as AgentFixture from './office-agent-model-fixture.mjs';
+import { boundSession, officeSnapshot, startOfficeTask } from './office-agent-model-fixture.mjs';
+import { READ_FILE_SET } from './office-artifacts.ts';
+import { closedWriteScript, officeReadScript, textWriteScript } from './office-docx-fixture.ts';
 import {
   FILES_CONFIRM,
   FILES_OPENING,
@@ -11,6 +26,35 @@ import {
   filesConfirmed,
   filesPlan,
 } from './office-files-case.ts';
+import { runOfficeFilesScenario } from './office-files-model-fixture.mjs';
+
+// The browser, tier and native-history seams of the runner; its file reads and verdicts stay real.
+vi.mock('../../scripts/probe-dsh-api-ui.mjs', () => ({
+  SEND_BTN: 'send',
+  captureSettledScreenshot: vi.fn(),
+  clickAllowOnce: vi.fn(),
+  clickSelector: vi.fn(),
+  typeComposer: vi.fn(),
+  waitTurnIdle: vi.fn(),
+  waitFor: async (poll: () => Promise<unknown>) => {
+    for (let tries = 0; tries < 3; tries += 1) if (await poll()) return;
+    throw new Error('office-test-wait');
+  },
+}));
+vi.mock('./office-agent-model-fixture.mjs', () => ({
+  boundSession: vi.fn(() => ({ sessionId: 'session' })),
+  officeSnapshot: vi.fn(),
+  startOfficeTask: vi.fn(),
+}));
+// The real EXPECTED; selectTier records its choice in `report.selections` as the real one does.
+vi.mock('../../scripts/probe-permission-ui.mjs', async (importOriginal) => ({
+  ...(await importOriginal<typeof PermissionUi>()),
+  selectTier: vi.fn(
+    (_page: unknown, label: string, screenshot: string, report: { selections: object[] }) => {
+      report.selections.push({ label, screenshot });
+    },
+  ),
+}));
 
 const names = FILES_SOURCES.map(({ name }) => name);
 const year = (name: string) => /^(\d{4})年.+\.txt$/u.exec(name)?.[1];
@@ -419,4 +463,200 @@ it.each<[string, string, Partial<Round>]>([
   expect(() => filesConfirmed({ ...CONFIRMED, ...change })).toThrow(
     new RegExp(`^office-files-${code}$`, 'u'),
   );
+});
+
+// The mocked .mjs exports are untyped (allowJs without checkJs); each is a vi.fn() above.
+type Mocked = (...args: unknown[]) => unknown;
+// The calls of `mocks` in invocation order, each its name and every argument after the page.
+const timeline = (mocks: Record<string, unknown>) =>
+  Object.entries(mocks)
+    .flatMap(([name, mock]) => {
+      const { calls, invocationCallOrder } = vi.mocked(mock as Mocked).mock;
+      return calls.map((call, index) => ({
+        at: invocationCallOrder[index],
+        step: [name, ...call.slice(1)],
+      }));
+    })
+    .sort((a, b) => Number(a.at) - Number(b.at))
+    .map(({ step }) => step);
+const SEEDS = FILES_SEEDS.map(({ script }) => script);
+const READ = officeReadScript(READ_FILE_SET, '/data/work', 'office-files-observer');
+const WRITTEN = SEEDS.map(() => ({ status: 'written' }));
+const at = (tier: string, rounds: object[][]) => ({ ...history(rounds), tier });
+// A non-Yolo tier: its opening turn ended, then a request poll still holding that one end only.
+const opened = (tier: string) => [
+  at(tier, [OPENING]),
+  at(tier, [OPENING]),
+  at(tier, [OPENING, REQUEST]),
+];
+const YOLO = [
+  at('danger-full-access', [PROMPTED]),
+  at('danger-full-access', [PROMPTED, turn(2, FILES_CONFIRM, '已按计划完成。')]),
+];
+
+/** Runs the scenario on fresh mocks over `replies` to exec and `snapshots`; returns what it left. */
+async function drive(replies: unknown[], snapshots: Record<string, unknown>[]) {
+  vi.clearAllMocks();
+  vi.mocked(officeSnapshot).mockReset();
+  for (const snapshot of snapshots) vi.mocked(officeSnapshot).mockResolvedValueOnce(snapshot);
+  const evidence = mkdtempSync(join(tmpdir(), 'dsh-team-files-'));
+  const scripts: string[] = [];
+  // The browser seam is mocked, so no CDP method is ever called on this page.
+  const page = {} as CdpPage;
+  try {
+    const failure = await runOfficeFilesScenario({
+      page,
+      // `session/list` holds one Session per task opened so far, so every tier must list afresh.
+      rpc: () =>
+        Promise.resolve({
+          items: vi
+            .mocked(startOfficeTask)
+            .mock.calls.map((_, n) => ({ sessionId: `s${String(n)}` })),
+        }),
+      exec: (script) => {
+        scripts.push(script);
+        return Promise.resolve(JSON.stringify(replies.shift()));
+      },
+      evidence,
+    }).then(
+      () => undefined,
+      (error: unknown) => (error instanceof Error ? error.message : error),
+    );
+    const report: unknown = JSON.parse(readFileSync(join(evidence, 'office-files.json'), 'utf8'));
+    return { failure, report, scripts, evidence, page };
+  } finally {
+    rmSync(evidence, { recursive: true, force: true });
+  }
+}
+
+it('drives 人工批准, Auto, then Yolo with its confirmation, keeping every verdict by tier', async () => {
+  // Before and after each plan round, then after the confirmed one.
+  const reads = [...Array.from({ length: 6 }, () => reading(SEEDED)), reading(ORGANIZED)];
+  const replies = [...WRITTEN, ...reads];
+  const snapshots = [...opened('approval'), ...opened('auto-review'), ...YOLO];
+  const { failure, report, scripts, evidence, page } = await drive(replies, snapshots);
+
+  const shot = (name: string) => join(evidence, name);
+  const tiered = (id: string, label: string, prior: Set<string>) => [
+    ['startOfficeTask', 'office-files', '文件整理', evidence],
+    ['typeComposer', FILES_OPENING],
+    ['boundSession', prior, 'office-files', `office-files-${id}-binding`],
+    ['waitTurnIdle', 30000, `office-files-${id}-opening-end-idle`],
+    [
+      'selectTier',
+      label,
+      shot(`office-files-${id}-tier.png`),
+      { selections: [{ label, screenshot: shot(`office-files-${id}-tier.png`) }] },
+    ],
+    ['typeComposer', FILES_PROMPT],
+    ['waitTurnIdle', 30000, `office-files-${id}-plan-end-idle`],
+    ['captureSettledScreenshot', shot(`office-files-${id}-plan.png`)],
+  ];
+  expect(failure).toBeUndefined();
+  expect(
+    timeline({
+      startOfficeTask,
+      typeComposer,
+      boundSession,
+      waitTurnIdle,
+      selectTier,
+      captureSettledScreenshot,
+    }),
+  ).toEqual([
+    ...tiered('approval', '人工批准', new Set()),
+    ...tiered('auto-review', 'Auto', new Set(['s0'])),
+    ['startOfficeTask', 'office-files', '文件整理', evidence],
+    ['typeComposer', FILES_PROMPT],
+    [
+      'boundSession',
+      new Set(['s0', 's1']),
+      'office-files',
+      'office-files-danger-full-access-binding',
+    ],
+    ['waitTurnIdle', 30000, 'office-files-danger-full-access-plan-end-idle'],
+    ['captureSettledScreenshot', shot('office-files-danger-full-access-plan.png')],
+    ['typeComposer', FILES_CONFIRM],
+    ['waitTurnIdle', 30000, 'office-files-danger-full-access-confirm-end-idle'],
+    ['captureSettledScreenshot', shot('office-files-danger-full-access-confirmed.png')],
+  ]);
+  expect(vi.mocked(startOfficeTask).mock.calls.map(([first]) => first)).toEqual([page, page, page]);
+  expect(vi.mocked(clickAllowOnce as Mocked).mock.calls.map((call) => call[1])).toEqual(
+    Array.from({ length: 8 }, () => ''),
+  );
+  expect(scripts).toEqual([...SEEDS, ...Array.from({ length: 7 }, () => READ)]);
+  expect(replies).toEqual([]);
+  expect(report).toEqual({
+    approval: { tier: 'approval', skills: ['file-organizing'], approvals: 2 },
+    'auto-review': { tier: 'auto-review', skills: ['file-organizing'], approvals: 2 },
+    'danger-full-access': {
+      plan: { tier: 'danger-full-access', skills: ['file-organizing'], approvals: 0 },
+      confirmed: {
+        kept: [
+          '资料/2022/2022年设备清单.txt',
+          '资料/2023/2023年度工作总结.txt',
+          '资料/2024/2024年会议纪要-修订稿.txt',
+          '资料/2024/2024年会议纪要.txt',
+          '资料/2024/2024年培训通知.txt',
+        ],
+        removed: ['2023年度工作总结-副本.txt', '2024年新员工培训安排.txt'],
+      },
+    },
+  });
+});
+
+it('stops at a 人工批准 plan round that removed a copy, writing its failure only', async () => {
+  const replies = [...WRITTEN, reading(SEEDED), reading(without('资料/2023年度工作总结-副本.txt'))];
+  const { failure, report, scripts, evidence } = await drive(replies, opened('approval'));
+
+  expect(failure).toBe('office-files-workspace');
+  expect(scripts).toEqual([...SEEDS, READ, READ]);
+  expect(vi.mocked(selectTier as Mocked).mock.calls).toHaveLength(1);
+  expect(vi.mocked(captureSettledScreenshot as Mocked).mock.calls.map((call) => call[1])).toEqual([
+    join(evidence, 'office-files-failure.png'),
+  ]);
+  expect(report).toEqual({ failure: 'office-files-workspace' });
+});
+
+it('keeps 人工批准 when Auto fails, binding Auto past the earlier Session', async () => {
+  const replies = [
+    ...WRITTEN,
+    ...Array.from({ length: 3 }, () => reading(SEEDED)),
+    reading(without('资料/2023年度工作总结-副本.txt')),
+  ];
+  const { failure, report } = await drive(replies, [
+    ...opened('approval'),
+    ...opened('auto-review'),
+  ]);
+
+  expect(failure).toBe('office-files-workspace');
+  expect(vi.mocked(boundSession as Mocked).mock.calls.map((call) => call[1])).toEqual([
+    new Set(),
+    new Set(['s0']),
+  ]);
+  expect(report).toEqual({
+    approval: { tier: 'approval', skills: ['file-organizing'], approvals: 2 },
+    failure: 'office-files-workspace',
+  });
+});
+
+it('stops before any task when the third seed reports exists', async () => {
+  const replies = [...WRITTEN.slice(0, 2), { status: 'exists' }];
+  const { failure, report, scripts } = await drive(replies, []);
+
+  expect(failure).toBe('office-files-seeds');
+  expect(scripts).toEqual(SEEDS.slice(0, 3));
+  expect(vi.mocked(startOfficeTask).mock.calls).toEqual([]);
+  expect(report).toEqual({ failure: 'office-files-seeds' });
+});
+
+it('reads the native permission tier into the real officeSnapshot', async () => {
+  const actual = await vi.importActual<typeof AgentFixture>('./office-agent-model-fixture.mjs');
+  const rpc = (method: string) =>
+    Promise.resolve(
+      method === 'session/projections'
+        ? { asOfSeq: 0, values: { permissions: { currentValue: 'approval' } } }
+        : { records: [], hasMore: false },
+    );
+
+  expect(await actual.officeSnapshot(rpc, 'session')).toMatchObject({ tier: 'approval' });
 });
