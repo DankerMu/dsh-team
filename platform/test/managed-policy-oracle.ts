@@ -55,6 +55,8 @@ export interface ManagedPolicyRuntimeExpectation {
   readonly officeVersions?: Readonly<Record<string, string>>;
   /** The overlay's web tools switch; absent or false forbids web tools on every preset. */
   readonly webToolsEnabled?: boolean;
+  /** Global tools every observed office preset inherits; DSH's released presets are not judged. */
+  readonly hostTools?: readonly string[];
 }
 
 const INVALID_RUNTIME = 'Invalid managed policy runtime observation';
@@ -317,6 +319,14 @@ function hasExcludedTool(preset: ManagedPolicyPresetObservation): boolean {
   return excluded?.some((name) => preset.toolNames.includes(name)) ?? false;
 }
 
+function inheritsHostTools(
+  preset: ManagedPolicyPresetObservation,
+  expected: ManagedPolicyRuntimeExpectation,
+): boolean {
+  if (!Object.hasOwn(OFFICE_SKILLS, preset.id)) return true;
+  return (expected.hostTools ?? []).every((name) => preset.toolNames.includes(name));
+}
+
 function matchesExpectedPreset(
   preset: ManagedPolicyPresetObservation,
   expected: ManagedPolicyRuntimeExpectation,
@@ -327,6 +337,7 @@ function matchesExpectedPreset(
     (description === undefined || preset.description === description) &&
     (readLimit === undefined || preset.readLimit === readLimit) &&
     retainsExpectedTools(preset, expected) &&
+    inheritsHostTools(preset, expected) &&
     matchesOffice(preset, expected.officeNames?.[preset.id], expected.officeVersions?.[preset.id])
   );
 }
