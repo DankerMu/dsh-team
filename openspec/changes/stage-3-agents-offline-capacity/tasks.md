@@ -2711,7 +2711,7 @@ Required evidence (9.1):
 - ① V：`pnpm test:integration platform/test/office-knowledge.integration.test.ts` 通过，新样例以缺少导出为红。样例至少有：
   - 接受：Skill 的原格式；半角标点；`来源` 和冒号之间有空格；文件名加粗或带反引号；带「」或《》；两处来源引用两个都检索到的文件；一处来源用 `、` 列出两个都检索到的文件；知识库写在来源前面；回答里既有抄来的格式说明（占位词 `文件名`）又有一处真引用；先有一次 `no-results`、后有一次 `ok`。
   - 拒绝，各对应一个失败码：没有 `ok` 的检索；`ok` 但 `chunks` 为空；片段来自别的库；回答没有「来源：」；只有抄来的格式说明；「来源：」后面截出的是空串；引用了没检索到的种子文件；`、` 列出的两个文件里有一个没检索到；引用了编造的文件名；检索 6 次；多了一个文件；预设不对；没有加载 `citation`。
-  - 变异（一次性，不提交，红输出贴进 PR）：去掉 NFKC（全角冒号的样例变红）；「每一个都在」改成「有一个在」（引用未检索文件的样例通过）；不看 `meta.result`（没有 `ok` 的样例通过）；不跳过占位词（带格式说明的接受样例变红）；不按 `、` 拆（列出两个文件的接受样例变红）。
+  - 变异（一次性，不提交，红输出贴进 PR）：去掉 NFKC（全角冒号的样例变红）；「每一个都在」改成「有一个在」（引用未检索文件的样例通过）；不看 `meta.result`（「没有 `ok` 的检索」那条样例通过；这条样例的形状钉为 `result: 'no-results'` 而 `chunks` 非空，否则它会先被「`chunks` 非空」拒绝，变异区分不出来）；不跳过占位词（带格式说明的接受样例变红）；不按 `、` 拆（列出两个文件的接受样例变红）。
 - ② L：`pnpm test:integration platform/test/knowledge-source-stack-fixture.integration.test.ts platform/test/knowledge-panel-stack-fixture.integration.test.ts` 通过。
   - 选择读取：没有选择变量时返回「未选中」（环境里有没有密钥都一样）；选中而密钥缺失、为空、只有空白时抛固定的那一句；变量是别的值时抛错。
   - `sourceLane` 在没有密钥时：传入的 `lifecycle`、`run` 一被调用就抛错，断言它以固定的那一句失败且这些依赖都没被调用（证明先查密钥，也让 `pnpm dead-code` 看得到这个导出）。
@@ -2722,7 +2722,7 @@ Required evidence (9.1):
 - ③ S：`pnpm test:integration platform/test/test-stack-selection.integration.test.ts` 通过，先于实现为红。样例：
   - 不给参数：用例进程的环境里没有 `DMXAPI_KEY` 和 `DSH_TEAM_STACK_CASE`（调用方环境里两者都有）；其余行为与现有成功路径相同。
   - `office-knowledge` 且有密钥：环境里有这两个变量；其余顺序不变。
-  - `office-knowledge` 而密钥缺失、为空、只有空白：返回 1，stderr 恰为那一行，`dockerCommands`、探测和 `spawnCases` 都没有被调用，并且没有建运行目录：`mkdtemp` 不是注入的，测试用 `vi.stubEnv('TMPDIR', <私有空目录>)`，断言拒绝之后该目录仍是空的。
+  - `office-knowledge` 而密钥缺失、为空、只有空白：返回 1，stderr 恰为那一行，`dockerCommands`、探测和 `spawnCases` 都没有被调用，并且没有建运行目录：`mkdtemp` 不是注入的，测试用 `vi.stubEnv('TMPDIR', <私有空目录>)`，断言拒绝之后该目录仍是空的。测试自己要用的 HOME 之类目录在 stub 之前建好或建在别处，否则这条断言会误报。
   - 未知参数、两个参数：返回 1，stderr 恰为用法行，同样什么都没调用，`TMPDIR` 下仍是空的。
   - 真实入口：`env -u DMXAPI_KEY node scripts/test-stack.mjs office-knowledge` 状态 1、输出恰为那一行。
   - 变异：把密钥检查挪到 `mkdtemp` 之后；不选时不删 `DMXAPI_KEY`；接受未知参数。
