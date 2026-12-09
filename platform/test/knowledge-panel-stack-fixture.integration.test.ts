@@ -100,12 +100,12 @@ it('records a step with its state, counts and screenshot only', () => {
 
 const BASE = 'http://127.0.0.1:43210';
 const TOKEN = 'b'.repeat(64);
-const NEEDLES: PanelNeedles = {
+const NEEDLES = {
   ragflowApiKey: 'ragflow-key-nonce',
   ragflowBaseUrl: 'http://host.docker.internal:9380',
   instanceToken: TOKEN,
   platformUrl: '172.30.0.19:41234',
-};
+} satisfies PanelNeedles;
 const PLATFORM_DOCUMENT = {
   networks: { 'dsh-team-net-7': { IPAddress: '172.30.0.19' } },
   env: ['PLATFORM_PORT=41234'],
@@ -271,7 +271,7 @@ it('settles a clean session with each positive control and no match', async () =
   expectNoPanelSecrets(settled);
 });
 
-it.each(Object.keys(NEEDLES) as (keyof PanelNeedles)[])(
+it.each(Object.keys(NEEDLES) as (keyof typeof NEEDLES)[])(
   'names only the needle kind and path when a body carries %s',
   async (needle) => {
     const value = NEEDLES[needle];
@@ -298,6 +298,27 @@ it.each(Object.keys(NEEDLES) as (keyof PanelNeedles)[])(
     expect((failure as Error).message).not.toContain(value);
   },
 );
+
+// A lowercase fake: the long-run scrub would hide an uppercase one by itself.
+const MODEL_KEY = 'fake-model-key';
+
+it('reports only the kind and path when a script carries the model key', async () => {
+  const scan = resourceScan(BASE, { ...NEEDLES, modelApiKey: MODEL_KEY });
+  for (const observed of sessionResponses({ script: `x${MODEL_KEY}x` })) scan.onResponse(observed);
+
+  const settled = await scan.settle();
+  expect(settled.matches).toEqual(['modelApiKey /plugins/']);
+  expect(() => {
+    expectNoPanelSecrets(settled);
+  }).toThrow(/^Panel page resources carry a secret: modelApiKey \/plugins\/$/);
+});
+
+it('settles a clean session given the model key', async () => {
+  const scan = resourceScan(BASE, { ...NEEDLES, modelApiKey: MODEL_KEY });
+  for (const observed of sessionResponses()) scan.onResponse(observed);
+
+  await expect(scan.settle()).resolves.toEqual(CLEAN);
+});
 
 it('fails a session whose scanned body could not be read', async () => {
   const scan = resourceScan(BASE, NEEDLES);
