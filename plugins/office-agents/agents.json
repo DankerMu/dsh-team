@@ -63,6 +63,15 @@
       "disableable": true,
       "skillDirs": [],
       "digest": "c51800645a098586cab733294f4bb755a3a25fec10f806b3a43776309b9bed07"
+    },
+    {
+      "id": "office-slides",
+      "name": "演示文稿",
+      "description": "材料整理成汇报结构和 PPTX",
+      "version": "1.0.0",
+      "disableable": true,
+      "skillDirs": [],
+      "digest": "ca583b131f25ae586e781bf38dfab37b9353be71a43df0b7b160bc95df5dfc24"
     }
   ]
 }

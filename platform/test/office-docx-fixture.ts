@@ -1,4 +1,4 @@
-import { LOAD, READ_XLSX } from './office-artifacts.ts';
+import { LOAD, READ_PPTX, READ_XLSX } from './office-artifacts.ts';
 
 // Used inside the owned image as uid1001; never creates or repairs the Agent's file.
 const READ_DOCX = String.raw`
@@ -70,3 +70,6 @@ export const officeDocxReadScript = (path: string) =>
 
 export const officeXlsxReadScript = (path: string) =>
   officeReadScript(READ_XLSX, path, 'office-xlsx-observer');
+
+export const officePptxReadScript = (path: string) =>
+  officeReadScript(READ_PPTX, path, 'office-pptx-observer');

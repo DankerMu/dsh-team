@@ -39,6 +39,7 @@ const OFFICE_SKILLS = {
   'office-report': ['office-docx', 'report-structure'],
   'office-event': ['event-plan'],
   'office-data': ['office-xlsx'],
+  'office-slides': ['office-pptx'],
 };
 // Catalog rows whose loader state is reported (#409): the office presets, the forced-on knowledge
 // base and the overlay's required inserts.

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { skillLoads } from './native-history.ts';
 import { pptxEvidence } from './office-artifacts.ts';
+import { officePptxReadScript } from './office-docx-fixture.ts';
+import type { OfficeTurn } from './office-turn-model-fixture.mjs';
 import { compactText, newFile, presetIs, promptTurns } from './office-writer-oracle.ts';
 
 /**
@@ -56,3 +58,15 @@ export function slidesReview(input: SlidesRound) {
   );
   return { skills, deck: path, slides: deck.slides.length };
 }
+
+/** The 演示文稿 case: no seed, one prompt naming the deck and its titles, the new PPTX read back. */
+export const SLIDES_TURN: OfficeTurn = {
+  id: 'office-slides',
+  name: '演示文稿',
+  seeds: [],
+  prompt: SLIDES_PROMPT,
+  // pptx marks 年度总结.pptx; Yolo asks none.
+  marker: 'pptx',
+  read: officePptxReadScript,
+  review: (round) => slidesReview({ ...round, deck: round.artifact }),
+};

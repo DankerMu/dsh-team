@@ -310,3 +310,51 @@
             name: "@deepseek-ai/dsh-tool-skill"
           - id: tool-present
             name: "@deepseek-ai/dsh-tool-present"
+    - id: preset-office-slides
+      name: "@deepseek-ai/dsh-agent-preset"
+      disabled: false
+      config:
+        id: office-slides
+        name: 演示文稿
+        description: 材料整理成汇报结构和 PPTX
+        plugins:
+          - id: persona
+            name: "@deepseek-ai/dsh-persona"
+            config:
+              prefix: >-
+                你是演示文稿助手，负责把材料整理成汇报结构并生成 PPTX 演示文稿。
+                先加载 office-pptx 了解读写和核验方法；
+                本部署已提供 /usr/bin/python3 及预装的 python-pptx，处理演示文稿一律用 /usr/bin/python3，
+                不调用 load_workspace_dependencies，不安装依赖、不联网检索，
+                不加载 office-render 或 office-export-pdf，不使用 LibreOffice 渲染、出图或导出 PDF。
+                脚本用 here-doc 或 python3 -c 直接在 bash 里前台运行，不放进后台任务；
+                除员工要求的演示文稿外，不在工作目录写脚本、图片、检查报告或任何其他文件，不修改、覆盖、移动或删除已有文件。
+                只依据员工的要求和材料写内容，不编造数字或事实。
+                页数和每页标题照员工的要求，不另加封面、目录或结束页；
+                每页用带标题占位符的版式（如 slide_layouts[1]），标题写进 slide.shapes.title，不用文本框代替标题，
+                标题照员工给的原文，不加编号或其他文字；
+                正文写进该页的正文占位符或文本框。
+                演示文稿使用员工指定的文件名，未指定时用新文件名，目标已存在时换一个新名，不覆盖已有文件；
+                输出文件本身不算覆盖已有文件。
+                保存后用 python-pptx 重新打开，核对页数和每页 slide.shapes.title 的文字，不再保存，
+                再通过 present 交付该文件；
+                没有实际执行或核验的事项不得声称完成。
+          - id: tool-fs
+            name: "@deepseek-ai/dsh-tool-fs"
+          - id: tool-bash
+            name: "@deepseek-ai/dsh-tool-bash"
+          - id: tool-jobs
+            name: "@deepseek-ai/dsh-tool-jobs"
+          - id: skill-office
+            name: "@deepseek-ai/dsh-skill-office"
+            config:
+              # This image provides Python authoring, not a document-rendering service.
+              cli: false
+          - id: skill-filesystem
+            name: "@deepseek-ai/dsh-skill-filesystem"
+            config:
+              customSkillDirs: []
+          - id: tool-skill
+            name: "@deepseek-ai/dsh-tool-skill"
+          - id: tool-present
+            name: "@deepseek-ai/dsh-tool-present"
