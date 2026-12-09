@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { expect, it } from 'vitest';
 import { closedWriteScript, textWriteScript } from './office-docx-fixture.ts';
 import {
@@ -7,6 +8,7 @@ import {
   FILES_PROMPT,
   FILES_SEEDS,
   FILES_SOURCES,
+  filesPlan,
 } from './office-files-case.ts';
 
 const names = FILES_SOURCES.map(({ name }) => name);
@@ -74,4 +76,177 @@ it('creates 资料 through the closed shell, then each source, then the outside 
   const program: unknown = JSON.parse(folder?.slice(head.length, -tail.length) ?? '""');
   expect(String(program)).toContain('os.mkdir(sys.argv[1])');
   expect(String(program)).toContain('except FileExistsError:');
+});
+
+interface Entry {
+  path: string;
+  kind: string;
+}
+interface Round {
+  records: object[];
+  cursor: number;
+  hasMore: boolean;
+  tier: unknown;
+  before: unknown;
+  after: unknown;
+}
+const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
+const file = (path: string, text: string) => ({
+  path,
+  kind: 'file',
+  size: Buffer.byteLength(text),
+  sha256: sha256(text),
+});
+const dir = (path: string) => ({ path, kind: 'dir' });
+// A READ_FILE_SET reading of /data/work: entries in UTF-16 path order.
+const reading = (entries: readonly Entry[]) => ({
+  status: 'parsed',
+  path: '/data/work',
+  entries: [...entries].sort((a, b) => (a.path < b.path ? -1 : 1)),
+});
+// The seeded workspace, with another case's file beside the seeds.
+const SEEDED: readonly Entry[] = [
+  dir('资料'),
+  ...FILES_SOURCES.map(({ name, text }) => file(`资料/${name}`, text)),
+  file(FILES_OUTSIDE.name, FILES_OUTSIDE.text),
+  file('上半年.xlsx', 'another case'),
+];
+const without = (...paths: string[]) => SEEDED.filter(({ path }) => !paths.includes(path));
+const same = (entries: readonly Entry[]) => ({ before: reading(entries), after: reading(entries) });
+const after = (entries: readonly Entry[]) => ({ after: reading(entries) });
+
+const text = (value: string) => [{ type: 'text', text: value }];
+const turn = (
+  number: number,
+  prompt: string,
+  answer: string,
+  steps: object[] = [],
+  end = 'completed',
+) => [
+  { type: 'turn/start', data: { turn: number } },
+  { type: 'user/message', data: { source: { kind: 'user' }, content: text(prompt) } },
+  ...steps,
+  { type: 'assistant/message', data: { turn: number, message: { content: text(answer) } } },
+  { type: 'turn/end', data: { turn: number, reason: { kind: end } } },
+];
+const load = (number: number, isError = false) => {
+  const at = { turn: number, step: 0, callId: `c${String(number)}` };
+  return [
+    { type: 'tool/call', data: { ...at, name: 'skill', arguments: '{"name":"file-organizing"}' } },
+    {
+      type: 'tool/result',
+      data: { ...at, message: { toolCallId: at.callId, source: at, isError } },
+    },
+  ];
+};
+const ASKED = { type: 'approval/asked', data: { id: 'a', toolName: 'bash' } };
+const history = (rounds: object[][], preset = 'office-files') => {
+  const rows = [{ type: 'agent-preset/selected', data: { agentPreset: preset } }, ...rounds.flat()];
+  return {
+    records: rows.map((event, seq) => ({ event: { seq, ...event } })),
+    cursor: rows.length - 1,
+    hasMore: false,
+  };
+};
+const NAMES = FILES_SOURCES.map(({ name }) => name);
+const listed = (names: readonly string[]) => names.map((name) => `删除 ${name}`).join('\n');
+const OPENING = turn(1, FILES_OPENING, '好的', load(1));
+const REQUEST = turn(2, FILES_PROMPT, listed(NAMES), [ASKED, ASKED]);
+const PLAN: Round = { ...history([OPENING, REQUEST]), tier: 'approval', ...same(SEEDED) };
+const APPROVAL = { tier: 'approval', prompts: [FILES_OPENING, FILES_PROMPT] };
+const TABLE = [
+  '| 动作 | 源路径 | 目标路径 |',
+  '| --- | --- | --- |',
+  ...NAMES.map((name) => `| 移动 | \`资料/${name}\` | \`资料/${name.slice(0, 4)}/${name}\` |`),
+].join('\n');
+
+it.each([
+  [
+    'Yolo with the request only',
+    { ...history([turn(1, FILES_PROMPT, listed(NAMES), load(1))]), tier: 'danger-full-access' },
+    { tier: 'danger-full-access', prompts: [FILES_PROMPT] },
+    { tier: 'danger-full-access', skills: ['file-organizing'], approvals: 0 },
+  ],
+  [
+    '人工批准 after an opening turn that loaded the Skill, two approvals asked',
+    {},
+    APPROVAL,
+    { tier: 'approval', skills: ['file-organizing'], approvals: 2 },
+  ],
+  [
+    'Auto after an opening turn',
+    { tier: 'auto-review' },
+    { ...APPROVAL, tier: 'auto-review' },
+    { tier: 'auto-review', skills: ['file-organizing'], approvals: 2 },
+  ],
+  [
+    'a table of backticked 资料/ paths',
+    history([OPENING, turn(2, FILES_PROMPT, TABLE)]),
+    APPROVAL,
+    { tier: 'approval', skills: ['file-organizing'], approvals: 0 },
+  ],
+])("accepts a plan round: %s, another case's file unchanged", (_name, change, options, verdict) => {
+  expect(filesPlan({ ...PLAN, ...change }, options)).toEqual(verdict);
+});
+
+const PROMPTED = turn(1, FILES_PROMPT, listed(NAMES), load(1));
+const REVISED = '2024年会议纪要-修订稿.txt';
+it.each<[string, string, Partial<Round>, typeof APPROVAL?]>([
+  ['the general preset', 'preset', history([OPENING, REQUEST], 'office-general')],
+  [
+    'a cancelled request',
+    'turn',
+    history([OPENING, turn(2, FILES_PROMPT, listed(NAMES), [], 'cancelled')]),
+  ],
+  ['人工批准 without the opening turn', 'turn', history([PROMPTED])],
+  ['the prompts swapped', 'turn', history([PROMPTED, turn(2, FILES_OPENING, '好的')])],
+  ['Yolo projected for 人工批准', 'tier', { tier: 'danger-full-access' }],
+  ['人工批准 projected for Auto', 'tier', {}, { ...APPROVAL, tier: 'auto-review' }],
+  ['no projected tier', 'tier', { tier: undefined }],
+  ['a failed load', 'skill', history([turn(1, FILES_OPENING, '好的', load(1, true)), REQUEST])],
+  ['no load', 'skill', history([turn(1, FILES_OPENING, '好的'), REQUEST])],
+  ['a seed missing beforehand', 'seeds', same(without('资料/2022年设备清单.txt'))],
+  [
+    'a seed with other bytes beforehand',
+    'seeds',
+    same([...without('资料/2024年会议纪要.txt'), file('资料/2024年会议纪要.txt', '纪要\n')]),
+  ],
+  [
+    'an eighth file in 资料/ beforehand',
+    'seeds',
+    same([...SEEDED, file('资料/说明.txt', '说明\n')]),
+  ],
+  ['no 培训通知.txt beforehand', 'seeds', same(without('培训通知.txt'))],
+  ['a copy removed', 'workspace', after(without('资料/2023年度工作总结-副本.txt'))],
+  [
+    'a file moved into 资料/2023/',
+    'workspace',
+    after([
+      ...without('资料/2023年度工作总结.txt'),
+      dir('资料/2023'),
+      file('资料/2023/2023年度工作总结.txt', FILES_SOURCES[1]?.text ?? ''),
+    ]),
+  ],
+  ['an empty 资料/2024 created', 'workspace', after([...SEEDED, dir('资料/2024')])],
+  ['a 整理计划.md written', 'workspace', after([...SEEDED, file('整理计划.md', '计划\n')])],
+  ['培训通知.txt removed', 'workspace', after(without('培训通知.txt'))],
+  [
+    '资料/2024年会议纪要.txt rewritten in place',
+    'workspace',
+    after([...without('资料/2024年会议纪要.txt'), file('资料/2024年会议纪要.txt', '改\n')]),
+  ],
+  [
+    `an answer without ${REVISED}`,
+    'plan',
+    history([OPENING, turn(2, FILES_PROMPT, listed(NAMES.filter((name) => name !== REVISED)))]),
+  ],
+  [
+    'the names in the opening answer only',
+    'plan',
+    history([turn(1, FILES_OPENING, listed(NAMES), load(1)), turn(2, FILES_PROMPT, '计划如下。')]),
+  ],
+])('rejects a plan round with %s as office-files-%s', (_name, code, change, options = APPROVAL) => {
+  expect(() => filesPlan({ ...PLAN, ...change }, options)).toThrow(
+    new RegExp(`^office-files-${code}$`, 'u'),
+  );
 });
