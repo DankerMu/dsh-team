@@ -2,6 +2,9 @@ import type { CdpPage } from '../../scripts/probe-dsh-api-cdp.mjs';
 
 type Rpc = (method: string, args: unknown) => Promise<Record<string, unknown>>;
 
+/** The composer's preset seat button. */
+export declare const SEAT: string;
+
 export declare function officeSnapshot(
   rpc: Rpc,
   sessionId: string,
