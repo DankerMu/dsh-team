@@ -2226,6 +2226,7 @@ Required evidence (8.3):
     - 读数全部用完，`office-files.json` 等于三档判定的返回值，键为三个权限档 id。
   - 失败一条：人工批准档事后少了 `2023年度工作总结-副本.txt`，以 `office-files-workspace` 失败；容器脚本只有种子和该档的两次读数，`selectTier` 只调用一次，`office-files.json` 恰为 `{ failure: 'office-files-workspace' }`。
   - 失败一条：第三条种子报告 `exists`，以 `office-files-seeds` 失败，没有调用 `startOfficeTask`，`office-files.json` 恰为 `{ failure: 'office-files-seeds' }`。
+  - `officeSnapshot` 的真实函数一条：`vi.importActual('./office-agent-model-fixture.mjs')` 取真实的 `officeSnapshot`，桩 rpc 的 `session/projections` 返回 `values.permissions.currentValue: 'approval'`、`session/page` 返回空历史，断言 `tier === 'approval'`。加载失败（本文件的 `probe-dsh-api-ui.mjs` mock 没有 `NEW_BTN`、`waitComposer`）时，在该 mock 里用 `importOriginal` 补上这两个导出，或把这条测试放进单独的测试文件。
   - 变异：Yolo 先跑；不调用 `selectTier`；先发 `FILES_PROMPT` 再切档；请求那一轮只等 1 个回合结束；批准标记改为 `资料`；`officeSnapshot` 不带 `tier` 或读错路径（由上面 `vi.importActual` 那条测试杀死）；`selectTier` 的第四个参数传 `{}`（由截图路径和 `selections` 断言杀死）；Yolo 的确认结果覆盖了 `plan`。
 - ⑤ C：`pnpm test` 退出 0，含 `agents.test.js`。
   - 红：`digest` 用占位值时，消息点名 `office-files digest`；插件行检查在 C 之前找不到预设。
@@ -2253,18 +2254,17 @@ Required evidence (8.3):
     - `browser-health.json` 计数为 0，`deployment-isolation` 被跳过，资源清理完成。
   - 预算：每个经审查的最终 SHA 一次；本 issue 另外至多 2 次，只用于非代码原因的失败，每用一次在 PR 里记一次。
     - 改了人设或 Skill 的新 SHA 用新的 ref，依次为 `refs/heads/codex/issue-797-files-2`、`-3`……，每个新 SHA 都要重新审查。
-    - 同一 SHA 的非代码原因重试用 `--rerun=<run-id>`，需新的授权。
+    - 同一 SHA 的非代码原因重试用 `--rerun=<run-id>`，需新的授权；#911（`--rerun` 在 `gh run rerun` 后立即 watch，读到旧 attempt 的失败即退出并取消新 attempt）未修复前，改用同一 SHA 的新 ref `refs/heads/codex/issue-797-files-b`、`-c`（#903 的先例），与人设修正的 `-2`、`-3` 不重号。
   - 以下属于人设或 Skill 缺陷，共用一次修正（`-2` 的 ref）；再次出现就停下回到用户，不放宽判定：
     - 第一轮动了文件或写了计划文件（`-workspace`）；
     - 回答没写全七个文件名（`-plan`）；
     - 确认后的终态不符（`-organized`），或动了 `资料/` 外的文件（`-workspace`）；
     - 没有成功加载 `file-organizing`（`-skill`）。
-  - 以下不是人设缺陷：`-preset`、`-seeds`、`-tier`，以及人工批准或 Auto 档的 `-turn`（开场加请求的计数出错），按 ⑨ 停下；Yolo 档的 `-turn`（回合未正常完成）按非代码原因处理，用重试的预算。
+  - 以下不是人设缺陷：`-preset`、`-seeds`、`-tier`，以及人工批准或 Auto 档的 `-turn`（开场加请求的计数出错），按 ⑨ 停下；Yolo 档的 `-turn`（回合未正常完成）按非代码原因处理，用重试的预算。文件集合读取器自己的码（`office-files-observer`、`-identity`、`-order`、`-entry`）是读取环境的失败，不是人设缺陷，不占人设修正：父会话查明原因后按非代码原因在同一 SHA 上重试，用那 2 次重试；原因在读取器代码（`office-artifacts.ts`，本任务不改）时按 ⑨ 停下。
   - R、B1、B2、D 不运行。
 - ⑨ 停下回到用户的情况（不猜测、不放宽，不给预设加或减插件行）：
   - C 的车道里 `office-files` 是 broken；观察器读不到 `file-organizing` 或它不可由模型调用；`toolNames` 缺 `bash` 或任一 `job_*`，或出现 `build_docx`、`load_workspace_dependencies`、联网工具；`skills/list` 出现发布版 Office Skill。
   - ⑧ 里切档失败：`selectTier` 的等待或菜单断言不是 `office-*` 的码，`office-files.json` 的 `failure` 为 `office-scenario-failed`，且缺该档的 `office-files-<tier>-tier.png`；或判定以 `-tier`、非 Yolo 档的 `-turn` 失败。权限档机制在新任务的 Session 上不成立，回到父会话另定机制，不临场改用别的方式切档。
-  - 文件集合读取器自己的码（`office-files-observer`、`-identity`、`-order`、`-entry`）是读取环境的失败，不是人设缺陷，不占那一次人设修正；父会话先查明原因，修好后在新 ref 上重跑，仍计入预算。
   - ⑧ 因 vitest 的 900 s 期限失败（不是 `office-files-*` 的码）。
   - ⑧ 里人设或 Skill 缺陷在一次修正之后再次出现；或本 issue 另外的 2 次非代码原因重试已用完，运行仍未通过。
   - 回合中 DSH 自己往 `/data/work` 写了文件。
@@ -2275,7 +2275,7 @@ Required evidence (8.3):
   | R   | `office-round-fixture.mjs` 约 25，`.d.mts` 约 12；校对运行器删去 `settle` 的循环约 12、加导入和三行包装约 5                                                                                              | 约 55  | 约 65–80   |
   | B1  | `office-files-case.ts` 的种子、提示和建目录程序约 45；数据检查约 55；`office-agents.docker.test.ts` 的种子步骤约 26                                                                                      | 约 126 | 约 160–220 |
   | B2  | 两个判定和输入类型约 90；测试的历史与读数构造约 65，通过样例约 40，失败样例表约 85，返回值约 10                                                                                                          | 约 290 | 约 300–350 |
-  | D   | 运行器约 65，`.d.mts` 约 12；`officeSnapshot` 约 1；驱动测试（三处 `vi.mock`、`drive` 助手、三条用例）约 140                                                                                             | 约 218 | 约 260–300 |
+  | D   | 运行器约 65，`.d.mts` 约 12；`officeSnapshot` 约 1；驱动测试（三处 `vi.mock`、`drive` 助手、三条用例）约 140，`officeSnapshot` 真实函数一条约 15                                                         | 约 233 | 约 275–315 |
   | C   | `cordis.patch.yml` 约 42；`SKILL.md` 约 38；`agents.json` 约 9；`agents.test.js` 约 10；表约 14，判定测试约 4；登记约 8；Docker 表约 1；文本检查约 10；插件 README 约 25；`platform/test/README.md` 约 2 | 约 163 | 约 200–250 |
   - B2 离 400 最近，约 50 行余量。超出 400 时直接改用备用拆法（父会话已预先同意，2026-12-09）：把 `filesConfirmed` 和它的样例移到 D 之前单独的 B3，B2 只留 `filesPlan`；两者都 `Refs #797`，各跑车道。
   - D 的驱动测试按 8.1 C 的实测（`vi.mock` 加 `drive` 加两条用例 141 行）放大；多一处 `selectTier` 的 mock 和三档的读数序列。
