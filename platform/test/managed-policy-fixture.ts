@@ -53,6 +53,8 @@ export const OBSERVER_MARK = 'DSH_TEAM_MANAGED_POLICY_OBSERVATION';
 export const INVALID = 'Invalid managed policy runtime observation';
 export const API_KEY_ENV = 'DMXAPI_KEY';
 export const API_KEY_VALUE = 'test-owned-nonsecret';
+// Test-owned, not a secret: a valid instance token makes the knowledge-base host plugin available.
+const KNOWLEDGE_TOKEN = 'e'.repeat(64);
 const OBSERVER_PATH = '/data/home/profiles/web/node_modules/@dsh-team/managed-policy-observer.js';
 export const STATE_MARKER = '/data/home/dsh-team-user-state.txt';
 export const STATE_MARKER_BODY = 'keep-across-restart\n';
@@ -95,6 +97,7 @@ export const MANAGED_POLICY_EXPECTED: ManagedPolicyRuntimeExpectation = {
   presetIds: [...SHIPPED_PRESET_IDS],
   registryProbeEnabled: MIGRATION_OVERLAY_SETTINGS.registryProbeEnabled,
   retainedTools: RETAINED_TOOLS,
+  hostTools: ['knowledge_base_search', 'knowledge_base_list'],
   ...OFFICE_AGENTS,
 };
 
@@ -430,7 +433,11 @@ export async function startWeb(
       network,
       trustedHost: HOSTNAME,
       // The product's registry env for the overlay's registries (#608), not a hand copy.
-      env: { [API_KEY_ENV]: API_KEY_VALUE, ...registryEnvironment(overlay.pluginRegistries) },
+      env: {
+        [API_KEY_ENV]: API_KEY_VALUE,
+        DSH_TEAM_INSTANCE_TOKEN: KNOWLEDGE_TOKEN,
+        ...registryEnvironment(overlay.pluginRegistries),
+      },
       onStarted: browser?.onStarted,
     }),
   );

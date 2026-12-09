@@ -436,3 +436,39 @@ it.each([[['read', ...WEB]], [['read', 'web_search']]])(
     }).toThrow('Invalid managed policy runtime observation');
   },
 );
+
+// The knowledge tools are global, so every office preset inherits them. The four released presets
+// are not judged: catalog-policy forces the office bundle off and observes only those.
+const KNOWLEDGE = ['knowledge_base_search', 'knowledge_base_list'];
+const RELEASED = ['standard', 'ptc', 'minimal', 'cordis'];
+function hostToolObservation(writer: readonly string[], released: readonly string[] = KNOWLEDGE) {
+  return {
+    models: EXPECTED,
+    presets: [
+      { id: 'office-general', description: '', toolNames: ['read', ...KNOWLEDGE] },
+      { id: 'office-writer', description: '', toolNames: ['read', ...writer] },
+      ...RELEASED.map((id) => ({ id, description: '', toolNames: released })),
+    ],
+    pluginPage: PLUGIN_PAGE,
+  };
+}
+const HOST_PRESETS = { ...EXPECTED, presetIds: ['office-general', 'office-writer', ...RELEASED] };
+const HOST_EXPECTED = { ...HOST_PRESETS, hostTools: KNOWLEDGE };
+
+it('accepts the host knowledge tools on every office preset', () => {
+  assertManagedPolicyRuntime(hostToolObservation(KNOWLEDGE), HOST_EXPECTED);
+});
+
+it('rejects an office preset missing knowledge_base_list', () => {
+  expect(() => {
+    assertManagedPolicyRuntime(hostToolObservation(['knowledge_base_search']), HOST_EXPECTED);
+  }).toThrow('Invalid managed policy runtime observation');
+});
+
+it('accepts the four released presets without the host knowledge tools', () => {
+  assertManagedPolicyRuntime(hostToolObservation(KNOWLEDGE, ['bash']), HOST_EXPECTED);
+});
+
+it('accepts an office preset without the knowledge tools when no hostTools are expected', () => {
+  assertManagedPolicyRuntime(hostToolObservation([], ['bash']), HOST_PRESETS);
+});
