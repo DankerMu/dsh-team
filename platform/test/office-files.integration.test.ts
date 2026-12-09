@@ -506,7 +506,13 @@ async function drive(replies: unknown[], snapshots: Record<string, unknown>[]) {
   try {
     const failure = await runOfficeFilesScenario({
       page,
-      rpc: () => Promise.resolve({ items: [] }),
+      // `session/list` holds one Session per task opened so far, so every tier must list afresh.
+      rpc: () =>
+        Promise.resolve({
+          items: vi
+            .mocked(startOfficeTask)
+            .mock.calls.map((_, n) => ({ sessionId: `s${String(n)}` })),
+        }),
       exec: (script) => {
         scripts.push(script);
         return Promise.resolve(JSON.stringify(replies.shift()));
@@ -531,10 +537,10 @@ it('drives 人工批准, Auto, then Yolo with its confirmation, keeping every ve
   const { failure, report, scripts, evidence, page } = await drive(replies, snapshots);
 
   const shot = (name: string) => join(evidence, name);
-  const tiered = (id: string, label: string) => [
+  const tiered = (id: string, label: string, prior: Set<string>) => [
     ['startOfficeTask', 'office-files', '文件整理', evidence],
     ['typeComposer', FILES_OPENING],
-    ['boundSession', new Set(), 'office-files', `office-files-${id}-binding`],
+    ['boundSession', prior, 'office-files', `office-files-${id}-binding`],
     ['waitTurnIdle', 30000, `office-files-${id}-opening-end-idle`],
     [
       'selectTier',
@@ -557,11 +563,16 @@ it('drives 人工批准, Auto, then Yolo with its confirmation, keeping every ve
       captureSettledScreenshot,
     }),
   ).toEqual([
-    ...tiered('approval', '人工批准'),
-    ...tiered('auto-review', 'Auto'),
+    ...tiered('approval', '人工批准', new Set()),
+    ...tiered('auto-review', 'Auto', new Set(['s0'])),
     ['startOfficeTask', 'office-files', '文件整理', evidence],
     ['typeComposer', FILES_PROMPT],
-    ['boundSession', new Set(), 'office-files', 'office-files-danger-full-access-binding'],
+    [
+      'boundSession',
+      new Set(['s0', 's1']),
+      'office-files',
+      'office-files-danger-full-access-binding',
+    ],
     ['waitTurnIdle', 30000, 'office-files-danger-full-access-plan-end-idle'],
     ['captureSettledScreenshot', shot('office-files-danger-full-access-plan.png')],
     ['typeComposer', FILES_CONFIRM],
@@ -604,6 +615,28 @@ it('stops at a 人工批准 plan round that removed a copy, writing its failure 
     join(evidence, 'office-files-failure.png'),
   ]);
   expect(report).toEqual({ failure: 'office-files-workspace' });
+});
+
+it('keeps 人工批准 when Auto fails, binding Auto past the earlier Session', async () => {
+  const replies = [
+    ...WRITTEN,
+    ...Array.from({ length: 3 }, () => reading(SEEDED)),
+    reading(without('资料/2023年度工作总结-副本.txt')),
+  ];
+  const { failure, report } = await drive(replies, [
+    ...opened('approval'),
+    ...opened('auto-review'),
+  ]);
+
+  expect(failure).toBe('office-files-workspace');
+  expect(vi.mocked(boundSession as Mocked).mock.calls.map((call) => call[1])).toEqual([
+    new Set(),
+    new Set(['s0']),
+  ]);
+  expect(report).toEqual({
+    approval: { tier: 'approval', skills: ['file-organizing'], approvals: 2 },
+    failure: 'office-files-workspace',
+  });
 });
 
 it('stops before any task when the third seed reports exists', async () => {
