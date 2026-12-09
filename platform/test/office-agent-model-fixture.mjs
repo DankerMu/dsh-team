@@ -32,6 +32,7 @@ export async function officeSnapshot(
     preset: projection.values.agentPreset,
     catalog: projection.values.subagentCatalog,
     identity: projection.values.subagent,
+    tier: projection.values.permissions?.currentValue,
   };
 }
 
