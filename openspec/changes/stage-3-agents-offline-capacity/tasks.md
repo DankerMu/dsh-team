@@ -2322,7 +2322,7 @@ Review focus (8.3):
 - D：三档顺序恰为 `EXPECTED`；切档在开场回合结束之后、请求之前；请求那一轮等到提示数个回合结束；批准一律「允许一次」；种子只写一次；`office-files.json` 的键和失败形状。
 - C：插件行恰为七项、不含 `skill-office`，由 `agents.test.js` 强制；`customSkillDirs` 只指向 `skills/office-files`；人设和 `SKILL.md` 逐字、不含种子数据，写明先列计划、停下等明确答复、列计划的一轮不改动任何文件、批准不算同意；登记只有一条 `manual`；登记顺序跟清单顺序一致；验收表没有被重排。
 
-Risk packs (8.4): fixture level compact（与 issue 建议一致）。不升级的理由：不碰关键路径和平台运行时代码（`images/dsh-user/Dockerfile:124-125` 整个复制 `skills/`，新 Skill 不改镜像）；单回合运行器 `runOfficeTurnScenario`、判定助手 `presetIs`、`promptTurns`、`seededText`、`compactText`（`office-writer-oracle.ts`）、`callsNamed`、`skillLoads`、`answerText`（`native-history.ts`）、文件集合的 `READ_FILE_SET`、`diffFileSets`（`office-artifacts.ts`）和种子外壳 `textWriteScript`（`office-docx-fixture.ts`）都按符号复用。与 8.1–8.3 不同的三处都在测试环境，不在产品里，见「知识库工具」和 Decisions (8.4)：giap-vps 的模型车道没有知识库工具；「恰有四项」漏了 DSH 的全局工具 `working_directory`；现有 Docker 环境里知识库插件不可用，观察器看不到两个知识库工具。selected - 测试证据（判定的每个断言码都有失败样例；精确工具集有多一项、少一项的拒绝样例）、工具边界（第一个不挂 `tool-fs` 的预设；精确集合是新的判定方式，见 C）、共享测试环境（A 让知识库插件在 managed-policy、catalog-policy、install-dialog 三组 Docker 用例里可用）、规格偏离（见 Decisions (8.4)，三项待父会话确认）、花费（真实模型预算，一个 Session、一个回合）、Documentation（`plugins/office-agents/README.md`、`platform/test/README.md`）；not selected - 关键路径（不触及 `images/dsh-user/`、`platform/src/orchestrator/`）、平台运行时代码、`plugins/knowledge-base/`、Public API、Schema、Config、数据迁移、`.github/workflows/`、综合办公。
+Risk packs (8.4): fixture level compact（与 issue 建议一致）。不升级的理由：不碰关键路径和平台运行时代码（`images/dsh-user/Dockerfile:124-125` 整个复制 `skills/`，新 Skill 不改镜像）；单回合运行器 `runOfficeTurnScenario`、判定助手 `presetIs`、`promptTurns`、`seededText`、`compactText`（`office-writer-oracle.ts`）、`callsNamed`、`skillLoads`、`answerText`（`native-history.ts`）、文件集合的 `READ_FILE_SET`、`diffFileSets`（`office-artifacts.ts`）和种子外壳 `textWriteScript`（`office-docx-fixture.ts`）都按符号复用。与 8.1–8.3 不同的三处都在测试环境，不在产品里，见「知识库工具」和 Decisions (8.4)：giap-vps 的模型车道没有知识库工具；「恰有四项」漏了 DSH 的全局工具 `working_directory`；现有 Docker 环境里知识库插件不可用，观察器看不到两个知识库工具。selected - 测试证据（判定的每个断言码都有失败样例；精确工具集有多一项、少一项的拒绝样例）、工具边界（第一个不挂 `tool-fs` 的预设；精确集合是新的判定方式，见 C）、共享测试环境（A 让知识库插件在 managed-policy、catalog-policy、install-dialog 三组 Docker 用例里可用）、规格偏离（见 Decisions (8.4)，三项已由父会话确认）、花费（真实模型预算，一个 Session、一个回合）、Documentation（`plugins/office-agents/README.md`、`platform/test/README.md`）；not selected - 关键路径（不触及 `images/dsh-user/`、`platform/src/orchestrator/`）、平台运行时代码、`plugins/knowledge-base/`、Public API、Schema、Config、数据迁移、`.github/workflows/`、综合办公。
 Governing invariant (8.4): 新实例里 `office-knowledge`（制度与知识检索，版本 `1.0.0`）是健康、非默认的原生预设，插件行恰为 `persona`、`skill-filesystem`、`tool-skill`、`tool-present`。在知识库插件可用的实例里，它实际生效的工具恰为 `skill`、`present`、`knowledge_base_search`、`knowledge_base_list` 和 DSH 的全局工具 `working_directory`（Decisions (8.4) 的 Q2），不含文件读写、shell、后台任务、`build_docx` 和联网工具。`skills/list` 含 `citation`，不含 `office-docx`、`office-xlsx`、`office-pptx`。观察器报告它的名称、版本、启用状态和人设哈希，报告的 Skill 恰为 `citation`，判定逐项核对。员工在 giap-vps 的模型车道里手动选它，提出 `KNOWLEDGE_PROMPT`（`报销需要提交哪些材料`）。这个实例没有知识库工具（Q1），回合结束时必须同时满足：
 
 - 原生记录有一次成功的 `citation` 加载；
@@ -2472,15 +2472,15 @@ Build shape (8.4):
 
 Decisions (8.4):
 
-- 待父会话确认（括号里是推荐）：
-  - Q1，giap-vps 上「未选库」的含义（推荐 a）。事实见「知识库工具」：模型车道是 published-loopback，插件不可用，没有范围按钮，规格场景的 WHEN「把知识库范围设为全不选」在这个车道里做不到。
-    - a：giap-vps 的用例在「本轮没有知识库检索工具」的状态下问同一问题，四项判定照用（没有成功检索、加载了 `citation`、工作区不变、`未检索`）。人设和 Skill 同时覆盖「工具答复未选库」和「没有工具」两种状态。C 的 PR 描述写明这项偏离。另外建议父会话考虑：在 9.1 的本机全栈车道（network 模式，插件可用，已有 `scopeDriver.write(id, 'none', [])`）里补一条真实模型的「全不选 → `no-scope`」用例。这要改 9.1 和设计决定 `knowledge-case-placement`，不在本任务范围内。
+- 父会话决定（用户 2026-12-09 选定，三项都取 a；下面保留各选项作记录）：
+  - Q1，giap-vps 上「未选库」的含义：**取 a，并补 9.1**。事实见「知识库工具」：模型车道是 published-loopback，插件不可用，没有范围按钮，规格场景的 WHEN「把知识库范围设为全不选」在这个车道里做不到。
+    - a：giap-vps 的用例在「本轮没有知识库检索工具」的状态下问同一问题，四项判定照用（没有成功检索、加载了 `citation`、工作区不变、`未检索`）。人设和 Skill 同时覆盖「工具答复未选库」和「没有工具」两种状态。C 的 PR 描述写明这项偏离。用户决定：在 9.1 的本机全栈车道（network 模式，插件可用，已有 `scopeDriver.write(id, 'none', [])`）里补一条真实模型的「全不选 → `no-scope`」用例。改 9.1 和设计决定 `knowledge-case-placement` 随第 9 组的 fixture 做，不在本任务范围内。
     - b：只做 a，不补 9.1。代价：「全不选」时模型如何反应，没有真实模型的证明。
     - c：把模型车道改为 network 模式。测试里的平台要变成实例网桥上的容器，会触及编排器（关键路径）。不采用。
-  - Q2，「恰有四项」与 `working_directory`（推荐 a）。
-    - a：精确集合为五项，含全局的 `working_directory`，记为对规格 `spec.md:156`、`:161` 和 issue「恰为」四项的偏离。理由：它是 DSH 基础组合给所有 Session 的工具，只读或切换当前目录，不读写文件、不执行命令，不属于规格要排除的文件写入、shell、文档构造三类。另开 issue 改正规格、设计和本组的措辞，做法同 #925。
+  - Q2，「恰有四项」与 `working_directory`：**取 a**。
+    - a：精确集合为五项，含全局的 `working_directory`，记为对规格 `spec.md:156`、`:161` 和 issue「恰为」四项的偏离。理由：它是 DSH 基础组合给所有 Session 的工具，只读或切换当前目录，不读写文件、不执行命令，不属于规格要排除的文件写入、shell、文档构造三类。改正规格、设计和本组措辞的 issue 是 #944，做法同 #925。
     - b：在 `plugins/office-agents/` 新增一个模块，在预设里调用 `ctx.tools.restrict({ deny: ['working_directory'] })`。发布版里只有子 Agent 的 `toolFilter` 用过 `restrict`；它遇到未知的全局名会抛错，注册顺序没有核对过。代价：多一个模块、测试和摘要，约 80–120 行，外加一次车道。
-  - Q3，在哪里观察两个知识库工具（推荐 a）。
+  - Q3，在哪里观察两个知识库工具：**取 a**。
     - a：按「观察器环境」做 A：给 `startWeb` 加测试令牌，并加 `hostTools` 判定。代价：三组 Docker 用例的浏览器会话里会出现「知识库」面板和范围按钮。预计面板或范围按钮取库列表时请求 +3:8080，那里没有服务，得到 `unavailable`；客户端何时发这个请求没有核对，没有副作用由 A 的车道证明，否则按 ⑨ 停下。另核对过：在 Docker 里调用这个判定的只有 `acceptManaged`（经 `startWeb`）；模型车道的 `office-model` 观察器不读工具；集成测试用自己的期望和样例，不用 `MANAGED_POLICY_EXPECTED`。
     - b：不加令牌，精确集合只有 `working_directory`、`skill`、`present` 三项。代价：Docker 用例证明不了 `office-knowledge` 看得见两个知识库工具，偏离 issue 文字。Compose 车道虽然是 network 模式、插件可用，但没有逐个预设的工具读数。
 - 由本 fixture 提出，按规格和先例定：
@@ -2601,7 +2601,7 @@ Non-goals (8.4):
 
 - 「回答带来源」用例：属于 9.1 的本机全栈车道（`design.md:122`，`knowledge-case-placement`；`spec.md:211`）。Skill 的来源格式为它准备，本任务不判定来源。
 - 综合办公委派知识检索和它的委派用例（10.1–10.2，`design.md:118`、`spec.md:226`），以及停用 `office-knowledge` 后的停用路由（17.x）。规格「只跑改动的 Agent」（`spec.md:235-236`）说 `test:model office-knowledge` 运行手动用例「和它的委派用例」，后者由 10.2 登记；本任务只登记 `manual`，同 7.x、8.1–8.3。
-- 在模型车道里真正操作「全不选」，或让模型车道有知识库工具（Q1）；改 9.1（只作建议）。
+- 在模型车道里真正操作「全不选」，或让模型车道有知识库工具（Q1）；改 9.1：用户已决定补「全不选」用例，随第 9 组的 fixture 做。
 - 判定回答的实质内容：没有检索时有没有凭常识列出材料，以及措辞、格式。
 - 改 `plugins/knowledge-base/`、`instance-fixture.ts` 的上游模式、`web-startup-fixture.ts`，以及 `RETAINED_TOOLS`、`EXCLUDED_TOOLS` 的语义。
 - 改 `images/dsh-user/`、综合办公或其他九个预设；把新预设送进已有的卷（`package.json` 保持 `0.3.0`）；观察器的 `STATE_ENTRY_IDS`。
