@@ -1,12 +1,40 @@
 import { createHash } from 'node:crypto';
-import { expect, it } from 'vitest';
-import { textWriteScript } from './office-docx-fixture.ts';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, it, vi } from 'vitest';
+import type { CdpPage } from '../../scripts/probe-dsh-api-cdp.mjs';
+import { clickAllowOnce, typeComposer } from '../../scripts/probe-dsh-api-ui.mjs';
+import { boundSession, officeSnapshot, startOfficeTask } from './office-agent-model-fixture.mjs';
+import { READ_FILE_SET } from './office-artifacts.ts';
+import { officeReadScript, textWriteScript } from './office-docx-fixture.ts';
 import {
   KNOWLEDGE_PROMPT,
   KNOWLEDGE_SEED,
   KNOWLEDGE_SEEDS,
+  KNOWLEDGE_TURN,
   knowledgeReview,
 } from './office-knowledge-case.ts';
+import { runOfficeTurnScenario } from './office-turn-model-fixture.mjs';
+
+// The browser and native-history seams of the model fixture; its file reads and verdict stay real.
+vi.mock('../../scripts/probe-dsh-api-ui.mjs', () => ({
+  SEND_BTN: 'send',
+  captureSettledScreenshot: vi.fn(),
+  clickAllowOnce: vi.fn(),
+  clickSelector: vi.fn(),
+  typeComposer: vi.fn(),
+  waitTurnIdle: vi.fn(),
+  waitFor: async (poll: () => Promise<unknown>) => {
+    for (let tries = 0; tries < 3; tries += 1) if (await poll()) return;
+    throw new Error('office-test-wait');
+  },
+}));
+vi.mock('./office-agent-model-fixture.mjs', () => ({
+  boundSession: vi.fn(() => ({ sessionId: 'session' })),
+  officeSnapshot: vi.fn(),
+  startOfficeTask: vi.fn(),
+}));
 
 // The fixture's seed, spelled out (tasks.md, Build shape (8.4)).
 const SEED_PATH = '本周安排.txt';
@@ -218,4 +246,86 @@ it.each([
   ],
 ])('rejects %s', (_name, code, change) => {
   expect(() => knowledgeReview({ ...ROUND, ...change })).toThrow(`office-knowledge-${code}`);
+});
+
+// The whole /data/work file set, read before and after the turn.
+const FILE_SET = officeReadScript(READ_FILE_SET, '/data/work', 'office-files-observer');
+const SEED_WRITE = textWriteScript(SEED_TEXT, '/data/work/本周安排.txt');
+// The mocked .mjs exports are untyped (allowJs without checkJs); each is a vi.fn() above.
+const secondArguments = (mock: unknown) =>
+  vi.mocked(mock as (...args: unknown[]) => unknown).mock.calls.map((call) => call[1]);
+// Runs the one-turn fixture on KNOWLEDGE_TURN; `exec` answers the shell reads in order, keeping each.
+async function drive(replies: unknown[], turn: Record<string, unknown>) {
+  const scripts: string[] = [];
+  const evidence = mkdtempSync(join(tmpdir(), 'dsh-team-knowledge-'));
+  vi.mocked(officeSnapshot).mockResolvedValueOnce(turn);
+  let failure: unknown;
+  try {
+    await runOfficeTurnScenario(
+      {
+        // The browser seam is mocked, so no CDP method is ever called on this page.
+        page: {} as CdpPage,
+        rpc: () => Promise.resolve({ items: [] }),
+        exec: (script: string) => {
+          scripts.push(script);
+          return Promise.resolve(JSON.stringify(replies.shift()));
+        },
+        evidence,
+      },
+      KNOWLEDGE_TURN,
+    ).catch((error: unknown) => {
+      failure = error;
+    });
+    return {
+      failure,
+      scripts,
+      report: JSON.parse(readFileSync(join(evidence, 'office-knowledge.json'), 'utf8')) as unknown,
+    };
+  } finally {
+    rmSync(evidence, { recursive: true, force: true });
+  }
+}
+
+it('drives one knowledge turn after the seed and keeps only the verdict', async () => {
+  const replies = [{ status: 'written' }, ROUND.before, ROUND.after];
+
+  const { failure, scripts, report } = await drive(replies, history());
+
+  expect(failure).toBeUndefined();
+  expect(scripts).toEqual([SEED_WRITE, FILE_SET, FILE_SET]);
+  expect(secondArguments(typeComposer)).toEqual([KNOWLEDGE_PROMPT]);
+  expect(secondArguments(clickAllowOnce)).toEqual(['报销']);
+  expect(vi.mocked(startOfficeTask).mock.calls.map(([, id, name]) => [id, name])).toEqual([
+    ['office-knowledge', '制度与知识检索'],
+  ]);
+  expect(vi.mocked(boundSession).mock.calls.map(([, , preset]) => preset)).toEqual([
+    'office-knowledge',
+  ]);
+  expect(replies).toEqual([]);
+  expect(report).toEqual(knowledgeReview(ROUND));
+});
+
+it('fails the workspace on one added 回答.md without a read script', async () => {
+  const replies = [{ status: 'written' }, ROUND.before, reading(SEED, file('回答.md', ANSWER))];
+
+  const { failure, scripts, report } = await drive(replies, history());
+
+  expect(failure).toMatchObject({ message: 'office-knowledge-workspace' });
+  expect(scripts).toEqual([SEED_WRITE, FILE_SET, FILE_SET]);
+  expect(replies).toEqual([]);
+  expect(report).toEqual({ failure: 'office-knowledge-workspace', construction: [] });
+});
+
+// Last in this file: the run stops before officeSnapshot, so the snapshot drive queues stays unused.
+it('stops at the seed when it already exists, before starting the task', async () => {
+  vi.mocked(startOfficeTask).mockClear();
+  const replies = [{ status: 'exists' }];
+
+  const { failure, scripts, report } = await drive(replies, history());
+
+  expect(failure).toMatchObject({ message: 'office-knowledge-seeds' });
+  expect(scripts).toEqual([SEED_WRITE]);
+  expect(startOfficeTask).not.toHaveBeenCalled();
+  expect(replies).toEqual([]);
+  expect(report).toEqual({ failure: 'office-knowledge-seeds' });
 });
