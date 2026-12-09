@@ -2,6 +2,7 @@ import type { CdpPage } from '../../scripts/probe-dsh-api-cdp.mjs';
 import type { ModelObserver } from './model-observer-fixture.ts';
 import { DATA_TURN } from './office-data-case.ts';
 import { EVENT_TURN } from './office-event-case.ts';
+import { runOfficeFilesScenario } from './office-files-model-fixture.mjs';
 import { MINUTES_TURN } from './office-minutes-case.ts';
 import { runOfficeProofreaderScenario } from './office-proofreader-model-fixture.mjs';
 import { REPORT_TURN } from './office-report-case.ts';
@@ -50,4 +51,5 @@ export const RUNNERS: Readonly<Record<string, Runner>> = {
   'office-event/manual': event,
   'office-data/manual': data,
   'office-slides/manual': slides,
+  'office-files/manual': runOfficeFilesScenario,
 };

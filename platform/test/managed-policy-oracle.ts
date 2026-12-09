@@ -78,6 +78,7 @@ export const SHIPPED_PRESET_IDS = [
   'office-event',
   'office-data',
   'office-slides',
+  'office-files',
 ] as const;
 export const RETAINED_TOOLS = {
   standard: ['bash', 'read'],
@@ -113,6 +114,11 @@ export const RETAINED_TOOLS = {
     ...['bash', 'read', 'write', 'edit'],
     ...['job_output', 'job_list', 'job_kill', 'skill', 'present'],
   ],
+  // Files, as data without skill-office: the same nine tools.
+  'office-files': [
+    ...['bash', 'read', 'write', 'edit'],
+    ...['job_output', 'job_list', 'job_kill', 'skill', 'present'],
+  ],
 } as const;
 /**
  * Office preset id -> the Skills it must report: the observer's own copy of this table decides
@@ -127,6 +133,7 @@ export const OFFICE_SKILLS: Readonly<Record<string, readonly string[]>> = {
   'office-event': ['event-plan'],
   'office-data': ['office-xlsx'],
   'office-slides': ['office-pptx'],
+  'office-files': ['file-organizing'],
 };
 /** Preset id -> tools that must not appear, judged on every observed preset. */
 export const EXCLUDED_TOOLS: Readonly<Record<string, readonly string[]>> = {
@@ -139,6 +146,7 @@ export const EXCLUDED_TOOLS: Readonly<Record<string, readonly string[]>> = {
   // Design decision 2: no preset mounts the workspace dependency loader.
   'office-data': ['build_docx', 'load_workspace_dependencies'],
   'office-slides': ['build_docx', 'load_workspace_dependencies'],
+  'office-files': ['build_docx', 'load_workspace_dependencies'],
 };
 
 function invalid(): never {

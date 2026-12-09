@@ -72,6 +72,15 @@
       "disableable": true,
       "skillDirs": [],
       "digest": "ca583b131f25ae586e781bf38dfab37b9353be71a43df0b7b160bc95df5dfc24"
+    },
+    {
+      "id": "office-files",
+      "name": "文件整理",
+      "description": "在指定范围内分类、重命名、汇总",
+      "version": "1.0.0",
+      "disableable": true,
+      "skillDirs": ["skills/office-files"],
+      "digest": "00df62ade5fedec114cc462f3ef8286fabb0fb4c8f76903e8a32790b60a3fc64"
     }
   ]
 }

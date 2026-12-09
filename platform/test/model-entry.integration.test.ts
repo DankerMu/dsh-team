@@ -96,6 +96,8 @@ it('selects every case without ids and returns a valid selection unchanged', () 
   expect(selectModelAgents(data)).toBe(data);
   const slides = ['office-slides'];
   expect(selectModelAgents(slides)).toBe(slides);
+  const files = ['office-files'];
+  expect(selectModelAgents(files)).toBe(files);
 });
 
 it.each([[''], ['office-unknown'], ['plugins/office-agents']])(
