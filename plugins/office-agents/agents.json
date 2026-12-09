@@ -81,6 +81,15 @@
       "disableable": true,
       "skillDirs": ["skills/office-files"],
       "digest": "00df62ade5fedec114cc462f3ef8286fabb0fb4c8f76903e8a32790b60a3fc64"
+    },
+    {
+      "id": "office-knowledge",
+      "name": "制度与知识检索",
+      "description": "在选定知识库检索并给出带来源的解释",
+      "version": "1.0.0",
+      "disableable": true,
+      "skillDirs": ["skills/office-knowledge"],
+      "digest": "c30e9eec84b6548d0f08719d6bba81d25392505bb869e6c2cce057fe7c1aadca"
     }
   ]
 }

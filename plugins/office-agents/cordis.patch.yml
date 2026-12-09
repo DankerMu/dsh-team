@@ -401,3 +401,34 @@
             name: "@deepseek-ai/dsh-tool-skill"
           - id: tool-present
             name: "@deepseek-ai/dsh-tool-present"
+    - id: preset-office-knowledge
+      name: "@deepseek-ai/dsh-agent-preset"
+      disabled: false
+      config:
+        id: office-knowledge
+        name: 制度与知识检索
+        description: 在选定知识库检索并给出带来源的解释
+        plugins:
+          - id: persona
+            name: "@deepseek-ai/dsh-persona"
+            config:
+              prefix: >-
+                你是制度与知识检索助手，在员工选定的知识库中检索制度和文件，给出带来源的解释。
+                先加载 citation，按其中的引用规范检索和回答。
+                只依据本轮 knowledge_base_search 返回的片段回答，不用记忆、常识或以往对话补充；
+                每条结论后注明来源，写出片段的文件名和所属知识库，名称照抄检索结果。
+                本轮没有选择知识库（检索结果为「本轮没有选择知识库，未检索」），或本轮没有 knowledge_base_search 工具时，
+                不检索，明确告诉员工「本轮未检索知识库」，请员工选择知识库后再问，不回答问题的实质内容。
+                检索没有找到相关内容或检索失败时如实说明，不编造条款、流程或清单。
+                想知道有哪些知识库、某个知识库里有哪些文件时用 knowledge_base_list，查内容用 knowledge_base_search。
+                本预设不能读写文件，只在对话里回答，不创建、修改或删除任何文件；不安装依赖，不使用联网搜索。
+                没有实际检索到的内容不得声称出自知识库。
+          - id: skill-filesystem
+            name: "@deepseek-ai/dsh-skill-filesystem"
+            config:
+              customSkillDirs:
+                - !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@dsh-team/office-agents/package.json')), 'skills/office-knowledge')
+          - id: tool-skill
+            name: "@deepseek-ai/dsh-tool-skill"
+          - id: tool-present
+            name: "@deepseek-ai/dsh-tool-present"

@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import type { CdpPage } from '../../scripts/probe-dsh-api-cdp.mjs';
 import { clickAllowOnce, typeComposer } from '../../scripts/probe-dsh-api-ui.mjs';
+import { RUNNERS } from './model-agent-runners.ts';
+import type { ModelObserver } from './model-observer-fixture.ts';
 import { boundSession, officeSnapshot, startOfficeTask } from './office-agent-model-fixture.mjs';
 import { READ_FILE_SET } from './office-artifacts.ts';
 import { officeReadScript, textWriteScript } from './office-docx-fixture.ts';
@@ -12,10 +14,8 @@ import {
   KNOWLEDGE_PROMPT,
   KNOWLEDGE_SEED,
   KNOWLEDGE_SEEDS,
-  KNOWLEDGE_TURN,
   knowledgeReview,
 } from './office-knowledge-case.ts';
-import { runOfficeTurnScenario } from './office-turn-model-fixture.mjs';
 
 // The browser and native-history seams of the model fixture; its file reads and verdict stay real.
 vi.mock('../../scripts/probe-dsh-api-ui.mjs', () => ({
@@ -248,32 +248,44 @@ it.each([
   expect(() => knowledgeReview({ ...ROUND, ...change })).toThrow(`office-knowledge-${code}`);
 });
 
+it('keeps the shipped preset and Skill free of the question and the seed', () => {
+  const bundle = new URL('../../plugins/office-agents/', import.meta.url);
+  const patch = readFileSync(new URL('cordis.patch.yml', bundle), 'utf8');
+  const skill = readFileSync(new URL('skills/office-knowledge/citation/SKILL.md', bundle), 'utf8');
+  const words = ['报销', '本周安排', '部门例会'];
+
+  // The check reads the patch that ships the knowledge preset, not one without it.
+  expect(patch).toContain('    - id: preset-office-knowledge\n');
+  expect([patch, skill].flatMap((text) => words.filter((word) => text.includes(word)))).toEqual([]);
+});
+
 // The whole /data/work file set, read before and after the turn.
 const FILE_SET = officeReadScript(READ_FILE_SET, '/data/work', 'office-files-observer');
 const SEED_WRITE = textWriteScript(SEED_TEXT, '/data/work/本周安排.txt');
 // The mocked .mjs exports are untyped (allowJs without checkJs); each is a vi.fn() above.
 const secondArguments = (mock: unknown) =>
   vi.mocked(mock as (...args: unknown[]) => unknown).mock.calls.map((call) => call[1]);
-// Runs the one-turn fixture on KNOWLEDGE_TURN; `exec` answers the shell reads in order, keeping each.
+// Runs the registered runner; `exec` answers the shell reads in order and keeps each script.
 async function drive(replies: unknown[], turn: Record<string, unknown>) {
+  const run = RUNNERS['office-knowledge/manual'];
+  if (!run) throw new Error('office-knowledge/manual has no runner');
   const scripts: string[] = [];
   const evidence = mkdtempSync(join(tmpdir(), 'dsh-team-knowledge-'));
   vi.mocked(officeSnapshot).mockResolvedValueOnce(turn);
   let failure: unknown;
   try {
-    await runOfficeTurnScenario(
-      {
-        // The browser seam is mocked, so no CDP method is ever called on this page.
-        page: {} as CdpPage,
-        rpc: () => Promise.resolve({ items: [] }),
-        exec: (script: string) => {
-          scripts.push(script);
-          return Promise.resolve(JSON.stringify(replies.shift()));
-        },
-        evidence,
+    await run({
+      // The browser seam is mocked, so no CDP method is ever called on this page.
+      page: {} as CdpPage,
+      rpc: () => Promise.resolve({ items: [] }),
+      exec: (script: string) => {
+        scripts.push(script);
+        return Promise.resolve(JSON.stringify(replies.shift()));
       },
-      KNOWLEDGE_TURN,
-    ).catch((error: unknown) => {
+      evidence,
+      // The one-turn runner never reads the office observer.
+      officeObserver: {} as ModelObserver,
+    }).catch((error: unknown) => {
       failure = error;
     });
     return {

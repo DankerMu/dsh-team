@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   assertManagedPolicyRuntime,
   assertRuntimeRejected,
+  EXACT_TOOLS,
   EXCLUDED_TOOLS,
   OFFICE_SKILLS,
   RETAINED_TOOLS,
@@ -87,6 +88,7 @@ it('requires each office preset Skills and forbids its excluded tools by preset 
     'office-data': ['office-xlsx'],
     'office-slides': ['office-pptx'],
     'office-files': ['file-organizing'],
+    'office-knowledge': ['citation'],
   });
   expect(EXCLUDED_TOOLS).toEqual({
     'office-general': ['build_docx'],
@@ -98,6 +100,13 @@ it('requires each office preset Skills and forbids its excluded tools by preset 
     'office-data': ['build_docx', 'load_workspace_dependencies'],
     'office-slides': ['build_docx', 'load_workspace_dependencies'],
     'office-files': ['build_docx', 'load_workspace_dependencies'],
+    'office-knowledge': [],
+  });
+  expect(EXACT_TOOLS).toEqual({
+    'office-knowledge': [
+      ...['working_directory', 'knowledge_base_search', 'knowledge_base_list'],
+      ...['skill', 'present'],
+    ],
   });
   // A manifest-derived officeNames keyed off the ids would leave every office check vacuous.
   const ids = Object.keys(OFFICE_SKILLS).sort();
@@ -446,6 +455,41 @@ describe.each([
       assertManagedPolicyRuntime(row(['office-docx'], rowTools()), ROW_EXPECTED);
     }).toThrow('Invalid managed policy runtime observation');
   });
+});
+
+// The knowledge row: exactly its EXACT_TOOLS five in any order, whatever the expectation names.
+const knowledge = (skills: readonly string[], toolNames: readonly string[]) => ({
+  ...OFFICE_RUNTIME,
+  presets: officeSkills('office-knowledge', skills).presets.map((preset) => ({
+    ...preset,
+    toolNames,
+  })),
+});
+const KNOWLEDGE_TOOLS = [
+  ...['present', 'knowledge_base_list', 'skill'],
+  ...['working_directory', 'knowledge_base_search'],
+];
+const without = (tool: string) => KNOWLEDGE_TOOLS.filter((name) => name !== tool);
+
+it('accepts office-knowledge reporting citation with exactly its five tools in any order', () => {
+  expect(() => {
+    assertManagedPolicyRuntime(
+      knowledge(['citation'], KNOWLEDGE_TOOLS),
+      namedOffice('office-knowledge'),
+    );
+  }).not.toThrow();
+});
+
+it.each([
+  ['carrying read', ['citation'], [...KNOWLEDGE_TOOLS, 'read']],
+  ['carrying build_docx', ['citation'], [...KNOWLEDGE_TOOLS, 'build_docx']],
+  ['without knowledge_base_list', ['citation'], without('knowledge_base_list')],
+  ['without working_directory', ['citation'], without('working_directory')],
+  ['reporting only office-docx', ['office-docx'], KNOWLEDGE_TOOLS],
+])('rejects office-knowledge %s', (_name, skills, tools) => {
+  expect(() => {
+    assertManagedPolicyRuntime(knowledge(skills, tools), namedOffice('office-knowledge'));
+  }).toThrow('Invalid managed policy runtime observation');
 });
 
 // EXCLUDED_TOOLS binds every observed preset, whether or not officeNames names it.

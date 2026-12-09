@@ -41,6 +41,7 @@ const OFFICE_SKILLS = {
   'office-data': ['office-xlsx'],
   'office-slides': ['office-pptx'],
   'office-files': ['file-organizing'],
+  'office-knowledge': ['citation'],
 };
 // Catalog rows whose loader state is reported (#409): the office presets, the forced-on knowledge
 // base and the overlay's required inserts.
