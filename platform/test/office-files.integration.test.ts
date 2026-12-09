@@ -231,6 +231,11 @@ it.each<[string, string, Partial<Round>, typeof APPROVAL?]>([
   ['a 整理计划.md written', 'workspace', after([...SEEDED, file('整理计划.md', '计划\n')])],
   ['培训通知.txt removed', 'workspace', after(without('培训通知.txt'))],
   [
+    '资料/2024年会议纪要.txt rewritten in place',
+    'workspace',
+    after([...without('资料/2024年会议纪要.txt'), file('资料/2024年会议纪要.txt', '改\n')]),
+  ],
+  [
     `an answer without ${REVISED}`,
     'plan',
     history([OPENING, turn(2, FILES_PROMPT, listed(NAMES.filter((name) => name !== REVISED)))]),
