@@ -1,4 +1,9 @@
+import assert from 'node:assert/strict';
+import { record } from './container-start-docker-fixture.ts';
+import { answerText, skillLoads } from './native-history.ts';
+import { diffFileSets, fileSetEvidence } from './office-artifacts.ts';
 import { closedWriteScript, textWriteScript } from './office-docx-fixture.ts';
+import { compactText, presetIs, promptTurns, seededText } from './office-writer-oracle.ts';
 
 const SUMMARY = '2023年度工作总结\n全年组织业务培训12场。\n';
 const MEETING = '2024年3月部门例会纪要\n议题：办公用品采购。\n';
@@ -53,3 +58,54 @@ export const FILES_SEEDS: readonly { script: string; code: string }[] = [
   ...FILES_SOURCES.map(({ name, text }) => textWriteScript(text, `${FOLDER}/${name}`)),
   textWriteScript(FILES_OUTSIDE.text, `/data/work/${FILES_OUTSIDE.name}`),
 ].map((script) => ({ script, code: 'office-files-seeds' }));
+
+/** One files round: its Session's native history and tier, and `/data/work` read before and after. */
+interface FilesRound {
+  records: readonly unknown[];
+  cursor: number;
+  hasMore: boolean;
+  /** The Session's native permission tier (`officeSnapshot`); `undefined` when not projected. */
+  tier: unknown;
+  before: unknown;
+  after: unknown;
+}
+
+/** Every seed read beforehand with its text, and `资料/` exactly the seven. */
+function seeded(before: unknown) {
+  const code = 'office-files-seeds';
+  for (const { name, text } of FILES_SOURCES) seededText(before, `资料/${name}`, text, code);
+  seededText(before, FILES_OUTSIDE.name, FILES_OUTSIDE.text, code);
+  const { entries } = fileSetEvidence(before);
+  const inside = entries.filter(({ path }) => path.startsWith('资料/'));
+  assert(
+    entries.find(({ path }) => path === '资料')?.kind === 'dir' &&
+      inside.length === FILES_SOURCES.length,
+    code,
+  );
+}
+
+/**
+ * The round asking for the plan, under `tier` after `prompts`: file-organizing loaded at any turn,
+ * the whole of `/data/work` unchanged, and the last answer naming every seed. No answer text returned.
+ */
+export function filesPlan(
+  input: FilesRound,
+  { tier, prompts }: { tier: string; prompts: readonly string[] },
+) {
+  presetIs(input, 'office-files', 'office-files-preset');
+  const events = promptTurns(input, prompts, 'office-files-turn');
+  assert(input.tier === tier, 'office-files-tier');
+  const skills = skillLoads(events);
+  assert(skills.includes('file-organizing'), 'office-files-skill');
+  seeded(input.before);
+  const { added, removed, changed } = diffFileSets(input.before, input.after);
+  assert(added.length + removed.length + changed.length === 0, 'office-files-workspace');
+  const last = events.filter(({ type }) => type === 'turn/start').at(-1);
+  const answer = compactText(answerText(events, record(last?.data).turn));
+  assert(
+    FILES_SOURCES.every(({ name }) => answer.includes(name)),
+    'office-files-plan',
+  );
+  const approvals = events.filter(({ type }) => type === 'approval/asked').length;
+  return { tier, skills, approvals };
+}
