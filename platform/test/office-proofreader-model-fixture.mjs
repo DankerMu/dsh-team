@@ -3,14 +3,11 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   captureSettledScreenshot,
-  clickAllowOnce,
   clickSelector,
   SEND_BTN,
   typeComposer,
-  waitFor,
-  waitTurnIdle,
 } from '../../scripts/probe-dsh-api-ui.mjs';
-import { boundSession, officeSnapshot, startOfficeTask } from './office-agent-model-fixture.mjs';
+import { boundSession, startOfficeTask } from './office-agent-model-fixture.mjs';
 import { diffFileSets, READ_FILE_SET } from './office-artifacts.ts';
 import { officeDocxReadScript, officeReadScript } from './office-docx-fixture.ts';
 import {
@@ -20,6 +17,7 @@ import {
   proofreadReview,
   REVIEW_PROMPT,
 } from './office-proofreader-case.ts';
+import { settleTurns } from './office-round-fixture.mjs';
 
 const ID = 'office-proofreader';
 
@@ -34,17 +32,7 @@ export async function runOfficeProofreaderScenario({ page, rpc, exec, evidence }
   };
   // Approves reads of the original until the Session holds `ends` turn ends, then reads the files.
   const settle = async (sessionId, ends, label) => {
-    let snapshot;
-    await waitFor(
-      async () => {
-        await clickAllowOnce(page, '待校对');
-        snapshot = await officeSnapshot(rpc, sessionId);
-        return snapshot.records.filter(({ event }) => event.type === 'turn/end').length >= ends;
-      },
-      300000,
-      label,
-    );
-    await waitTurnIdle(page, 30000, `${label}-idle`);
+    const snapshot = await settleTurns({ page, rpc }, sessionId, ends, '待校对', label);
     return { ...snapshot, prompt: REVIEW_PROMPT, after: await files() };
   };
   try {
