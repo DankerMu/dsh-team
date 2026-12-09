@@ -2351,7 +2351,7 @@ Build shape (8.4):
   - `ManagedPolicyRuntimeExpectation` 加可选的 `hostTools`。`MANAGED_POLICY_EXPECTED` 设为 `['knowledge_base_search', 'knowledge_base_list']`；catalog-policy、install-dialog 和 restart 的期望都由它展开而来，因此一并带上。
   - 判定：每个被观察到、且 `id` 在 `OFFICE_SKILLS` 里的预设，`toolNames` 都含 `hostTools` 的每一项。这证明规格「所有预设都可见」（`spec.md:34`），也就是 C 的精确集合所依赖的前提。不要求四个 DSH 发布版预设：catalog-policy 强制关闭办公 bundle 后只剩它们，这条判定对它们不适用。
 - 精确工具集（C）：`managed-policy-oracle.ts` 新增 `EXACT_TOOLS`，只有一行：`'office-knowledge': ['working_directory', 'knowledge_base_search', 'knowledge_base_list', 'skill', 'present']`。`matchesExpectedPreset` 增加一项：有这一行时，`toolNames` 排序后与它排序后逐项相等。
-  - `RETAINED_TOOLS`、`EXCLUDED_TOOLS` 不为 `office-knowledge` 加行：「包含」和「不包含」表达不了「恰为」，有了精确集合也就不需要。现有的无联网检查照旧适用。
+  - `EXCLUDED_TOOLS` 加空行 `'office-knowledge': []`（先例 `'office-writer': []`）：`office-preset-oracle.integration.test.ts:103-105` 要求它的键集合与 `OFFICE_SKILLS` 的键集合相等，这条守卫不改。空行不参与判定，「恰为」由 `EXACT_TOOLS` 负责。`RETAINED_TOOLS` 不加行：「包含」表达不了「恰为」。现有的无联网检查照旧适用。
   - 这一行只在知识库插件可用的环境里成立；所有调用这个判定的 Docker 用例都经过 `startWeb`，A 之后都带令牌。
 - Skill：项目 Skill `citation`，放在 `skills/office-knowledge/citation/SKILL.md`。清单 `skillDirs` 为 `['skills/office-knowledge']`，`OFFICE_SKILLS` 为 `['citation']`。依据：分析给这个 Agent 列的 Skill 只有「引用规范」（`docs/DSH_Enterprise_Architecture_Analysis.md:270`），规格要求 Skills 与分析一致（`spec.md:36`）。这与 issue 文字和设计决定 4 一致，没有偏离。`office-agents.docker.test.ts` 的 `skills/list` 规则不改：新行不含三个发布版名字，落入「三者都不含」的分支。
 - 提示与种子（B），都在新模块 `platform/test/office-knowledge-case.ts` 里：
@@ -2383,7 +2383,7 @@ Build shape (8.4):
   - 每个 PR 各跑自己的 giap-vps 车道；任何一个超过 400 行就停下报告，不加豁免标签。
 - A「观察器看见宿主层知识库工具」：见「观察器环境」。样例放在 `managed-policy-oracle.integration.test.ts`。
 - B「知识检索判定」：`office-knowledge-case.ts` 导出 `KNOWLEDGE_PROMPT`、`KNOWLEDGE_SEED`、`KNOWLEDGE_SEEDS`、`knowledgeReview`。配对测试 `platform/test/office-knowledge.integration.test.ts` 包含数据检查和判定样例。历史和读数构造照 `office-slides.integration.test.ts` 的写法在本文件里自写；失败样例用 `it.each` 表。
-- D「知识检索用例的运行」：在 `office-knowledge-case.ts` 加 `KNOWLEDGE_TURN`（见「运行器」），在 `office-knowledge.integration.test.ts` 加驱动测试。驱动测试照 `office-slides` 的写法 mock 浏览器和原生历史两处接缝，文件读数和判定保持真实：
+- D「知识检索用例的运行」：在 `office-knowledge-case.ts` 加 `KNOWLEDGE_TURN`（见「运行器」），在 `office-knowledge.integration.test.ts` 加驱动测试。驱动测试 mock 浏览器和原生历史两处接缝（mock 的写法照 `office-slides.integration.test.ts`），文件读数和判定保持真实。`drive` 直接调用 `runOfficeTurnScenario(io, KNOWLEDGE_TURN)`：`RUNNERS['office-knowledge/manual']` 到 C 才登记，照抄 `office-slides` 的 `drive` 会抛 `has no runner`（先例：`office-minutes.integration.test.ts:289`）。
   - 成功一条：容器脚本恰为 `KNOWLEDGE_SEEDS[0].script`，加两次 `officeReadScript(READ_FILE_SET, '/data/work', 'office-files-observer')`，共三条。`typeComposer` 的参数恰为 `[KNOWLEDGE_PROMPT]`，`clickAllowOnce` 的标记都是 `报销`。`startOfficeTask` 收到 `office-knowledge`、`制度与知识检索`，`boundSession` 收到 `office-knowledge`。读数全部用完，`office-knowledge.json` 等于判定的返回值。
   - 失败一条：事后恰好多出 `回答.md`，以 `office-knowledge-workspace` 失败。容器脚本仍是三条（`read` 不产生脚本），`office-knowledge.json` 恰为 `{ failure: 'office-knowledge-workspace', construction: [] }`。
   - 失败一条：种子报告 `exists`，以 `office-knowledge-seeds` 失败，没有调用 `startOfficeTask`。
@@ -2444,15 +2444,16 @@ Build shape (8.4):
   - 各表加一行：
     - 观察器和判定的 `OFFICE_SKILLS` 加 `'office-knowledge': ['citation']`；
     - `SHIPPED_PRESET_IDS` 加 `'office-knowledge'`；
-    - `EXACT_TOOLS` 见「精确工具集」；
+    - `EXACT_TOOLS` 和 `EXCLUDED_TOOLS` 的空行见「精确工具集」；
     - `office-agents.docker.test.ts` 的表加 `['office-knowledge', '制度与知识检索', ['citation']]`。
   - `agents.test.js` 加一条 `it('gives office-knowledge its own Skill directory, skill loading and delivery only: no files, shell, jobs or build_docx', …)`：插件行 `id` 依次恰为四项。
   - `office-preset-oracle.integration.test.ts`：
-    - 三张表的字面量相等断言补上新行，另加 `EXACT_TOOLS` 的字面量相等。
+    - `OFFICE_SKILLS`、`EXCLUDED_TOOLS` 两个字面量相等断言各补一行，另加 `EXACT_TOOLS` 的字面量相等。`:103-105` 的键集合守卫不改。
     - 新增 `office-knowledge` 的样例。接受：五项按任意顺序出现，且只报告 `citation`。拒绝：多 `read`；多 `build_docx`；缺 `knowledge_base_list`；缺 `working_directory`；只报告 `office-docx`。
   - 用例登记：
     - `MODEL_AGENT_CASES` 在 `office-files` 之后加 `'office-knowledge': [{ case: 'manual', phase: 'office-knowledge-manual' }]`，冻结写法相同；
     - `RUNNERS` 加 `'office-knowledge/manual'`，即 `(io) => runOfficeTurnScenario(io, KNOWLEDGE_TURN)`；
+    - D 的 `drive` 改为经 `RUNNERS['office-knowledge/manual']` 调用（写法同 `office-slides.integration.test.ts:202-204`），登记接错时驱动测试失败；
     - `model-entry.integration.test.ts`：`selectModelAgents(['office-knowledge'])` 原样返回。
   - 文本检查放在 `office-knowledge.integration.test.ts`：`cordis.patch.yml` 含 `    - id: preset-office-knowledge\n`；它和 `SKILL.md` 都不含 `报销`、`本周安排`、`部门例会`。
   - `plugins/office-agents/README.md`：
@@ -2481,7 +2482,7 @@ Decisions (8.4):
     - a：精确集合为五项，含全局的 `working_directory`，记为对规格 `spec.md:156`、`:161` 和 issue「恰为」四项的偏离。理由：它是 DSH 基础组合给所有 Session 的工具，只读或切换当前目录，不读写文件、不执行命令，不属于规格要排除的文件写入、shell、文档构造三类。改正规格、设计和本组措辞的 issue 是 #944，做法同 #925。
     - b：在 `plugins/office-agents/` 新增一个模块，在预设里调用 `ctx.tools.restrict({ deny: ['working_directory'] })`。发布版里只有子 Agent 的 `toolFilter` 用过 `restrict`；它遇到未知的全局名会抛错，注册顺序没有核对过。代价：多一个模块、测试和摘要，约 80–120 行，外加一次车道。
   - Q3，在哪里观察两个知识库工具：**取 a**。
-    - a：按「观察器环境」做 A：给 `startWeb` 加测试令牌，并加 `hostTools` 判定。代价：三组 Docker 用例的浏览器会话里会出现「知识库」面板和范围按钮。预计面板或范围按钮取库列表时请求 +3:8080，那里没有服务，得到 `unavailable`；客户端何时发这个请求没有核对，没有副作用由 A 的车道证明，否则按 ⑨ 停下。另核对过：在 Docker 里调用这个判定的只有 `acceptManaged`（经 `startWeb`）；模型车道的 `office-model` 观察器不读工具；集成测试用自己的期望和样例，不用 `MANAGED_POLICY_EXPECTED`。
+    - a：按「观察器环境」做 A：给 `startWeb` 加测试令牌，并加 `hostTools` 判定。代价：三组 Docker 用例的浏览器会话里会出现「知识库」面板和范围按钮。已核对：客户端只在知识库页面挂载和范围弹层打开时请求 `api/knowledge-base.datasets`（`plugins/knowledge-base/client.js:680`、`:801`），侧栏图标和输入框旁的范围按钮本身不发请求；宿主端启动时不请求 +3:8080，只在工具调用或路由命中时才请求。三组用例都不打开这两处；install-dialog 的出网闸门只看 DNS 和 53、80、443 端口（`install-dialog-fixture.ts:160-165`），8080 不在其中。最终仍由 A 的车道证明，失败按 ⑨ 停下。另核对过：在 Docker 里调用这个判定的只有 `acceptManaged`（经 `startWeb`）；模型车道的 `office-model` 观察器不读工具；集成测试用自己的期望和样例，不用 `MANAGED_POLICY_EXPECTED`。
     - b：不加令牌，精确集合只有 `working_directory`、`skill`、`present` 三项。代价：Docker 用例证明不了 `office-knowledge` 看得见两个知识库工具，偏离 issue 文字。Compose 车道虽然是 network 模式、插件可用，但没有逐个预设的工具读数。
 - 由本 fixture 提出，按规格和先例定：
   - 一条种子：理由见「提示与种子」。
@@ -2525,10 +2526,11 @@ Required evidence (8.4):
   - 变异：`KNOWLEDGE_TURN` 的 `seeds` 为空（脚本少一条）；`read` 改为 `officeXlsxReadScript`（「`回答.md`」一条多一条脚本）；批准标记改为 `''`；`name` 写错。
 - ③′ C：`pnpm test` 退出 0，含 `agents.test.js`。
   - 红：`digest` 用占位值时，消息点名 `office-knowledge digest`；插件行检查在 C 之前找不到预设。
-  - `pnpm test:integration platform/test/model-entry.integration.test.ts platform/test/office-preset-oracle.integration.test.ts platform/test/office-knowledge.integration.test.ts` 通过。新行在 C 之前都是红：选择原样返回；精确集合的样例；四张表的字面量相等；观察器的 `OFFICE_SKILLS` 逐行相同；文本检查。
+  - `pnpm test:integration platform/test/model-entry.integration.test.ts platform/test/office-preset-oracle.integration.test.ts platform/test/office-knowledge.integration.test.ts` 通过。新行在 C 之前都是红：选择原样返回；精确集合的样例；`OFFICE_SKILLS`、`EXCLUDED_TOOLS`、`EXACT_TOOLS` 的字面量相等；观察器的 `OFFICE_SKILLS` 逐行相同；文本检查。
   - `pnpm lint:pr origin/main HEAD` 退出 0：新增 Agent，九个旧 Agent 的摘要不变。
 - ④ C 的变异：一次性、不提交，各跑对应的测试命令，红输出贴进 PR。
   - `RUNNERS` 缺 `office-knowledge/manual`；
+  - `RUNNERS['office-knowledge/manual']` 改指别的 turn，例如 `SLIDES_TURN`（驱动测试失败）；
   - `EXACT_TOOLS` 的行缺 `working_directory`，或判定改为「包含」（多 `read` 的样例通过）；
   - 插件行多一行 `tool-fs`；`customSkillDirs` 为空；
   - 人设或 `SKILL.md` 写进 `报销`。
