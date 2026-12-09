@@ -347,6 +347,11 @@ it.each<[string, string, Partial<Round>]>([
   ['a seed missing beforehand', 'seeds', { before: reading(without('资料/2022年设备清单.txt')) }],
   ['培训通知.txt removed', 'workspace', after(minus('培训通知.txt'))],
   [
+    '培训通知.txt rewritten in place',
+    'workspace',
+    after([...minus('培训通知.txt'), file('培训通知.txt', '改\n')]),
+  ],
+  [
     'an organize.py left in /data/work',
     'workspace',
     after([...ORGANIZED, file('organize.py', '\n')]),
