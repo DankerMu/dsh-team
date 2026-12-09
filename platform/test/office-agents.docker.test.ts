@@ -58,6 +58,7 @@ it('binds fresh Sessions to every healthy office preset with general as the nati
           ['office-event', '会务与活动方案', ['event-plan']],
           ['office-data', '表格与数据分析', ['office-xlsx']],
           ['office-slides', '演示文稿', ['office-pptx']],
+          ['office-files', '文件整理', ['file-organizing']],
         ] as const) {
           const office = presets.find((preset) => preset.id === id);
           expect(office).toMatchObject({ id, name, isDefault: id === 'office-general' });

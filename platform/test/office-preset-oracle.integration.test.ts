@@ -69,6 +69,10 @@ it('retains the shipped tool expectations except the agent-scoped subagent tool'
       ...['bash', 'read', 'write', 'edit'],
       ...['job_output', 'job_list', 'job_kill', 'skill', 'present'],
     ],
+    'office-files': [
+      ...['bash', 'read', 'write', 'edit'],
+      ...['job_output', 'job_list', 'job_kill', 'skill', 'present'],
+    ],
   });
 });
 
@@ -82,6 +86,7 @@ it('requires each office preset Skills and forbids its excluded tools by preset 
     'office-event': ['event-plan'],
     'office-data': ['office-xlsx'],
     'office-slides': ['office-pptx'],
+    'office-files': ['file-organizing'],
   });
   expect(EXCLUDED_TOOLS).toEqual({
     'office-general': ['build_docx'],
@@ -92,6 +97,7 @@ it('requires each office preset Skills and forbids its excluded tools by preset 
     'office-event': ['bash', 'job_output', 'job_list', 'job_kill'],
     'office-data': ['build_docx', 'load_workspace_dependencies'],
     'office-slides': ['build_docx', 'load_workspace_dependencies'],
+    'office-files': ['build_docx', 'load_workspace_dependencies'],
   });
   // A manifest-derived officeNames keyed off the ids would leave every office check vacuous.
   const ids = Object.keys(OFFICE_SKILLS).sort();
@@ -400,11 +406,12 @@ it('rejects office-event without build_docx', () => {
   }).toThrow('Invalid managed policy runtime observation');
 });
 
-// The data and slides rows: their one released Skill only, bash and the three job tools required,
+// The data, slides and files rows: their one Skill only, bash and the three job tools required,
 // build_docx and the workspace dependency loader excluded.
 describe.each([
   ['office-data', 'office-xlsx'],
   ['office-slides', 'office-pptx'],
+  ['office-files', 'file-organizing'],
 ] as const)('%s', (id, skill) => {
   const row = (skills: readonly string[], toolNames: readonly string[]) => ({
     ...OFFICE_RUNTIME,

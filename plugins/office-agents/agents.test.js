@@ -185,6 +185,15 @@ describe('cordis.patch.yml presets', () => {
       expect(skills?.config?.customSkillDirs, `${id} customSkillDirs`).toEqual([]);
     },
   );
+
+  it('gives office-files files, shell, jobs and its own Skill directory only: no skill-office', () => {
+    const ids = presetOf('office-files').config.plugins.map((row) => row.id);
+
+    expect(ids, 'office-files plugin rows').toEqual([
+      ...['persona', 'tool-fs', 'tool-bash', 'tool-jobs'],
+      ...['skill-filesystem', 'tool-skill', 'tool-present'],
+    ]);
+  });
 });
 
 describe('agents.json', () => {

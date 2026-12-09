@@ -123,6 +123,20 @@ it('creates 资料 through the closed shell, then each source, then the outside 
   expect(String(program)).toContain('except FileExistsError:');
 });
 
+it('keeps the shipped preset and Skill free of the seeds: no 资料, seed name or seed year', () => {
+  const bundle = new URL('../../plugins/office-agents/', import.meta.url);
+  const patch = readFileSync(new URL('cordis.patch.yml', bundle), 'utf8');
+  const skill = readFileSync(
+    new URL('skills/office-files/file-organizing/SKILL.md', bundle),
+    'utf8',
+  );
+  const seeds = ['资料', ...names, FILES_OUTSIDE.name, '2022', '2023', '2024'];
+
+  // The check reads the patch that ships the files preset, not one without it.
+  expect(patch).toContain('    - id: preset-office-files\n');
+  expect([patch, skill].flatMap((text) => seeds.filter((seed) => text.includes(seed)))).toEqual([]);
+});
+
 interface Entry {
   path: string;
   kind: string;

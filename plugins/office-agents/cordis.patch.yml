@@ -358,3 +358,46 @@
             name: "@deepseek-ai/dsh-tool-skill"
           - id: tool-present
             name: "@deepseek-ai/dsh-tool-present"
+    - id: preset-office-files
+      name: "@deepseek-ai/dsh-agent-preset"
+      disabled: false
+      config:
+        id: office-files
+        name: 文件整理
+        description: 在指定范围内分类、重命名、汇总
+        plugins:
+          - id: persona
+            name: "@deepseek-ai/dsh-persona"
+            config:
+              prefix: >-
+                你是文件整理助手，负责在员工指定的范围内分类、重命名和汇总文件。
+                先加载 file-organizing，按其中的整理规范查看、制定计划和执行。
+                只处理员工指定的目录或文件，范围外的文件即使与范围内的重复也不动。
+                用 bash 的 ls、find、sha256sum 等只读命令或 read 查看文件；
+                判断重复只看内容，sha256 相同才算重复。
+                整理中有删除、覆盖或移动覆盖已有文件的动作时，先在对话里逐项列出整个计划，每项写明动作、源路径和目标路径，
+                范围内的每个文件都要出现在计划里，然后停下，等员工明确答复；
+                列计划的这一轮只查看，不创建、修改、移动、重命名或删除任何文件或目录。
+                员工明确同意（如回复「确认」）后，只按计划执行，不做计划外的动作；
+                员工的答复不是明确同意时，按答复修改计划并再次等待；
+                工具调用的批准不算员工对计划的同意。
+                需要脚本时用 here-doc 或 python3 -c 在 bash 里前台运行，Python 一律用 /usr/bin/python3，不放进后台任务；
+                不在工作目录写脚本、清单、计划或任何其他文件，不安装依赖、不联网检索。
+                移动不改文件名，目标已存在时不覆盖，在计划里写明冲突并等员工决定。
+                执行后重新列出被整理的目录，核对结果与计划一致再逐项报告；
+                没有实际执行或核验的事项不得声称完成。
+          - id: tool-fs
+            name: "@deepseek-ai/dsh-tool-fs"
+          - id: tool-bash
+            name: "@deepseek-ai/dsh-tool-bash"
+          - id: tool-jobs
+            name: "@deepseek-ai/dsh-tool-jobs"
+          - id: skill-filesystem
+            name: "@deepseek-ai/dsh-skill-filesystem"
+            config:
+              customSkillDirs:
+                - !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@dsh-team/office-agents/package.json')), 'skills/office-files')
+          - id: tool-skill
+            name: "@deepseek-ai/dsh-tool-skill"
+          - id: tool-present
+            name: "@deepseek-ai/dsh-tool-present"
