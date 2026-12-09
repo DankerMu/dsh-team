@@ -70,9 +70,9 @@ it('binds fresh Sessions to every healthy office preset with general as the nati
           if (!Array.isArray(catalog.skills)) throw new Error('Missing native skill catalog');
           const names = catalog.skills.map((skill: unknown) => record(skill).name);
           expect(names).toEqual(expect.arrayContaining([...skills]));
-          // A row listing office-docx or office-xlsx mounts skill-office, which registers both;
-          // without that row neither released skill may reach the Session.
-          const released = ['office-docx', 'office-xlsx'];
+          // A row listing office-docx, office-xlsx or office-pptx mounts skill-office, which
+          // registers all three; without that row none of them may reach the Session.
+          const released = ['office-docx', 'office-xlsx', 'office-pptx'];
           if (released.some((skill) => (skills as readonly string[]).includes(skill)))
             expect(names).toEqual(expect.arrayContaining(released));
           else for (const skill of released) expect(names).not.toContain(skill);
