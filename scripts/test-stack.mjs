@@ -24,6 +24,7 @@ import {
 import { groupSettlesAfterClose } from './trusted-docker-record.mjs';
 
 const BODY_LIMIT = 65_536;
+const CASE = 'office-knowledge';
 
 /**
  * @typedef {import('./test-stack-prerequisites.mjs').StackFacts} StackFacts
@@ -31,6 +32,7 @@ const BODY_LIMIT = 65_536;
  * @typedef {{code: number | null, signal: NodeJS.Signals | null, settled: boolean}} CaseOutcome
  * @typedef {import('../platform/test/docker-command.ts').DockerCommands} DockerCommands
  * @typedef {{
+ *   args?: readonly string[],
  *   env: NodeJS.ProcessEnv, platform: string, arch: string, repositoryRoot: string,
  *   dockerCommands: (repositoryRoot: string, config: string) => DockerCommands,
  *   probeVersion: (ragflowUrl: string) => Promise<VersionFact>,
@@ -154,6 +156,29 @@ async function assess(options, commands) {
   return assessment;
 }
 
+/**
+ * The case selection, read before any resource: no argument or exactly `office-knowledge`, the
+ * latter with a non-blank DMXAPI_KEY. Unselected, the case processes never see that key.
+ * @param {StackRun} options
+ * @returns {NodeJS.ProcessEnv | undefined} the case processes' environment; undefined if refused
+ */
+function caseEnvironment({ args = [], env, stderr }) {
+  const selected = args.length === 1 && args[0] === CASE;
+  if (args.length > 0 && !selected) {
+    stderr(`test:stack usage: pnpm test:stack [${CASE}]\n`);
+    return undefined;
+  }
+  if (!selected) {
+    const unselected = { ...env };
+    delete unselected.DMXAPI_KEY;
+    delete unselected.DSH_TEAM_STACK_CASE;
+    return unselected;
+  }
+  if ((env.DMXAPI_KEY ?? '').trim() !== '') return { ...env, DSH_TEAM_STACK_CASE: CASE };
+  stderr(`test:stack prerequisite failed: DMXAPI_KEY is required for the ${CASE} case\n`);
+  return undefined;
+}
+
 /** @param {Omit<CaseOutcome, 'settled'>} outcome */
 function caseStatus({ code, signal }) {
   if (code !== null) return code;
@@ -204,6 +229,8 @@ function requireEmptyInventory(commands, entries, failures) {
  * @returns {Promise<number>} process exit status
  */
 export async function runTestStack(options) {
+  const caseEnv = caseEnvironment(options);
+  if (caseEnv === undefined) return 1;
   const runDir = await mkdtemp(join(tmpdir(), 'dsh-team-stack-'));
   const journal = join(runDir, 'cleanup.journal');
   await mkdir(join(runDir, 'docker-config'), { mode: 0o700 });
@@ -222,7 +249,7 @@ export async function runTestStack(options) {
   let outcome;
   try {
     outcome = await options.spawnCases(
-      { ...options.env, DSH_TEAM_CI_RESOURCE_JOURNAL: journal },
+      { ...caseEnv, DSH_TEAM_CI_RESOURCE_JOURNAL: journal },
       options.repositoryRoot,
     );
   } catch {
@@ -315,6 +342,7 @@ if (
 ) {
   const repositoryRoot = fileURLToPath(new URL('../', import.meta.url));
   process.exitCode = await runTestStack({
+    args: process.argv.slice(2),
     env: process.env,
     platform: platform(),
     arch: arch(),
