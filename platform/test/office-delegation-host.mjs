@@ -182,9 +182,9 @@ function protocol(ctx) {
     return { ...directive, prompt: [{ type: 'text', text: token }] };
   }
   /**
-   * Host-direct child creation. The office-writer default belongs to the `subagent` tool, so
-   * writer children name their preset explicitly; caller delivery keeps any settlement notice
-   * from waking the parent after its owned turn.
+   * Host-direct child creation. Like a `subagent` call, which has no default preset, writer
+   * children name their preset explicitly; caller delivery keeps any settlement notice from
+   * waking the parent after its owned turn.
    */
   async function start(parent, prompt, signal, { provider = 'spawn', agentPreset } = {}) {
     const activation = await ctx.subagents.startActivation({
@@ -541,8 +541,9 @@ async function siblingIsolation(ctx, parent, fixture, report) {
 }
 
 /**
- * Children not created through the `subagent` tool get no office-writer default: a spawn child
- * joins its parent's preset (every 0.2.1 in-process child is continuable), a fork inherits it.
+ * A child that names no preset, as a `subagent` call omitting `agent_preset` would request: a
+ * spawn child joins its parent's preset (every 0.2.1 in-process child is continuable), a fork
+ * inherits it.
  */
 async function exclusions(ctx, parent, fixture, report) {
   const standard = await create(ctx, 'standard');

@@ -21,18 +21,18 @@ available; explicitly selected presets and existing user volumes are preserved.
 
 ## Presets
 
-| Preset               | Name           | Tools                                                                                   | Skills                            | Skill directory             |
-| -------------------- | -------------- | --------------------------------------------------------------------------------------- | --------------------------------- | --------------------------- |
-| `office-general`     | 综合办公       | file operations, shell, native job controls, skill loading, file delivery, `subagent`   | `office-docx`, `official-writing` | `skills/shared`             |
-| `office-writer`      | 公文与材料写作 | file operations, shell, native job controls, `build_docx`, skill loading, file delivery | `office-docx`, `official-writing` | `skills/shared`             |
-| `office-proofreader` | 材料校对       | file operations, shell, skill loading, file delivery                                    | `office-docx`, `proofreading`     | `skills/office-proofreader` |
-| `office-minutes`     | 会议纪要       | file operations, `build_docx`, skill loading, file delivery                             | `minutes-template`                | `skills/office-minutes`     |
-| `office-report`      | 工作总结与报告 | file operations, `build_docx`, skill loading, file delivery                             | `office-docx`, `report-structure` | `skills/office-report`      |
-| `office-event`       | 会务与活动方案 | file operations, `build_docx`, skill loading, file delivery                             | `event-plan`                      | `skills/office-event`       |
-| `office-data`        | 表格与数据分析 | file operations, shell, native job controls, skill loading, file delivery               | `office-xlsx`                     | （无）                      |
-| `office-slides`      | 演示文稿       | file operations, shell, native job controls, skill loading, file delivery               | `office-pptx`                     | （无）                      |
-| `office-files`       | 文件整理       | file operations, shell, native job controls, skill loading, file delivery               | `file-organizing`                 | `skills/office-files`       |
-| `office-knowledge`   | 制度与知识检索 | skill loading, file delivery (plus the host knowledge tools)                            | `citation`                        | `skills/office-knowledge`   |
+| Preset               | Name           | Tools                                                                                                                    | Skills                            | Skill directory             |
+| -------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------ | --------------------------------- | --------------------------- |
+| `office-general`     | 综合办公       | file operations, shell, native job controls, skill loading, file delivery, `subagent`, `send_message`, `interrupt_agent` | `office-docx`, `official-writing` | `skills/shared`             |
+| `office-writer`      | 公文与材料写作 | file operations, shell, native job controls, `build_docx`, skill loading, file delivery                                  | `office-docx`, `official-writing` | `skills/shared`             |
+| `office-proofreader` | 材料校对       | file operations, shell, skill loading, file delivery                                                                     | `office-docx`, `proofreading`     | `skills/office-proofreader` |
+| `office-minutes`     | 会议纪要       | file operations, `build_docx`, skill loading, file delivery                                                              | `minutes-template`                | `skills/office-minutes`     |
+| `office-report`      | 工作总结与报告 | file operations, `build_docx`, skill loading, file delivery                                                              | `office-docx`, `report-structure` | `skills/office-report`      |
+| `office-event`       | 会务与活动方案 | file operations, `build_docx`, skill loading, file delivery                                                              | `event-plan`                      | `skills/office-event`       |
+| `office-data`        | 表格与数据分析 | file operations, shell, native job controls, skill loading, file delivery                                                | `office-xlsx`                     | （无）                      |
+| `office-slides`      | 演示文稿       | file operations, shell, native job controls, skill loading, file delivery                                                | `office-pptx`                     | （无）                      |
+| `office-files`       | 文件整理       | file operations, shell, native job controls, skill loading, file delivery                                                | `file-organizing`                 | `skills/office-files`       |
+| `office-knowledge`   | 制度与知识检索 | skill loading, file delivery (plus the host knowledge tools)                                                             | `citation`                        | `skills/office-knowledge`   |
 
 General's `subagent` uses the native spawn provider. No preset declares web
 search/fetch. Runtime schemas—not a second hand-maintained tool catalog—are the
@@ -267,8 +267,9 @@ only the cases registered for `office-writer` in `scripts/model-agents.mjs`:
 the manual writer case and the delegated case, which is registered under the
 delegated-to `office-writer`. With an Agent id the workspace and permission
 checks do not run. One successful run covers both rows. Each specialist Agent's
-row is selected by its own id: `pnpm test:model office-proofreader` runs only
-its manual case.
+row is selected by its own id: `pnpm test:model office-proofreader` runs its
+manual case, then the same task delegated by 综合办公; `pnpm test:model
+office-general` runs only 综合办公's own manual file task.
 Parent facts/drafts and later parent edits remain allowed; the delegated task
 does not certify independent content authorship or rendered page layout.
 
@@ -285,7 +286,8 @@ Real runs retain sanitized native facts, artifact checks and screenshots under
 `.run/issue82/model-<runId>/`, including `office-docx.json`,
 `office-delegation.json`, `office-proofreader.json`, `office-minutes.json`,
 `office-report.json`, `office-event.json`, `office-data.json`, `office-slides.json`,
-`office-files.json`, `office-knowledge.json` and `browser-health.json`.
+`office-files.json`, `office-knowledge.json`, one `<id>-delegated.json` per
+specialist delegated by 综合办公, `office-general.json` and `browser-health.json`.
 Successful acceptance needs every selected scenario result, zero browser errors and owned-resource cleanup—not
 merely the existence of an evidence directory. Trusted CI additionally requires
 the approved source-SHA invocation channel and independent retirement; do not
