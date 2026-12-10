@@ -463,6 +463,12 @@ it.each<[string, readonly Event[], string]>([
     'office-files-relay',
   ],
   [
+    // DSH reuses call IDs: the delegation's earlier result must not answer the relay.
+    'an unanswered send_message reusing the delegation call ID',
+    [call(3, 'delegate', 'send_message', { agent_id: 'child', message: FILES_CONFIRM })],
+    'office-files-relay',
+  ],
+  [
     'two send_message calls',
     [
       ...RELAY,

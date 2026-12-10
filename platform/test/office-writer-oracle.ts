@@ -141,7 +141,8 @@ export function presetIs(input: HistoryRecords, preset: string, code: string) {
 
 /**
  * The complete history of exactly these prompts' turns, each completed. Prompt `i` is a message of
- * source kind `sources[i]` (every one `user` by default); messages of other kinds are not counted.
+ * source kind `sources[i]` (every one `user` by default); `user` messages always count, messages of
+ * kinds outside `sources` do not.
  */
 export function promptTurns(
   input: HistoryRecords,
@@ -152,7 +153,9 @@ export function promptTurns(
   const events = historyEvents(input);
   const of = (type: string) => events.filter((event) => event.type === type);
   const said = of('user/message')
-    .filter((event) => sources.includes(String(record(record(event.data).source).kind)))
+    .filter((event) =>
+      ['user', ...sources].includes(String(record(record(event.data).source).kind)),
+    )
     .map((event, index) => {
       const { content, source } = record(event.data);
       return (

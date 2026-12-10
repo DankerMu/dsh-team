@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { record } from './container-start-docker-fixture.ts';
-import { callsNamed, resultOf } from './native-history.ts';
+import { callsNamed } from './native-history.ts';
 import { diffFileSets, fileSetEvidence, READ_FILE_SET } from './office-artifacts.ts';
 import { closedWriteScript, officeReadScript, textWriteScript } from './office-docx-fixture.ts';
 import {
@@ -115,19 +115,27 @@ export function filesRelay(parent: DelegationParent, childId: string) {
   const events = historyEvents(parent);
   const relays = callsNamed(events, 'send_message');
   assert(relays.length === 1, 'office-files-relay');
-  const data = record(record(relays[0]).data);
+  const relay = record(relays[0]);
+  const data = record(relay.data);
   let args: Record<string, unknown> = {};
   try {
     args = record(JSON.parse(String(data.arguments)));
   } catch {
     assert.fail('office-files-relay');
   }
-  const answered = resultOf(events, data.callId);
+  // DSH keeps call IDs not unique: the result answers the call in its own turn, after it.
+  const answered = events.find(
+    (event) =>
+      event.type === 'tool/result' &&
+      record(event.data).turn === data.turn &&
+      record(record(event.data).message).toolCallId === data.callId &&
+      Number(event.seq) > Number(relay.seq),
+  );
   assert(
     args.agent_id === childId &&
       typeof args.message === 'string' &&
       answered !== undefined &&
-      !answered.isError,
+      record(record(answered.data).message).isError !== true,
     'office-files-relay',
   );
   const tools = events.filter((event) => event.type === 'tool/call');
