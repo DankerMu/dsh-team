@@ -67,12 +67,6 @@ it.each([
     KEY,
     MODEL_SELECTION_MESSAGES.duplicateAgent,
   ],
-  [
-    'an Agent without a registered case',
-    ['office-general'],
-    KEY,
-    MODEL_SELECTION_MESSAGES.noAgentCase,
-  ],
   ['an unknown Agent id without a credential', ['office-unknown'], {}, MISSING_KEY],
 ])('rejects %s before provisioning', (_, ids, env, message) => {
   expect(withoutProvisioning(model, ['model', ...ids], env)).toBe(`${message}\n`);
@@ -100,6 +94,8 @@ it('selects every case without ids and returns a valid selection unchanged', () 
   expect(selectModelAgents(files)).toBe(files);
   const knowledge = ['office-knowledge'];
   expect(selectModelAgents(knowledge)).toBe(knowledge);
+  const general = ['office-general'];
+  expect(selectModelAgents(general)).toBe(general);
 });
 
 it.each([[''], ['office-unknown'], ['plugins/office-agents']])(
@@ -143,6 +139,31 @@ it('registers runners for exactly the registered cases of manifest Agents', () =
   const { agents } = JSON.parse(readFileSync(manifest, 'utf8')) as { agents: { id: string }[] };
   const ids = agents.map((agent) => agent.id);
   for (const id of Object.keys(MODEL_AGENT_CASES)) expect(ids).toContain(id);
+});
+
+it('runs nineteen cases: each specialist manual then delegated, office-general manual last', () => {
+  const cases = Object.entries(MODEL_AGENT_CASES).flatMap(([id, entries]) =>
+    entries.map((entry) => [`${id}/${entry.case}`, entry.phase]),
+  );
+
+  expect(cases).toEqual([
+    ['office-writer/manual', 'office-writer-docx'],
+    ['office-writer/delegated', 'office-general-delegation'],
+    ...[
+      'proofreader',
+      'minutes',
+      'report',
+      'event',
+      'data',
+      'slides',
+      'files',
+      'knowledge',
+    ].flatMap((name) => [
+      [`office-${name}/manual`, `office-${name}-manual`],
+      [`office-${name}/delegated`, `office-${name}-delegated`],
+    ]),
+    ['office-general/manual', 'office-general-manual'],
+  ]);
 });
 
 const SHA = 'a'.repeat(40);

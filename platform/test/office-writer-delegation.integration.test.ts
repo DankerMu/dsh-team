@@ -46,7 +46,11 @@ const PARENT_EVENTS = [
       turn: 1,
       callId: 'delegate',
       name: 'subagent',
-      arguments: JSON.stringify({ description: '通知', prompt: DELEGATED_PROMPT }),
+      arguments: JSON.stringify({
+        description: '通知',
+        prompt: DELEGATED_PROMPT,
+        agent_preset: 'office-writer',
+      }),
     },
   },
   // DSH 0.2.1 delegates every in-process child as continuable.
@@ -173,7 +177,11 @@ it.each([
     index: 3,
     data: {
       ...PARENT_EVENTS[3]?.data,
-      arguments: JSON.stringify({ prompt: PROMPT, description: '通知' }),
+      arguments: JSON.stringify({
+        prompt: PROMPT,
+        description: '通知',
+        agent_preset: 'office-writer',
+      }),
     },
   },
   { index: 4, data: { childId: 'another-child', mode: 'continuable', label: '通知' } },
@@ -207,6 +215,44 @@ it.each([
   expect(() =>
     officeTurnEvidence({ ...DELEGATED_TURN, delegation: { ...DELEGATION, parent } }),
   ).toThrow();
+});
+
+const CALL = PARENT_EVENTS[3] ?? { type: 'tool/call', data: {} };
+const withPreset = (preset?: string) => ({
+  ...CALL,
+  data: {
+    ...CALL.data,
+    arguments: JSON.stringify({
+      description: '通知',
+      prompt: DELEGATED_PROMPT,
+      agent_preset: preset,
+    }),
+  },
+});
+it.each([
+  ['omits agent_preset', [withPreset()], 'office-delegation-preset'],
+  [
+    'names office-general as agent_preset',
+    [withPreset('office-general')],
+    'office-delegation-preset',
+  ],
+  ['calls subagent twice in its first turn', [CALL, CALL], 'office-delegation-call'],
+  [
+    'lists the child in two catalog events',
+    [CALL, PARENT_EVENTS[4]],
+    'office-delegation-membership',
+  ],
+])('rejects a parent that %s with exactly that code', (_name, replaced, code) => {
+  const events = [...PARENT_EVENTS.slice(0, 3), ...replaced, ...PARENT_EVENTS.slice(4)];
+  const parent = {
+    ...DELEGATION.parent,
+    cursor: events.length - 1,
+    records: events.map((event, seq) => ({ event: { seq, ...event } })),
+  };
+
+  expect(() =>
+    officeTurnEvidence({ ...DELEGATED_TURN, delegation: { ...DELEGATION, parent } }),
+  ).toThrow(new RegExp(`^${code}$`));
 });
 
 it('binds structured construction to its receipt and boundary artifact without retaining text', () => {
@@ -462,7 +508,11 @@ it('allows parent-supplied complete prose before genuine structured writer const
             ...event,
             data: {
               ...event.data,
-              arguments: JSON.stringify({ description: '通知', prompt: suppliedPrompt }),
+              arguments: JSON.stringify({
+                description: '通知',
+                prompt: suppliedPrompt,
+                agent_preset: 'office-writer',
+              }),
             },
           }
         : event,

@@ -12,6 +12,7 @@ import {
   waitTurnIdle,
 } from '../../scripts/probe-dsh-api-ui.mjs';
 import { boundSession, officeSnapshot, startOfficeTask } from './office-agent-model-fixture.mjs';
+import { skillLoads } from './native-history.ts';
 import { officeDocxReadScript } from './office-docx-fixture.ts';
 import { officeDocxEvidence, officeTurnEvidence } from './office-writer-oracle.ts';
 
@@ -186,6 +187,12 @@ export async function runOfficeWriterScenario({ page, rpc, exec, evidence, mode,
       };
     }
     report.turn = officeTurnEvidence(snapshot);
+    // The delegated writer child loads the shared official-writing Skill (spec: Skill 加载调用).
+    if (delegated)
+      assert(
+        skillLoads(snapshot.records.map(({ event }) => event)).includes('official-writing'),
+        'office-writer-skill',
+      );
     await waitTurnIdle(page, 30000, 'office-browser-turn-idle');
     report.docx = officeDocxEvidence(await observe(), notice);
     await captureSettledScreenshot(page, join(evidence, `${prefix}-completed.png`));
