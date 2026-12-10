@@ -179,6 +179,8 @@ export interface PanelNeedles {
   readonly instanceToken: string;
   /** The platform's `<instance +3 address>:<port>`, the authority of the overlay's platformUrl. */
   readonly platformUrl: string;
+  /** The real model's key, only in a session against one (#799); reported like the others. */
+  readonly modelApiKey?: string;
 }
 
 const NEEDLE_KINDS = ['ragflowApiKey', 'ragflowBaseUrl', 'instanceToken', 'platformUrl'] as const;
@@ -269,6 +271,9 @@ export function resourceScan(base: string, needles: PanelNeedles) {
     if (kind === 'panel-route') found.panelRoutes++;
     for (const needle of NEEDLE_KINDS)
       if (body.includes(needles[needle])) matches.push(`${needle} ${path}`);
+    const { modelApiKey } = needles;
+    if (modelApiKey !== undefined && body.includes(modelApiKey))
+      matches.push(`modelApiKey ${path}`);
   };
   return {
     onResponse: (response: ScannedResponse) => {
