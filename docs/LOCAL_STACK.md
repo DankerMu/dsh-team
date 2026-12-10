@@ -4,7 +4,7 @@
 
 它是**本机功能证据通道**：
 - 浏览器是仓库钉定的 Playwright Chromium，不是 VPS 上的隔离 CfT 浏览器，不提供隔离证据。
-- 对话模型是测试自有的确定性 provider，不调用外部模型。
+- 对话模型是测试自有的确定性 provider，不调用外部模型；唯一的例外是显式选中的 `pnpm test:stack office-knowledge`（第 5 节），它只跑一条真实开发模型的用例。
 - arm64 上的结果不代表 amd64 生产环境。
 
 giap-vps 上 `pnpm test:docker` 与 `pnpm test:deploy` 的门禁不变，本机通道不替代它们，也不是 CI 必需检查。
@@ -145,6 +145,34 @@ pnpm test:stack
    10. 排空并拆除部署、释放锁之后，再读一次种子快照，要求与开始时相同；6 个 `ragflow-rc2-*` 容器的 ID、状态与数据卷不变；`ragflow-cpu` 的 `StartedAt` 和重启次数会变（`docker start` 把重启次数清零），其他 5 个容器的 `StartedAt` 和重启次数不变。
 3. 截图保存在 `reports/stack/<runId>/`。
 4. 结束后，按账本精确退休本次创建的容器、网络、卷和镜像，固定名平台先排空再删除。
+
+**选中运行 `office-knowledge`（真实模型）：**
+
+```bash
+pnpm test:stack office-knowledge
+```
+
+- 命令只接受零个或一个参数，唯一合法的参数是 `office-knowledge`。其他参数或多于一个参数是用法错误：打印 `test:stack usage: pnpm test:stack [office-knowledge]`，以非零状态退出。
+- 需要环境变量 `DMXAPI_KEY`（只从环境读取，不写进私有配置文件或命令参数）。缺失或只有空白时打印 `test:stack prerequisite failed: DMXAPI_KEY is required for the office-knowledge case`，以非零状态退出。用法和密钥这两项检查都在创建运行目录、任何容器、网络、卷和浏览器之前。
+- 之后照常检查第 1 节的前提、构建镜像、拉起平台，然后只跑这一条用例：不跑上面第 2 步的 4–9 小步（确定性车道），由用例自己保存模型配置和 RAGFlow 配置，也不停 `ragflow-cpu`；第 10 小步照常。同一个员工实例里有两个回合，都用预设「制度与知识检索」（`office-knowledge`）和模型 `deepseek-v4.1-flash`：
+  1. 「带来源」：范围只选 `dsh-team-seed-policies`，提问「在琥珀报销台报销需要上传哪些材料」。证明检索成功、片段只来自该库，回答里每一处「来源：」后的文件名都在检索返回的片段来源里，且至少有一处。
+  2. 「全不选」：范围为空。证明没有成功的检索，回答说明本轮未检索。
+
+  每个回合发出提示之前，stderr 先写一行 `office-knowledge prompt sent <回合名>`。
+- 花费：
+  - 真实模型：每次运行两个回合，从第一行 `office-knowledge prompt sent` 起算一次运行。
+  - 检索：「全不选」回合的检索在插件里返回 `no-scope`，不到 RAGFlow；「带来源」回合的每次检索都花 RAGFlow 测试栈的 embedding 额度，次数由模型决定，正常 1–2 次。一个回合超过 5 次时判定失败，但已经发生的检索拦不住。
+- 证据：
+  - 两份判定 `reports/stack/<runId>/office-knowledge-source.json` 和 `office-knowledge-none.json`；
+  - 四张截图 `office-knowledge-source-scope.png`、`office-knowledge-source-answer.png`、`office-knowledge-none-scope.png`、`office-knowledge-none-answer.png`；
+  - 用例打印的 `stackEvidence.officeKnowledge` 行。
+
+  收尾时要求种子快照不变、Document Server 的卷已退休、6 个 `ragflow-rc2-*` 容器连同 `ragflow-cpu` 的 `StartedAt` 和重启次数都不变，浏览器没有控制台错误、页面错误、失败请求和对外请求。
+- 不选时，驱动从传给用例进程的环境里删掉 `DMXAPI_KEY` 和内部选择变量 `DSH_TEAM_STACK_CASE`，模型请求只能到确定性 provider。
+- 密钥会出现在：父进程和用例进程的环境、保存模型配置的回环请求体、`$TMPDIR/dsh-team-test-docker-*/platform-data/platform.db`、员工实例容器的环境变量 `DSH_TEAM_MODEL_API_KEY`。平台日志会脱敏。后两处的清除办法不同：
+  - 实例容器由账本退休删除。进程组未结算或清理失败时账本保留，容器在按账本退休之前仍带着密钥。
+  - `platform.db` 所在的私有目录不归账本管，由用例自己的收尾删除。用例正常结束（失败也一样）时它被删掉；运行被强杀、`test-stack.mjs` 把 SIGINT/SIGTERM 转发给进程组，或 vitest 超时，都不会执行这段收尾，这时即使账本退休成功、运行目录已删，`platform.db` 仍留在 `$TMPDIR/dsh-team-test-docker-*` 里。
+  - 两种情况都按下面「清理规则」的手工恢复步骤处理：退休账本列出的容器，并删除 `dsh-team-test-docker-*` 私有目录（第 4 步）。
 
 **清理规则：**
 - 资源都使用 `dsh-team` 前缀，并在创建之前写进账本，每条账本记录带着该资源的所有权标签：
