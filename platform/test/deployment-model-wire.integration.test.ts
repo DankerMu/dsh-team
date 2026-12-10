@@ -339,6 +339,7 @@ const subagentCall = {
     arguments: JSON.stringify({
       description: '检索知识库',
       prompt: `${DELEGATION.childMarker} 请调用 knowledge_base_search 检索：${DELEGATION.question}`,
+      agent_preset: 'office-writer',
     }),
   },
 };

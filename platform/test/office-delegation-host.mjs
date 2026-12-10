@@ -363,25 +363,20 @@ async function coldRead(ctx, parent, childId) {
 }
 
 /**
- * The office-writer default and the refusal of any other preset belong to the `subagent` tool
- * itself, so they are proven through a real model-issued call, not a host-direct start.
+ * The explicit office-writer preset and the refusal of a preset outside the allowed list belong
+ * to the `subagent` tool itself, so they are proven through a real model-issued call, not a
+ * host-direct start.
  */
 async function successfulChild(ctx, parent, fixture, report) {
   const held = fixture.task('hold');
   const refused = fixture.task();
+  const delegate = (description, task, preset) => ({
+    name: 'subagent',
+    arguments: { description, prompt: task.prompt[0].text, agent_preset: preset },
+  });
   const parentTask = fixture.task('complete', [
-    {
-      name: 'subagent',
-      arguments: { description: 'Owned writer default', prompt: held.prompt[0].text },
-    },
-    {
-      name: 'subagent',
-      arguments: {
-        description: 'Owned refused preset',
-        prompt: refused.prompt[0].text,
-        agent_preset: 'office-general',
-      },
-    },
+    delegate('Owned explicit writer', held, 'office-writer'),
+    delegate('Owned refused preset', refused, 'office-general'),
   ]);
   const created = [];
   const stop = ctx.on('agent/created', ({ agent }) => {
@@ -404,7 +399,7 @@ async function successfulChild(ctx, parent, fixture, report) {
         (event) =>
           event.type === 'tool/result' && event.data.message.toolCallId === call.data.callId,
       );
-    assert.equal(JSON.parse(calls[0].data.arguments).agent_preset, undefined);
+    assert.equal(JSON.parse(calls[0].data.arguments).agent_preset, 'office-writer');
     assert.notEqual(result(calls[0]).data.message.isError, true);
     assert.equal(JSON.parse(calls[1].data.arguments).agent_preset, 'office-general');
     assert.equal(result(calls[1]).data.message.isError, true, 'another preset is refused');

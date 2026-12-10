@@ -294,7 +294,12 @@ function delegatedCall(body: object, text: string, toolResult: boolean) {
       type: 'function',
       function: {
         name: 'subagent',
-        arguments: JSON.stringify({ description: DELEGATION_TITLE, prompt }),
+        // office-general's tool-subagent row sets no default: the writer is named explicitly.
+        arguments: JSON.stringify({
+          description: DELEGATION_TITLE,
+          prompt,
+          agent_preset: 'office-writer',
+        }),
       },
     };
   }

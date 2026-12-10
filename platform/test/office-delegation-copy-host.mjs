@@ -58,6 +58,7 @@ export async function copyCounterexample(
       arguments: {
         description: 'Owned notice control',
         prompt: childTask.prompt[0].text,
+        agent_preset: 'office-writer',
       },
     },
     ...(!copied
