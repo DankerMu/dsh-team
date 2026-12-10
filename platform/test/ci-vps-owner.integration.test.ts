@@ -232,7 +232,7 @@ it.each([
     expect(result.lockTarget).toBeUndefined();
     expect(result.observation).toMatchObject({
       kind,
-      timeoutMs: 1_850_000,
+      timeoutMs: 3_050_000,
       outputLimitBytes: 16_384,
     });
     expect(result.recovery).toMatchObject({ receiptSource: 'canonical', canonicalRead: 'valid' });
