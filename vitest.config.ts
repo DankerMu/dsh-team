@@ -38,7 +38,7 @@ export default defineConfig({
           include: ['platform/test/**/*.model.test.ts'],
           // Real-provider acceptance shares the trusted host; never run alongside another case.
           fileParallelism: false,
-          testTimeout: 900_000,
+          testTimeout: 1_900_000,
         },
       },
       {

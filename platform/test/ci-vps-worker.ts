@@ -331,7 +331,7 @@ async function signingKeys(): Promise<unknown[]> {
   return keys;
 }
 
-async function awaitFinal(timeout = 1_200_000) {
+async function awaitFinal(timeout = 2_400_000) {
   const until = Date.now() + timeout;
   while (!(await exists(join(root, 'final.json'))) && Date.now() < until) await delay(500);
   return privateJson(join(root, 'final.json'));
@@ -541,7 +541,7 @@ async function watch() {
     if (await exists(join(root, 'execution.json'))) break;
     if (await exists(join(root, 'admitted.json'))) {
       const admitted = await privateJson(join(root, 'admitted.json'));
-      if (typeof admitted.startedAt !== 'number' || Date.now() > admitted.startedAt + 1_020_000)
+      if (typeof admitted.startedAt !== 'number' || Date.now() > admitted.startedAt + 2_200_000)
         break;
     } else if (Date.now() >= approved.expiresAt * 1000) break;
     await delay(500);
@@ -574,7 +574,7 @@ try {
   else if (mode === 'watch') await watch();
   else if (mode === 'await' || mode === 'await-retirement')
     process.stdout.write(
-      `${JSON.stringify(await awaitFinal(mode === 'await' ? 1_800_000 : 180_000))}\n`,
+      `${JSON.stringify(await awaitFinal(mode === 'await' ? 3_000_000 : 180_000))}\n`,
     );
   else throw new Error('Unknown VPS execution mode');
 } catch {

@@ -121,7 +121,7 @@ function parseHostReceipt(text) {
 
 function observeHost() {
   const completion = Promise.withResolvers();
-  const timeoutMs = 1_850_000;
+  const timeoutMs = 3_050_000;
   const outputLimitBytes = 16_384;
   const started = performance.now();
   const observer = spawn(
@@ -298,13 +298,13 @@ async function prepare() {
   workerReady = true;
   ssh(`cat > ${quote(`${remote}/approval.json`)}`, JSON.stringify(approved));
   const expiry =
-    new Date(Date.now() + 1_800_000).toISOString().split('.')[0].replaceAll(/[-:T]/g, '') + 'Z';
+    new Date(Date.now() + 3_000_000).toISOString().split('.')[0].replaceAll(/[-:T]/g, '') + 'Z';
   const publicKey = (await readFile(`${keyFile}.pub`, 'utf8')).trim();
   const authorization = `restrict,expiry-time="${expiry}",command="${node} ${worker} serve ${invocation}" ${publicKey}`;
   ssh(`cat > ${quote(`${remote}/authorization-line`)}`, `${authorization}\n`);
   phase = 'watcher-installation';
   ssh(
-    `systemd-run --user --unit=${quote(`dsh-team-ci-${invocation}-watch`)} --collect --property=RuntimeMaxSec=2100 --property=TimeoutStopSec=90 /usr/bin/sg docker -c ${quote(`${quote(node)} ${quote(worker)} watch ${quote(invocation)}`)}`,
+    `systemd-run --user --unit=${quote(`dsh-team-ci-${invocation}-watch`)} --collect --property=RuntimeMaxSec=3300 --property=TimeoutStopSec=90 /usr/bin/sg docker -c ${quote(`${quote(node)} ${quote(worker)} watch ${quote(invocation)}`)}`,
   );
   hostObserver = observeHost();
   phase = 'exclusive-admission';
@@ -314,7 +314,7 @@ async function prepare() {
   );
   phase = 'execution-unit';
   provision(
-    `systemd-run --user --unit=${quote(`dsh-team-ci-${invocation}-run`)} --collect --description=${quote(`dsh-team-ci:${invocation}`)} --property=RuntimeMaxSec=1800 --property=TimeoutStopSec=30 --property=KillMode=control-group /usr/bin/sg docker -c ${quote(`${quote(node)} ${quote(worker)} execute ${quote(invocation)}`)}`,
+    `systemd-run --user --unit=${quote(`dsh-team-ci-${invocation}-run`)} --collect --description=${quote(`dsh-team-ci:${invocation}`)} --property=RuntimeMaxSec=2900 --property=TimeoutStopSec=30 --property=KillMode=control-group /usr/bin/sg docker -c ${quote(`${quote(node)} ${quote(worker)} execute ${quote(invocation)}`)}`,
     approved.expiresAt,
   );
   phase = 'channel-publication';

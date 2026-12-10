@@ -146,8 +146,8 @@ import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 const originalTimeout=globalThis.setTimeout;
 if(process.env.FIXTURE_MODE==='observer-timeout') {
-  // Fixture-only clock compression for the unchanged1850s observation bound.
-  globalThis.setTimeout=(callback,ms,...args)=>originalTimeout(callback,ms===1850000?50:ms,...args);
+  // Fixture-only clock compression for the 3050s observation bound.
+  globalThis.setTimeout=(callback,ms,...args)=>originalTimeout(callback,ms===3050000?50:ms,...args);
 }
 const original = childProcess.spawn;
 childProcess.spawn = (binary, args, options) => {
