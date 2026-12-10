@@ -25,6 +25,7 @@ const OBSERVED_OFFICE_GENERAL = [
   'present',
   'bash',
   'read_image',
+  // From the tool-subagent-control row: inferred from DSH's own presets, not yet observed here.
   'send_message',
   'interrupt_agent',
 ];

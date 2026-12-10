@@ -99,7 +99,8 @@ export const RETAINED_TOOLS = {
   // so a preset lease scope without an Agent never holds it. office-delegation.docker.test.ts
   // proves the tool through real child creation. `send_message` and `interrupt_agent` come from
   // the `tool-subagent-control` row, whose `apply` registers them directly
-  // (dsh-tool-subagent-control@0.2.1-rc.2 lib/index.js:21-92) in a scope with `subagents`.
+  // (dsh-tool-subagent-control@0.2.1-rc.2 lib/index.js:21-92) in a scope with `subagents`. That a
+  // preset lease scope holds them is inferred (DSH's own presets mount the row), not yet observed.
   'office-general': [
     ...['bash', 'read', 'write', 'edit', 'skill', 'present'],
     ...['send_message', 'interrupt_agent'],
