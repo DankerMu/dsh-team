@@ -10,7 +10,7 @@ import {
 import { evaluate, physicalClick } from '../../scripts/probe-permission-ui.mjs';
 import { officeChildReady } from './office-writer-oracle.ts';
 
-const SEAT = 'button[aria-haspopup="menu"]:not([aria-label])';
+export const SEAT = 'button[aria-haspopup="menu"]:not([aria-label])';
 
 export async function officeSnapshot(
   rpc,
