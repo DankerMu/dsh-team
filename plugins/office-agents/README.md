@@ -286,8 +286,10 @@ Real runs retain sanitized native facts, artifact checks and screenshots under
 `.run/issue82/model-<runId>/`, including `office-docx.json`,
 `office-delegation.json`, `office-proofreader.json`, `office-minutes.json`,
 `office-report.json`, `office-event.json`, `office-data.json`, `office-slides.json`,
-`office-files.json`, `office-knowledge.json`, one `<id>-delegated.json` per
-specialist delegated by 综合办公, `office-general.json` and `browser-health.json`.
+`office-files.json`, `office-knowledge.json`, the delegated cases of the eight
+other specialists (`office-proofreader-delegated.json` through
+`office-knowledge-delegated.json`; the writer's delegated case keeps
+`office-delegation.json`), `office-general.json` and `browser-health.json`.
 Successful acceptance needs every selected scenario result, zero browser errors and owned-resource cleanup—not
 merely the existence of an evidence directory. Trusted CI additionally requires
 the approved source-SHA invocation channel and independent retirement; do not

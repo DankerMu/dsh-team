@@ -225,6 +225,25 @@ const UNRELAYED = filesParent([answer(3, '好的。')], { settles: false });
 const REJECTED_RELAY = filesParent([RELAY[0] ?? {}, result(3, 'relay', { isError: true })], {
   settles: false,
 });
+// DSH keeps call IDs not unique: a rejected call reusing the ID of an earlier successful one,
+// answered in an earlier step of the same turn or in an earlier turn, is still rejected.
+const REUSED_SUBAGENT = parentOf([
+  { type: 'session/create', data: {} },
+  ...turn(1, [
+    said(MINUTES_PROMPT),
+    call(1, 'c0', 'skill', { name: 'minutes-template' }),
+    result(1, 'c0'),
+    call(1, 'c0', 'subagent', ARGS),
+    result(1, 'c0', { isError: true }),
+  ]),
+]);
+const REUSED_RELAY = filesParent(
+  [
+    call(3, 'delegate', 'send_message', { agent_id: 'child', message: FILES_CONFIRM }),
+    result(3, 'delegate', { isError: true }),
+  ],
+  { settles: false },
+);
 // A fresh list per row: `drive` consumes its replies.
 const afterPlan = () => [...FILES_REPLIES(), reading(SEEDED)];
 const PLANNING = [filesChild(false)];
@@ -251,6 +270,13 @@ it.each<[string, string, unknown[], Snapshots, string]>([
     'office-delegation-call',
   ],
   [
+    'a rejected subagent call reusing the ID of an earlier successful call',
+    'office-minutes/delegated',
+    [WRITTEN, WRITTEN, reading([RECORD])],
+    { parent: [REUSED_SUBAGENT], child: [false], children: [] },
+    'office-delegation-call',
+  ],
+  [
     'a confirmation turn that ends with no send_message',
     'office-files/delegated',
     afterPlan(),
@@ -262,6 +288,13 @@ it.each<[string, string, unknown[], Snapshots, string]>([
     'office-files/delegated',
     afterPlan(),
     { parent: [PLANNED, REJECTED_RELAY], child: PLANNING },
+    'office-files-relay',
+  ],
+  [
+    'a rejected send_message reusing the delegation call ID',
+    'office-files/delegated',
+    afterPlan(),
+    { parent: [PLANNED, REUSED_RELAY], child: PLANNING },
     'office-files-relay',
   ],
   [
