@@ -50,6 +50,8 @@ import {
 } from './knowledge-panel-stack-fixture.ts';
 import type { PanelSessionEvidence } from './knowledge-panel-stack-fixture.ts';
 import { scopeScenario } from './knowledge-scope-stack-fixture.ts';
+import { sourceEvidenceLine, sourceTail, stackCase } from './knowledge-source-stack-fixture.ts';
+import type { KnowledgeSourceEvidence } from './knowledge-source-stack-fixture.ts';
 import type { ScopeEvidence } from './knowledge-scope-stack-fixture.ts';
 import { ownedList, searchAndList } from './knowledge-list-stack-fixture.ts';
 import type { SearchEvidence } from './knowledge-search-stack-fixture.ts';
@@ -187,6 +189,7 @@ interface PanelEvidence {
 
 interface ConversationEvidence {
   browser?: StackBrowserEvidence;
+  knowledge?: KnowledgeSourceEvidence;
   panel?: PanelEvidence;
   provider?: Record<string, unknown>;
   proxy?: Awaited<ReturnType<typeof proxyWhileDown>> &
@@ -613,7 +616,7 @@ async function workbenchTurn(
 async function composeScenario(
   lifecycle: UserImageLifecycle,
   timings: Timings,
-  context: { evidence: ConversationEvidence; ragflow: RagflowContext },
+  context: { evidence: ConversationEvidence; ragflow: RagflowContext; lane?: typeof converse },
 ): Promise<string> {
   const { evidence } = context;
   const { runId } = lifecycle;
@@ -687,7 +690,8 @@ async function composeScenario(
     evidence.documentServerVolumes = await documentServerVolumes(lifecycle);
     await pollHealth(fetch, base, 60_000);
     const target = { base, directory, dataDir, compose };
-    await converse(lifecycle, run, target, model, { ...context, jwt: documentServerJwt, health });
+    const lane = context.lane ?? converse;
+    await lane(lifecycle, run, target, model, { ...context, jwt: documentServerJwt, health });
   } catch (error) {
     failures.push(error);
   }
@@ -717,6 +721,7 @@ async function composeScenario(
 }
 
 it('builds both images, starts the delivered compose platform, converses through the real workbench and reads the seeded stack', async () => {
+  const selected = stackCase(process.env);
   const stack = privateStack();
   const before = await seedSnapshot(stack);
   // Before compose: the provider's forbidden strings are bound into the platform container.
@@ -742,6 +747,7 @@ it('builds both images, starts the delivered compose platform, converses through
         return composeScenario(lifecycle, timings, {
           evidence,
           ragflow: { stack, seed: before, seedIds },
+          ...selected,
         });
       },
     );
@@ -749,6 +755,11 @@ it('builds both images, starts the delivered compose platform, converses through
     await release();
   }
   expect(await seedSnapshot(stack)).toEqual(before);
+  if (selected.lane !== undefined) {
+    const knowledge = await sourceTail({ before, after: await seedSnapshot(stack) }, evidence);
+    process.stdout.write(sourceEvidenceLine(knowledge));
+    return;
+  }
   const { browser, provider, proxy, ragflow, panel, scope, search, archive, legacyPreview } =
     evidence;
   // The real image declares VOLUMEs; the fonts bind replaces only one of them.
