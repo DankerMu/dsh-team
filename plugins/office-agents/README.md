@@ -57,14 +57,18 @@ or RAGFlow integration is introduced.
 
 General's production persona distinguishes substantive writing from ordinary
 file operations: notices and materials, including short ones, go through the
-native `subagent` tool. The tool takes a short `description` and self-contained
-`prompt`; its native `agentPreset`/`allowedAgentPresets` configuration fixes the
-child to writer, so `agent_preset` may be omitted and any other value is rejected.
+native `subagent` tool. The tool takes a short `description`, a self-contained
+`prompt` and an explicit `agent_preset`; the row sets no default, so an omitted
+`agent_preset` makes the child inherit General's own preset, and a value outside
+the allowed presets is rejected.
 Include the user's facts and output path because the spawn child does not
 inherit the parent conversation. General may supply facts or drafts, then
 verifies and may edit the real artifact after child construction. Copying an
 already completed DOCX is not a substitute for the child's `build_docx` operation.
-Unavailable delegation is reported, not replaced with parent-only writing.
+When writer is not among the `agent_preset` choices, the administrator has
+disabled it: General tells the employee so, then writes with its own tools. A
+delegation that fails while writer is offered is reported, not replaced with
+parent-only writing.
 The shared `official-writing` skill preserves that boundary.
 All existing tools and skill discovery remain available, including ordinary
 file work and post-child checks. These instructions do not constitute proof of
@@ -73,19 +77,23 @@ the acceptance gate.
 
 Delegation uses only released DSH behavior; the bundle adds no selection plugin.
 General's `tool-subagent` row is configured as `{ provider: spawn, toolName:
-subagent, agentPreset: office-writer, allowedAgentPresets: [office-writer] }`.
-The released tool requires the default to be one of the allowed presets, shows
-the model a single-value `agent_preset` choice, applies writer when the argument
-is omitted and rejects every other value before a child exists. The native spawn
-provider creates the child with writer from creation: its creation header and
-`agentPreset` projection name `office-writer`, and no later
+subagent, allowedAgentPresets: [office-writer, office-proofreader, office-minutes,
+office-report, office-event, office-data, office-slides, office-files,
+office-knowledge] }`, in manifest order, with no default `agentPreset`. The
+released tool offers the model exactly these values as the `agent_preset` choice
+and rejects every other value before a child exists; an omitted argument lets the
+child inherit the parent's preset, so General's persona requires it explicitly.
+The native spawn provider creates the child with the named preset from creation:
+its creation header and `agentPreset` projection name it, and no later
 `agent-preset/selected` event rebinds it. Its parent, siblings, model route,
 workspace and managed permission tier remain independent.
 
 Delegation is asynchronous. The `subagent` call returns the child's identifier
 immediately; when the child settles, the native settlement message carries its
-closing text back to the parent. No preset declares `tool-subagent-control`
-because no `send_message` is needed to obtain the result. General's persona
+closing text back to the parent; no `send_message` is needed to obtain the
+result. General alone also mounts `tool-subagent-control`: its `send_message`
+relays the employee's confirmation to the same files child after that child
+settles with a plan, and its `interrupt_agent` stops a child. General's persona
 asks it to verify the real file after that settlement and not to claim
 completion before receiving it.
 

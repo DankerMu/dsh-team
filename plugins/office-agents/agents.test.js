@@ -142,6 +142,25 @@ describe('cordis.patch.yml presets', () => {
     expect(found, 'cordis.patch.yml anchors and aliases').toEqual([]);
   });
 
+  it('lets office-general delegate to exactly the nine specialist presets, with no default and native continuation', () => {
+    const { plugins } = presetOf('office-general').config;
+    const at = plugins.findIndex((row) => row.id === 'tool-subagent');
+    const specialists = manifest.agents
+      .map((agent) => agent.id)
+      .filter((id) => id !== 'office-general');
+
+    expect(specialists, 'the nine specialists in manifest order').toHaveLength(9);
+    expect(plugins[at]?.config, 'office-general tool-subagent config').toEqual({
+      provider: 'spawn',
+      toolName: 'subagent',
+      allowedAgentPresets: specialists,
+    });
+    expect(plugins[at + 1], 'the row right after tool-subagent').toEqual({
+      id: 'tool-subagent-control',
+      name: '@deepseek-ai/dsh-tool-subagent-control',
+    });
+  });
+
   it('gives office-minutes files, build_docx, Skills and delivery only: no bash or office-docx', () => {
     const ids = presetOf('office-minutes').config.plugins.map((row) => row.id);
 
