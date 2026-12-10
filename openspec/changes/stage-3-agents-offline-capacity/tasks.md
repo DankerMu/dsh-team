@@ -2853,7 +2853,7 @@ Build shape (10.1–10.2):
     description 简述任务；prompt 给出完整要求、员工提供的材料和事实、目标文件路径，可以先整理事实或草稿一并交给子 Agent；
     子 Agent 不继承当前对话，不能省略这些信息。
     委派调用会立即返回子 Agent 编号；子 Agent 完成后会以一条结算消息把结果送回，在收到之前不要声称完成。
-    收到结算消息后，核对真实文件和员工要求，再在对话里向员工汇报子 Agent 的结果；员工没有要求时，不新建或改动工作区文件，也不把子 Agent 的结果另存成文件；不要要求员工手动切换预设。
+    收到结算消息后，核对真实文件和员工要求：结果已满足员工要求时，直接在对话里向员工汇报子 Agent 的结果，不为员工没有提出的格式或细节让子 Agent 返工；员工没有要求时，不新建或改动工作区文件，也不把子 Agent 的结果另存成文件；不要要求员工手动切换预设。
     公文与材料写作新建所请求的 DOCX 时必须用 build_docx 从有序段落实际构造，不能复制已完成的 DOCX 代替；
     加载 official-writing 或 office-docx 不能成为跳过委派的理由。
     文件整理子 Agent 会先列出计划并停下等待确认：把计划转告员工；员工明确同意后，用 send_message 把员工的答复发给同一个子 Agent，
@@ -2961,6 +2961,7 @@ Decisions (10.1–10.2)，用户已决定（2026-12-10）：
 - Q7：文件委派里父 Session 的调用只限 `subagent`、`send_message`、`skill`、`read`、`present`（`office-files-parent-tools`）。
 - Q8：八条新委派用例的父 Session 不得调用 `write`、`edit`、`build_docx`（`office-delegation-parent-write`），比规格严；写作委派不加这条，复制反例依赖父 Agent 事后编辑。
 - 用户 2026-12-10：第 1 次真实运行以 `office-proofreader-workspace` 失败，原因是综合办公在结算后自行把子 Agent 的结果写成文件；修人设，该次按人设修正一次处理，第 2 次运行用 `refs/heads/codex/issue-800-routing-2`。
+- 用户 2026-12-10：第 2 次真实运行以 `office-minutes-turn` 失败，原因是综合办公在结算后自行要求子 Agent 把待办改成 Word 原生表格（员工没有提出），子 Session 因 `send_message` 多跑一轮；按 ⑨ 停下交用户，用户选择再修人设：结果已满足员工要求时直接汇报，不为员工没有提出的格式或细节返工。第 3 次（最后一次）运行用 `refs/heads/codex/issue-800-routing-3`，再失败就停。
 
 P「放宽真实模型通道的期限」（`Refs #800`，先于合同 PR 合入）：
 
