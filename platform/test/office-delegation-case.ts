@@ -109,7 +109,7 @@ const RELAY_TOOLS: readonly unknown[] = ['subagent', 'send_message', 'skill', 'r
 
 /**
  * The files confirmation round of the parent: exactly one successful `send_message` to `childId`
- * and no tool outside `RELAY_TOOLS`. Returns the relayed message.
+ * after the employee's confirmation, and no tool outside `RELAY_TOOLS`. Returns the relayed message.
  */
 export function filesRelay(parent: DelegationParent, childId: string) {
   const events = historyEvents(parent);
@@ -131,8 +131,14 @@ export function filesRelay(parent: DelegationParent, childId: string) {
       record(record(event.data).message).toolCallId === data.callId &&
       Number(event.seq) > Number(relay.seq),
   );
+  // The employee's confirmation is the parent's second prompt: a relay before it relays no consent.
+  const confirmation = events.filter(
+    (event) => event.type === 'user/message' && record(record(event.data).source).kind === 'user',
+  )[1];
   assert(
-    args.agent_id === childId &&
+    confirmation !== undefined &&
+      Number(relay.seq) > Number(confirmation.seq) &&
+      args.agent_id === childId &&
       typeof args.message === 'string' &&
       answered !== undefined &&
       record(record(answered.data).message).isError !== true,

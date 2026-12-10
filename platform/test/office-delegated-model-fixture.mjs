@@ -26,15 +26,32 @@ const HANDOFF = [
   ['send_message', 'office-files-relay'],
 ];
 
-/** Fails at once when the parent ended the turn of its `n`-th prompt without the handing-on call. */
+/** A `tool/result` that is no error answers `call` in its own turn, after it. */
+const accepted = (events, call) =>
+  events.some(
+    (event) =>
+      event.type === 'tool/result' &&
+      event.data.turn === call.data.turn &&
+      event.data.message?.toolCallId === call.data.callId &&
+      event.seq > call.seq &&
+      event.data.message?.isError !== true,
+  );
+
+/**
+ * Fails at once when the parent ended the turn of its `n`-th prompt without a handing-on call DSH
+ * accepted: a rejected call (a preset outside the list, a wrong Agent ID) creates or reaches no child.
+ */
 function handedOn(events, n) {
   const [tool, code] = HANDOFF[n - 1];
   const prompt = events.filter(
     (event) => event.type === 'user/message' && sourceOf(event).kind === 'user',
   )[n - 1];
   if (prompt === undefined || !endedAfter(events, prompt)) return;
+  const calls = events.filter(
+    (event) => event.type === 'tool/call' && event.data.name === tool && event.seq > prompt.seq,
+  );
   assert(
-    events.some((event) => event.type === 'tool/call' && event.data.name === tool),
+    calls.some((call) => accepted(events, call)),
     code,
   );
 }
