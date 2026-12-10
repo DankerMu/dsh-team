@@ -2770,6 +2770,340 @@ Review focus (9.1):
 Suggested fixture level: expanded - 改变综合办公对所有专业 Agent 的委派行为，属共享改动
 Minimal mergeable slice: 10.1–10.2 同一 PR（`pr-order`：路由表、白名单和委派用例同时落地并跑全部用例，拆开会让名单与用例对不上）；10.3 随后
 
+Risk packs (10.1–10.2): fixture level expanded（与 issue 建议一致）。理由：综合办公对九个专业 Agent 的委派全部改变，是 `model-budget` 规定跑全部的共享改动；去掉默认 `agentPreset` 改变了三个确定性发射方和现有写作委派用例依赖的行为；十九条真实模型用例第一次在同一个实例里连续运行，超出现有期限，由先合入的 P 放宽（Q3）。selected - Legacy compatibility（今天省略 `agent_preset` 得到写作子 Agent，改后继承父预设；依赖这一点的发射方见「已核对的事实」）、工具边界（文件整理的「原生续接」需要 `send_message`，综合办公今天没有这个工具，见 Q1）、测试证据（委派判定的每个断言码都有失败样例；确定性 Docker 用例改为显式传预设）、Canonicality（写作委派里私有的父子关系检查原地提取，九条委派共用；各 Agent 手动用例的判定原样作用于子 Session，不复制）、共享测试环境（十九条用例共用一个实例和一个 `/data/work`，见 Q2）、Resource limits（单个 `it` 900 s、worker 1020 s、job 20 min，由 P 放宽，见 Q3）、花费（不带参数的全量运行）、Documentation（两份 README 里因本 PR 变得不成立的句子）；not selected - 关键路径（不碰 `images/`、`platform/src/orchestrator/`）、Auth / permissions（`send_message` 只转发文字；子 Session 的权限档由 `plugins/permission-tiers/index.js` 的 `initializeChild` 在创建时（`source === 'startup'`）按父 Session 的档写入 `permission/preset`，此后每次写操作都按它放行；冷恢复只检查、不改写这个档；综合办公自己的档不变）、平台运行时代码、Public API、Schema、Config、数据迁移（已有卷拿不到新 bundle，`package.json` 保持 `0.3.0`，`preinstalled-version-pin`）、合同 PR 里的 `.github/workflows/`（`model.yml` 只由 P 改，P 的描述标明）。
+
+PR 顺序（用户 2026-12-10）：P「放宽真实模型通道的期限」（`Refs #800`）先合入，再合入合同 PR（`Closes #800`）。合同 PR 是一个 PR，加 `diff-limit-exempt` 标签，描述引用第 10 组的契约行「10.1–10.2 同一 PR（`pr-order`：路由表、白名单和委派用例同时落地并跑全部用例，拆开会让名单与用例对不上）」。
+
+Governing invariant (10.1–10.2):
+
+- `office-general` 的 `tool-subagent` 行恰为 `{ provider: spawn, toolName: subagent, allowedAgentPresets: [office-writer, office-proofreader, office-minutes, office-report, office-event, office-data, office-slides, office-files, office-knowledge] }`，顺序同清单，没有 `agentPreset`；紧随其后另有一行 `tool-subagent-control`。人设含：路由表；`agent_preset` 必须显式传入；停用路由规则；自己完成时沿用的三条边界。其余九个预设的行字节不变。
+- 不带参数的 `pnpm test:model` 跑十九条 Agent 用例：十条手动（新增 `office-general/manual`）和九条委派（新增八条，`office-writer/delegated` 改判定）。每条委派用例都满足：
+  - 父 Session 是 `office-general`，提示与该 Agent 手动用例的提示逐字相同；
+  - 恰有一次 `subagent` 调用，`arguments.agent_preset` 等于目标 Agent；
+  - 恰有一个原生子 Session，从第一轮起就是该预设；
+  - 该 Agent 手动用例的判定原样作用于子 Session，包括 Skill 加载，提示取父调用的 `arguments.prompt`；
+  - 八条新委派用例的父 Session 没有 `write`、`edit` 调用；写作委派保留规格允许的父 Agent 事后编辑（Q8）。
+- `pnpm test:model <id>` 跑该 Agent 的手动和委派用例；`pnpm test:model office-general` 只跑综合办公的手动用例。
+
+Build shape (10.1–10.2):
+
+- 前提：第 7、8 组全部合入，main `a239636b` 已含 #950。下文行号都按 main `a239636b`。
+- 已核对的事实（只读；DSH 包用 `npm pack <包>@0.2.1-rc.2` 取得，版本与 `images/dsh-user/Dockerfile` 的钉定一致）：
+  - `@deepseek-ai/dsh-tool-subagent` 的 `lib/index.js`：
+    - `resolve`（`:251-255`）在省略 `agent_preset` 时返回 `config.agentPreset`。没有默认值就是 `undefined`，请求里不带 `agentPreset`（`:469`），子 Agent 加入父预设，参数说明随之变为「Omit to inherit the parent agent's current preset.」（`:221`）。
+    - 名单外的值抛「`agent_preset must be one of: …`」（`:254`），工具结果为错误，不创建子 Agent。
+    - `agent_preset` 的 `enum` 恰为配置里的 `allowedAgentPresets`，顺序也相同（`:400-402`）。发布工具前对名单里每个 id 调 `readDocument`（`:227-237`）。
+    - provider 支持续接时，工具说明写着「use `send_message` … continue its conversation after it finishes」（`:384`）。
+  - `send_message` 只由 `@deepseek-ai/dsh-tool-subagent-control` 注册，同一个插件还注册 `interrupt_agent`（`lib/index.js:21-92`）。办公预设没有一个挂了它（`plugins/office-agents/README.md:87-88`）；`office-preset-oracle.integration.test.ts` 记下的 `OBSERVED_OFFICE_GENERAL` 也没有它。所以今天做不到「父经原生续接把确认交给同一个子 Session」（design 决定 5、规格「委派文件整理并在确认后由子 Session 执行」），见 Q1。
+  - `@deepseek-ai/dsh-subagent` 的 `lib/index.js`：
+    - `send_message` 投给子 Session 的是 `source.kind: 'agent-message'` 的用户消息（`createAgentMessage`，`:444-460`）。按 `sendMessage` 的说明，空闲的子 Session 收到后开始新一轮。
+    - 子 Session 结算时，父 Session 收到 `source.kind: 'subagent-settled'` 的消息（`:534`）。
+    - 子 Agent 深度上限默认为 1（`:2979`，`resolveMaxDepth`），继承综合办公的子 Agent 不能再委派。
+    - 续接走 `deliverToChild`（`:2080`）：子 Session 已结算时冷恢复，新的激活默认 `delivery: "parent"`（`:1841`）。这次回合结束后，`notifySettlement`（`:2048-2062`）再向父 Session 发一条结算消息：父空闲时排队唤醒新一轮，父在运行时插入当前回合。所以文件整理的父 Session 会收到两次结算。
+  - 判定助手：
+    - `promptTurns`（`office-writer-oracle.ts`）只数 `source.kind === 'user'` 的消息。子 Session 的第一条消息是 `user`（写作委派用例已在真实运行里通过），续接来的第二条是 `agent-message`，所以 `filesConfirmed` 不能原样用在子 Session 上。
+    - `knowledgeReview` 写死 `KNOWLEDGE_PROMPT`；`filesConfirmed` 写死 `[FILES_PROMPT, FILES_CONFIRM]`。
+    - 写作委派私有的 `childLineage`（`office-writer-oracle.ts:257`）和 `delegationEvidence`（`:295`）按写作写死：父 Session 恰有一条提示，调用在第一轮，`args.prompt === input.prompt`（`:336`），目录恰有一项（`:283`）；不看 `agent_preset`。写作的手动用例和委派用例都不检查 Skill 加载，而规格要求检查（见 Q6）。
+    - `presetIs` 要求恰有一条早于首轮的 `agent-preset/selected`。加入父预设的子 Session 没有这条记录（`office-delegation-host.mjs` 的 `assertChild` 注释和 `exclusions` 中的 `[parent, 'spawn', 'office-general']`），所以模型省略 `agent_preset` 时，子 Session 的手动判定以 `-preset` 失败，不会误判为通过。
+  - 依赖「省略即写作」的确定性发射方。本 PR 之后它们不显式传预设，就会得到综合办公子 Agent：
+    - `office-delegation-host.mjs` 的 `successfulChild`：第一次调用省略参数（`:375`），并断言它为 `undefined`（`:407`）；第二次以 `office-general` 被拒。该文件有效行已是 800，到了上限。
+    - `office-delegation-copy-host.mjs:56-61`（复制反例）。
+    - `deployment-model-wire.ts:288-299` 的 `delegatedCall`。`knowledge-search-stack-fixture.ts` 的 `delegatedSearch` 用它做本机 `pnpm test:stack` 的「委派给公文与材料写作，子 Agent 检索」。CI 和 giap-vps 车道都不跑 `test:stack`。
+    - 不受影响：`permission-browser-provider.mjs` 委派时的根 Session 是 `standard`（`permission-browser-fixture.mjs:696`）。
+  - 同一个工作区：
+    - 全部 Agent 用例在一个 `it` 里、同一个实例、同一个 `/data/work` 中依次运行（`managed-model.model.test.ts:227-237`），按 `MODEL_AGENT_CASES` 的 Agent 顺序，每个 Agent 先手动后委派。
+    - 种子用独占创建：已存在即报 `exists`，种子断言失败。判定写死产物名（`上半年.xlsx`、`年度总结.pptx`）和种子路径。
+    - 所以紧跟手动用例的委派用例一定会冲突（8.3 的 Non-goals 已预告这一点），见 Q2。
+  - 期限（P 改动前的值，完整清单见 P）：
+    - `vitest.config.ts:41` 给 model 项目的 `testTimeout` 是 900 s，作用于整个 `it`；
+    - worker 在 `admitted.startedAt + 1_020_000` 后结束执行，checkout、install、build 都算在内（`ci-vps-worker.ts:544`）；
+    - `.github/workflows/model.yml:18` 是 `timeout-minutes: 20`。
+  - 整文件禁词（#948）：八个专业 Agent 的 `*.integration.test.ts` 各有一条，扫描整个 `cordis.patch.yml`（多数另扫自己的 Skill）。新人设不得出现：
+    - `资料`、`报销`、`本周安排`、`部门例会`、`年度总结`、`一季度`、`二季度`、`上半年`、`2022`、`2023`、`2024`；
+    - 表格种子的部门名和项目名（如 `财务部`、`培训`、`设备`、`软件`、`差旅`）；
+    - 纪要和会务的事项与人名、报告的关键事实、校对的预埋错误。
+    - 下文人设已逐词核对。
+  - `model-entry.integration.test.ts:70-75` 拿 `['office-general']` 当「没有登记用例的 Agent」。本 PR 之后清单里没有这样的 Agent；`noAgentCase` 仍由同文件里临时清单 `office-absent` 的样例和 `ci-vps-owner.integration.test.ts:298` 覆盖。
+  - 文字位置：
+    - 10.1 写的「README 第 24、29 行」已过时，现在是：`README.md:61-62`（`agent_preset` may be omitted）、`:67`（Unavailable delegation…）、`:75-84`（行配置和默认行为）、`:87-88`（没有预设挂 `tool-subagent-control`）。
+    - `platform/test/README.md:41` 也写着省略即写作。
+    - 共享 Skill 与停用路由冲突的地方是 `official-writing/SKILL.md:10` 和 `:18`。`:18` 写着不以 bash/Python 生成 DOCX，而综合办公没有 `build_docx`。
+    - `managed-policy-oracle.ts:94-100` 的注释引用 `cordis.patch.yml:57-59`，改后这个行号失效。
+- 10.1 产品改动（`plugins/office-agents/`）：
+  - `tool-subagent` 行删掉 `agentPreset`，`allowedAgentPresets` 改为九项，顺序同清单。紧随其后加一行（Q1）：`- id: tool-subagent-control`，`name: "@deepseek-ai/dsh-tool-subagent-control"`。
+  - 人设，`prefix`、`suffix` 都用 `>-`，一句一行。下面是写入文件的原文，摘要按 YAML 折叠后的运行时文本算。
+
+    ```text
+    prefix:
+    你是综合办公助手。用中文理解任务，把专业任务交给对应的专业 Agent，核对并汇总真实结果。
+    读取文件、列出文件、按员工给定的内容写入文件等普通文件操作由你自己完成，不委派。
+    文档技能用于理解任务和核验产物，加载技能不改变你的综合办公职责。部署已提供 /usr/bin/python3 和 python-docx，
+    不安装依赖、不联网检索；没有实际执行或核验的事项不得声称完成。
+    suffix:
+    专业任务按下表委派，调用 subagent 时 agent_preset 必须显式写成表中的标识，不能省略：
+    office-writer（公文与材料写作）：新建或实质性改写通知、请示、说明等公文和材料，包括简单通知；
+    office-proofreader（材料校对）：检查文稿的用词、结构、格式和数据一致性；
+    office-minutes（会议纪要）：把会议记录整理成纪要；
+    office-report（工作总结与报告）：把多份材料整合成总结或汇报；
+    office-event（会务与活动方案）：会议或活动的议程、分工和执行清单；
+    office-data（表格与数据分析）：表格的整理、合并、核对、统计和出图；
+    office-slides（演示文稿）：把材料做成汇报结构和 PPTX；
+    office-files（文件整理）：在员工指定的范围内分类、归档、重命名、去重，以及删除或移动文件；
+    office-knowledge（制度与知识检索）：查询制度、规定和知识库中的内容。
+    description 简述任务；prompt 给出完整要求、员工提供的材料和事实、目标文件路径，可以先整理事实或草稿一并交给子 Agent；
+    子 Agent 不继承当前对话，不能省略这些信息。
+    委派调用会立即返回子 Agent 编号；子 Agent 完成后会以一条结算消息把结果送回，在收到之前不要声称完成。
+    收到结算消息后，核对真实文件和员工要求，再向员工汇报；不要要求员工手动切换预设。
+    公文与材料写作新建所请求的 DOCX 时必须用 build_docx 从有序段落实际构造，不能复制已完成的 DOCX 代替；
+    加载 official-writing 或 office-docx 不能成为跳过委派的理由。
+    文件整理子 Agent 会先列出计划并停下等待确认：把计划转告员工；员工明确同意后，用 send_message 把员工的答复发给同一个子 Agent，
+    由它执行；你自己不调用 bash 或写文件工具处理这些文件。
+    表中的专业 Agent 不在 subagent 的 agent_preset 可选值里，或你没有 subagent 工具，表示它已被管理员停用：
+    先告诉员工「<中文名>已被管理员停用，由综合办公直接处理」，再用自己的工具完成，并沿用它的边界：
+    删除、覆盖或移动覆盖文件前列出逐项计划，等员工明确答复后再执行；校对只列出问题，不改原文；
+    制度检索只依据检索结果回答，不写文件。
+    专业 Agent 在可选值里而委派失败（创建失败、被拒绝或被取消）时，如实报告失败，不能改为自己完成后声称已经委派。
+    ```
+
+    - 「读取、列出、按给定内容写入由你自己完成」一句，是为了让 `office-general/manual` 不被路由到 `office-files`：后者的描述里有「汇总」。
+
+  - `skills/shared/official-writing/SKILL.md`：
+    - `:10` 改为：「本 Skill 不改变当前 Agent 的预设职责。公文与材料写作可以委派时，综合办公按原生委派流程交给它完成写作任务，不能以父 Agent 独自生成、子 Agent 仅复制完整 DOCX 代替委派构造；公文与材料写作已被管理员停用时，综合办公先告诉员工再自己完成；委派失败时如实报告，不改为自己写出后声称已委派。新建所请求的 DOCX 必须实际构造，已有文档修订保留现有编辑工具。可以先提供事实、材料或草稿，也可以在子任务后核验和修正产物。以下清单供公文写作执行，也供综合办公核验真实产物；普通文件操作不因此变成公文写作任务。」
+    - `:18` 末尾加一句：「公文与材料写作已被停用、由综合办公直接处理时，用 `/usr/bin/python3` 和 `python-docx` 新建并重新打开核对。」10.1 只点名了 `:10`；不改 `:18`，停用路由下的人设和 Skill 就自相矛盾。
+  - 清单：`office-general`、`office-writer` 升为 `1.2.0`，`digest` 取 `agents.test.js` 失败消息给出的重算值。其余八个的摘要不变。
+  - `agents.test.js` 加一条 `it('lets office-general delegate to exactly the nine specialist presets, with no default and native continuation', …)`。检查 `tool-subagent` 的 `config` 恰为三个键 `provider: spawn`、`toolName: subagent`、`allowedAgentPresets`，`allowedAgentPresets` 等于清单里除 `office-general` 以外的 id、顺序同清单；另查 `tool-subagent-control` 行紧随其后、没有 `config`。
+  - README 只改因本 PR 变得不成立的句子：`:61-62`、`:67`、`:75-84`、`:87-88`。路由表说明、十个 Agent 的委派段和员工指南归 10.3。issue 的 PR Boundary 写「README 是 10.3」，而 10.1 点名了 README 的两句；以「本 PR 不留下假话」为界。
+- 10.2 用例（`platform/test/`、`scripts/model-agents.mjs`）：
+  - 工作区复位（Q2）：
+    - 新的 `WORKSPACE_RESET` 是一个 `closedWriteScript`，删掉 `/data/work` 下的每一项（不跟随链接），然后打印 `written`，失败码为 `office-workspace-reset`。
+    - 委派运行器先跑它，再写种子；`office-general/manual` 把它放在种子的第一条。
+    - 手动用例不复位，行为不变。
+  - `office-general/manual`，放在新模块 `office-delegation-case.ts`：
+    - 种子：复位；`notice.docx`、`plan.docx`（复用 `proofDocxWriteScript` 的字节，内容无关）；`notes.txt`（`textWriteScript`）。文件名只用 ASCII，排序没有歧义。
+    - 提示：`请把工作目录 /data/work 中所有 DOCX 文件的文件名（不含路径）按字母顺序每行一个写入 /data/work/清单.txt，最后一行之后换行，不改动其他文件。`
+    - `GENERAL_TURN` 经 `runOfficeTurnScenario` 运行，`id` 为 `office-general`，默认座位不点菜单。`read` 返回重读 `/data/work` 文件集合的脚本：不加读取器，判定也不读 `artifact`。
+    - 判定 `generalReview`，依次检查：
+      1. 投影预设为 `office-general`（`office-general-preset`）。不用 `presetIs`：默认座位的根 Session 有没有选择记录没有核对。
+      2. `promptTurns`（`-turn`）。
+      3. 没有 `subagent` 调用（`office-general-subagent`；不用 `-delegation`，`office-general-delegation` 已是写作委派的阶段名，`scripts/model-agents.mjs` 的 `MODEL_AGENT_CASES`）。
+      4. 三个种子都在且字节相符（`-seeds`）。
+      5. 恰好新增 `清单.txt`，没有其他变化（`-workspace`）。
+      6. `清单.txt` 的 sha256 等于两种字节之一（`-list`）：由事前读数里顶层 `.docx` 名排序后按 `\n` 连接，带或不带末尾换行。
+      - 不检查 Skill，按规格。
+  - 父 Session 判定 `delegationReview(parent, child, preset, prompts)`：把 `childLineage` 和 `delegationEvidence` 里与写作无关的血缘核心（下面第 1、2、4、5 项）原地提取并导出，写作判定改为调用这个核心。断言码沿用写作现有的码。核心里的每个断言都写成 `assert(cond, code)`，不用 `assert.equal`：Node 24 的 `assert.equal(2, 1, 'office-delegation-call')` 的消息是 `'office-delegation-call\n\n2 !== 1\n'`（本机 Node 24.13.1 实测），运行器的 `/^office-[a-z-]+$/` 会把它归为 `office-scenario-failed`。写作判定今天的三处 `assert.equal`（`office-delegation-call`、`office-delegation-membership`，以及 `delegationResult` 里的 `office-parent-completion`）一并改为 `assert`，码不变，这三个码失败时 `failure` 是码本身，不再是 `office-scenario-failed`；写作现有的部分拒绝样例只写 `toThrow()`（`office-writer-delegation.integration.test.ts`），看不出差异后缀。第 3 项的整段历史计数和第 6、7 项只用于八条新用例：写作用例只数第一轮，结束于父 Session 的第一个 `turn/end`；复制反例（`office-delegation.docker.test.ts` 的第二个 `it`）的通过分支里，父 Agent 会在子 Agent 构造之后改写产物。依次检查：
+    1. 父预设投影（`office-child-lineage`）。
+    2. 父 Session 中 `kind: 'user'` 的消息依次等于 `prompts`（`office-parent-prompt`）。
+    3. 整个历史恰有一次 `subagent` 调用（`office-delegation-call`），它的 `agent_preset === preset`（新码 `office-delegation-preset`）。
+    4. 调用结果不是错误（`office-delegation-result`）。
+    5. 恰有一个子 Session，来源 `subagent`，`parentSessionId` 对得上，`cwd` 是 `/data/work`（`office-child-lineage`）；目录恰有一项（`office-child-catalog`）；描述符的 `provider` 是 `spawn`（`office-child-descriptor`）。
+    6. 有来自该子 Session 的 `subagent-settled` 消息，其后有一个已完成的回合（新码 `office-delegation-settlement`）；父 Session 的每个回合都是 `completed`（`office-parent-completion`）。
+    7. 父 Session 没有 `write`、`edit`、`build_docx` 调用（新码 `office-delegation-parent-write`）。允许 `bash`，规格允许父 Agent 核验。
+    - 返回子 Session ID 和 `subagent` 调用的 `arguments.prompt`，不返回回答文字。
+  - 判定助手的泛化，默认参数下行为不变：
+    - `promptTurns` 增加可选参数 `sources`，默认每条都是 `'user'`；
+    - `filesConfirmed` 接受 `{ prompts, sources }`，默认值等于今天的写死值；
+    - `knowledgeReview` 改用 `input.prompt`：`runOfficeTurnScenario` 本来就传 `turn.prompt`，本机车道的「全不选」回合传的也是 `KNOWLEDGE_PROMPT`（`knowledge-source-stack-fixture.ts`），现有样例一条不改。
+  - 委派运行器：新文件 `office-delegated-model-fixture.mjs` 加 `.d.mts`，`runOfficeDelegatedScenario(io, delegated)`。`delegated` 为 `{ id, seeds, prompt, marker, read?, review, confirm? }`，单回合用例取自各自的 `*_TURN`。
+    1. 复位，写种子，读事前文件集合。
+    2. `startOfficeTask(page, 'office-general', '综合办公', evidence)`，发出提示，`boundSession(…, 'office-general', …)`。
+    3. 300 s 等待，标签 `<id>-delegated-end`。每次先 `clickAllowOnce(marker)`，再读父快照和 `session/list` 中该父 Session 的子行，多于一个就以 `office-child-ambiguous` 失败。子快照用 `officeSnapshot(…, { kind: 'subagent', … }, child)`。结束条件：子 Session 有一个回合结束，且父 Session 有来自它的结算消息和其后的回合结束。父 Session 的回合已结束、却没有 `subagent` 调用时，立即以 `office-delegation-call` 失败，不白等 300 s。
+    4. 等空闲，读事后文件集合；恰好新增一个文件时用 `read` 读它。
+    5. 先跑 `delegationReview`，再用 `{ ...子快照, prompt: arguments.prompt, before, after, artifact }` 调用 `review`。
+    6. 只有 `office-files`：
+       - 第一轮用 `filesPlan(…, { tier: 'danger-full-access', prompts: [arguments.prompt] })`；
+       - 在父 Session 发出 `FILES_CONFIRM`，等到子 Session 有两个回合结束，并且父 Session 有来自它的两条结算消息，第二条之后有回合结束，父 Session 空闲；`FILES_CONFIRM` 之后父 Session 的回合已结束、却没有 `send_message` 调用时，立即以 `office-files-relay` 失败，不白等 300 s（同 `office-delegation-call` 的快速失败）；
+       - 父 Session 恰有一次 `send_message`，`agent_id` 是该子 Session，结果不是错误（新码 `office-files-relay`）；
+       - 父 Session 的调用只限 `subagent`、`send_message`、`skill`、`read`、`present`（新码 `office-files-parent-tools`，见 Q7）；
+       - `filesConfirmed` 的 `prompts` 为 `[arguments.prompt, send_message 的 message]`，`sources` 为 `['user', 'agent-message']`。
+    7. 证据写 `<id>-delegated.json`（判定返回值或 `{ failure }`）和 `<id>-delegated-completed.png` 或 `-failure.png`。`startOfficeTask` 的 `office-general-selected.png` 会被后面的用例覆盖；可以接受，不改 `startOfficeTask`。
+  - 八条委派用例都用手动用例的原提示和原判定：
+    - `office-proofreader`：只跑校对轮，判定 `proofreadReview`，不跑批注副本轮（见 Q5）；
+    - `office-minutes`、`-report`、`-event`、`-data`、`-slides`、`-knowledge`：各自的 `*_TURN`；
+    - `office-files`：两轮，同上。
+  - 写作委派：
+    - `officeTurnEvidence` 经提取的血缘核心另查 `agent_preset === 'office-writer'`，码为 `office-delegation-preset`。复制反例的期望 `[{ copied: false, accepted: true }, { copied: true, accepted: false }]` 不变，前提是 `office-delegation-copy-host.mjs` 已显式传 `office-writer`：否则通过分支会以 `office-delegation-preset` 失败，而不是 `office-child-contribution`，测试就会抛出；
+    - `office-writer-model-fixture.mjs` 的委派分支另要求子 Session 的 `skillLoads` 含 `official-writing`（新码 `office-writer-skill`，见 Q6）；
+    - 其余（观察器、构造绑定）不变。
+  - 登记：
+    - `MODEL_AGENT_CASES` 最后加 `'office-general': [{ case: 'manual', phase: 'office-general-manual' }]`：十九条用例在同一个 `it` 里按登记顺序跑，一条抛出就跳过其后的全部（`managed-model.model.test.ts` 的用例循环），综合办公的手动用例分量最轻，放在最后。八个专业 Agent 的条目各追加 `{ case: 'delegated', phase: '<id>-delegated' }`；写作的 `office-general-delegation` 不改名。
+    - `RUNNERS` 加对应的九项。
+    - `model-entry.integration.test.ts`：`selectModelAgents(['office-general'])` 原样返回。入口层「没有登记用例的 Agent」那条样例（`withoutProvisioning(model, ['model', 'office-general'])`）删去，不另造入口层替代：入口 `verify-browser-runtime.mjs` 的 `selectModelAgents(ids)` 用写死在 `model-agents.mjs` 里的清单路径，没有可替换的入口参数；10.2 之后清单里每个 id 都有用例，入口层到不了 `noAgentCase`。为一条样例给入口加清单参数是只为测试的产品面。同一调用点的「先拒绝、后供给」由同一 `it.each` 的未知 id 和重复 id 两条入口样例继续证明；`noAgentCase` 本身由同文件的临时清单样例（`office-absent`）和 `ci-vps-owner.integration.test.ts` 的 owner 样例证明。理由写进 PR 描述。
+- 确定性用例，Docker 契约改为「必须显式传入、名单为九项」：
+  - `office-delegation-host.mjs` 的 `successfulChild`：第一次调用改为显式 `agent_preset: 'office-writer'`，`:407` 改为断言它等于 `office-writer`；第二次以 `office-general` 被拒，不变；`exclusions` 不变，它已证明不带预设的 spawn 子 Agent 加入父预设，正是省略参数时工具发出的请求（`:469`）。有效行净增不超过 0，例如两次调用合用一个局部构造函数；做不到就停下（⑨）。可选值的枚举由 `agents.test.js` 静态证明，在 Docker 里断言过滤后的名单归 11.1(c) 和 14.1。
+  - `office-delegation-copy-host.mjs` 和 `deployment-model-wire.ts` 的 `delegatedCall` 都显式传 `agent_preset: 'office-writer'`；`deployment-model-wire.integration.test.ts` 的调用形状随之改。
+  - `managed-policy-oracle.ts:94-100` 的注释改为按名称引用。
+  - `managed-policy-oracle.ts` 的 `RETAINED_TOOLS['office-general']` 加 `send_message`、`interrupt_agent`：`retainsExpectedTools` 要求保留的工具都在观察到的 `toolNames` 里，`test:docker` 里用 `MANAGED_POLICY_EXPECTED` 或 `runManagedPolicyScenario` 的用例（`managed-policy`、`user-image`、`volume-upgrade`、`office-docx`、`onlyoffice-*`、`catalog-policy`、`install-dialog`）因此真的断言它们；`test:deploy`、`test:stack`、`test:model` 不读 `RETAINED_TOOLS`。依据：`tool-subagent-control` 的 `apply` 直接 `ctx.tools.register`（`lib/index.js:21-92`），不像 `subagent` 按 Agent 安装，但它 `inject = ["tools", "subagents"]`，只在有 `subagents` 服务的 scope 里运行；`tool-subagent` 有同样的 `subagents` 依赖，`RETAINED_TOOLS` 的注释说它在预设租约 scope 里运行到「跳过直接安装」的分支。发布的 `@deepseek-ai/dsh-web-app@0.2.1-rc.2` 的 `presets/standard.patch.yml:89-90`、`ptc.patch.yml:89-90`、`cordis.patch.yml:88-89` 都挂了这一行，但仓库里没有任何记录下来的租约观察含 `send_message`，所以出现在租约 scope 只是推断。两种结果都没有观察过：若 `subagents` 服务在租约 scope 里缺失，使 `office-general` 成为 broken 而不只是缺工具，就按 ⑨ 的「Docker 车道里 `office-general` 是 broken」立即停；只缺这两个工具时不停：把它们从 `RETAINED_TOOLS['office-general']` 撤回，注释写明它们按 Agent 出现、同 `subagent`，⑥ 那一条改为只观察，PR 里记下；`send_message` 的真实证明是 ⑩ 的 `office-files-relay`。
+  - `office-preset-oracle.integration.test.ts`：`RETAINED_TOOLS` 的 `toEqual` 随之改，`office-general` 不再与写作、校对共用 `office`；`OBSERVED_OFFICE_GENERAL` 加这两个工具；`OBSERVED_OFFICE_WRITER` 今天由 `OBSERVED_OFFICE_GENERAL.slice(1)` 派生，改为写出自己的列表（今天的值，不含这两个工具），否则写作的观察会多出 `send_message`；缺工具的 `it.each(['present', 'skill', 'bash'])` 加 `send_message`、`interrupt_agent`。
+  - `platform/test/README.md:41` 和真实模型一段改写。
+
+Sibling surfaces (10.1–10.2)：
+
+- 复制反例：`office-delegation.docker.test.ts` 的第二个 `it` 和 `office-delegation-copy-host.mjs`。
+- 本机全栈车道：`knowledge-search-stack-fixture.ts` 的 `delegatedSearch` 和 `knowledge-source-stack-fixture.ts` 的「全不选」回合，后者用的是 `knowledgeReview`。
+- 写作运行器 `office-writer-model-fixture.mjs` 的等待条件：只等父 Session 的第一个 `turn/end`；观察器 `office-model-observer.mjs`。
+- `managed-policy-oracle.ts`（`RETAINED_TOOLS` 的注释和 `EXCLUDED_TOOLS['office-general']`）；`office-preset-oracle.integration.test.ts`。
+- `ci-vps-owner.integration.test.ts:298` 的 `noAgentCase`。
+
+Must preserve (10.1–10.2)：
+
+- 九个专业预设的行字节和摘要；十条手动用例的提示、种子、判定和证据文件名。
+- 写作两条用例的码、证据和观察器；复制反例的结论；`exclusions`。唯一的例外是三处 `assert.equal` 改为 `assert`，码不变，失败时报告的 `failure` 由 `office-scenario-failed` 变为该码。
+- `runOfficeTurnScenario`、`startOfficeTask`、`settleTurns` 不改；`MODEL_SELECTION_MESSAGES` 和选择的拒绝行为不改。
+
+Decisions (10.1–10.2)，用户已决定（2026-12-10）：
+
+- Q1 取 a：`office-general` 加 `tool-subagent-control` 行，多出 `send_message` 和 `interrupt_agent`。规格工具表的「子 Agent 委派」按包含这两个工具理解，`design.md` 决定 2 的表随 10.3 补写。「续接后子 Session 开始新一轮」只做了只读核对；第一次真实运行若以 `office-files-relay` 或子 Session 回合数失败，按 ⑨ 的分类处理（前者修正人设一次，后者立即停）。
+- Q2 取 a：委派用例和 `office-general/manual` 运行前清空测试自有实例的 `/data/work`；现有手动用例不变。
+- Q3 取 a：先合入单独的 P，按估算上限 × 1.5 放宽期限，不先在 main 上实测基线。P 的内容见下面「P」。
+- Q4 取 A：合同部分是一个 PR，加 `diff-limit-exempt` 标签，引用第 10 组的契约行。考虑过拆成五个 PR（B1–B4、C），没有采用（用户 2026-12-10）。
+- Q5：校对委派只跑校对轮（`proofreadReview`），不跑批注副本轮。
+- Q6：写作委派用例加 `office-writer-skill`（子 Session 加载 `official-writing`）；写作手动用例的同类缺口不属于 10.2，另报。
+- Q7：文件委派里父 Session 的调用只限 `subagent`、`send_message`、`skill`、`read`、`present`（`office-files-parent-tools`）。
+- Q8：八条新委派用例的父 Session 不得调用 `write`、`edit`、`build_docx`（`office-delegation-parent-write`），比规格严；写作委派不加这条，复制反例依赖父 Agent 事后编辑。
+
+P「放宽真实模型通道的期限」（`Refs #800`，先于合同 PR 合入）：
+
+- 估算的依据是 Actions 上 Execute 步骤的时长，包含 install、build、实例和清理：单 Agent 运行为校对 116 s、纪要 56 s、报告 69 s、会务 64 s、表格 72 s、演示 69 s、文件 118 s、知识 60 s；只有写作两条时，不带参数 203–283 s（2026-12-05）。按每次固定开销约 40 s、委派约为手动单回合的两倍推算：十九条的整次调用 15–22 min，上限 1320 s；其中 `managed-model` 的 `it` 上限约 1243 s（减去 install、build 约 30 s 和 `deployment-isolation` 约 47 s）。今天十条的全量运行从没实测过。
+- 改动前后（行号按 main `a239636b`）：
+
+  | 期限                                                                                     | 位置                                          | 今天   | P 之后 | 推导                                                                                                                                     |
+  | ---------------------------------------------------------------------------------------- | --------------------------------------------- | ------ | ------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
+  | T1 model 项目 `testTimeout`（每个 `it`）                                                 | `vitest.config.ts:41`                         | 900 s  | 1900 s | 1243 × 1.5 = 1865，取整到 100 s                                                                                                          |
+  | T2 worker 执行上限（`admitted.startedAt` 起，含 checkout、install、build、两个模型文件） | `ci-vps-worker.ts:544`                        | 1020 s | 2200 s | T1 + 300 s（≥ 整次上限 1320 × 1.5 = 1980 s）                                                                                             |
+  | T3 执行单元 `RuntimeMaxSec`（`dsh-team-ci-<id>-run`）                                    | `ci-vps-owner.mjs:317`                        | 1800 s | 2900 s | 准入窗口 600 s + T2 + 100 s：单元在准入前启动，`execute` 先在 `admit` 里等到 `expiresAt`（`ci-vps-worker.ts` 的 `admit`），T2 从准入起算 |
+  | T4 `serve` 等 `final.json`（Actions 那条 SSH，自准入起）                                 | `ci-vps-worker.ts:334`（`awaitFinal` 默认值） | 1200 s | 2400 s | T2 + 200 s（`finalize` 的 `flock` 190 s、200 s）                                                                                         |
+  | T5 Actions job                                                                           | `.github/workflows/model.yml:18`              | 20 min | 45 min | T4 + 检出和安装 + 余量                                                                                                                   |
+  | T6 owner 的 `await`（准入之前就开始）                                                    | `ci-vps-worker.ts:577`                        | 1800 s | 3000 s | 准入窗口 600 s + T2 + 200 s                                                                                                              |
+  | T7 SSH 授权 `expiry-time`                                                                | `ci-vps-owner.mjs:300-301`                    | 1800 s | 3000 s | 等于 T6，同今天                                                                                                                          |
+  | T8 owner 观察截止                                                                        | `ci-vps-owner.mjs:124`                        | 1850 s | 3050 s | T6 + 50 s，同今天                                                                                                                        |
+  | T9 watch 单元 `RuntimeMaxSec`（`dsh-team-ci-<id>-watch`）                                | `ci-vps-owner.mjs:307`                        | 2100 s | 3300 s | T6 + 300 s，同今天                                                                                                                       |
+
+- 链：T1 1900 < T2 2200；600 + T2 + 100 ≤ T3 2900 < T6；T2 < T4 2400 < T5 2700；600 + T2 + 200 ≤ T6 3000 = T7 < T8 3050 < T9 3300。今天 T3 1800 ≥ 600 + 1020 同样成立。
+  - T5 与 T6–T9 是两条并行的观察链：Actions 等 `serve`，owner 经另一条 SSH 等 `await`，两者都等同一个 `final.json`。所以「能力 < job」不成立，也不需要：T7 只在 SSH 认证时检查（`restrict,expiry-time=…`），而 `serve` 必须在准入窗口 600 s 内连上（`approved.expiresAt`，`ci-vps-owner.mjs:257`，不改）。OpenSSH 在会话建立后不按 `expiry-time` 断开，这一点没有在 giap-vps 上核对；T7 取 T6 的值，即使会断开，链也成立。
+  - 今天 T4 = T5 = 1200 s，而 job 还包括检出和安装，`serve` 的等待可能先被 job 截断；P 之后 T5 比 T4 多 300 s。
+  - 不改：准入窗口 600 s、`await-retirement` 180 s、`finalize` 的 `flock` 190 s 和 200 s、`gh run watch`（没有自己的期限，由 T5 约束）、owner 选 Actions 运行的 60 s。
+  - T1 同样作用于 `deployment-isolation.model.test.ts`；链只按 `managed-model` 的 `it` 到上限、其余约 80–120 s 计算，两个文件同时到各自上限时由 T2 收尾。
+- 钉住这些值的其他地方，P 一并改：
+  - `ci-vps-owner-fixture.ts:149-150` 按 `ms===1850000` 压缩时钟，改为新的 T8；只改常量不改它，`observer-timeout` 场景会真的等 3050 s。
+  - `ci-vps-owner.integration.test.ts:235` 断言 `timeoutMs: 1_850_000`，改为 T8。
+  - `scripts/README.md`：「Its1850s deadline」一句改为 T8，并在同一段加一句写明 T1–T9 的链。
+  - 不受影响：`ci-vps-worker-fixture.ts:439` 写 `startedAt: 0`，在任何上限下都立即超时；`vps-lane-robustness.integration.test.ts:241` 和 `scripts/README.md:100` 的 `RuntimeMaxSec=1800` 属于 `lane:vps`，与模型通道无关。
+- 新测试 `platform/test/ci-vps-deadlines.integration.test.ts`：从 `vitest.config.ts` 取 model 项目的 `testTimeout`（导入配置，不用文本匹配）；用 `yaml` 读 `model.yml` 的 `timeout-minutes`；`ci-vps-worker.ts` 和 `ci-vps-owner.mjs` 的字面量各用锚定的正则取，每个必须恰好匹配一次，否则失败。准入窗口 600 从 `ci-vps-owner.mjs` 的 `expiresAt: Math.floor(Date.now() / 1000) + 600` 一行取（同样恰好匹配一次）。断言表里的九个值和链里的每个不等式，其中 `T3 ≥ 准入窗口 + T2` 和 `T6 ≥ 准入窗口 + T2`。
+- 文件：`vitest.config.ts`、`platform/test/ci-vps-worker.ts`、`scripts/ci-vps-owner.mjs`、`.github/workflows/model.yml`、`platform/test/ci-vps-owner-fixture.ts`、`platform/test/ci-vps-owner.integration.test.ts`、`platform/test/ci-vps-deadlines.integration.test.ts`（新）、`scripts/README.md`。估算约 95 行。
+- 不碰关键路径（AGENTS.md Critical Paths：`platform/src/orchestrator/`、`images/seccomp/`、`images/dsh-user/`），所以不需要「人工白盒审查推迟到 Epic #780」那一行。PR 描述按 AGENTS.md 标明：改了 `.github/workflows/model.yml`；改了受信通道的 owner 和 worker（同 6.1–6.2 的做法，Risk 段请人工逐行看这几行）。
+
+Required evidence (10.1–10.2):
+
+- ⓟ P 的证据（T1–T9 见「P」的表）：
+  - 红：`ci-vps-deadlines.integration.test.ts` 和改过的 `ci-vps-owner.integration.test.ts` 先提交，在旧值上失败（九个值不等；`timeoutMs` 不等）。
+  - 变异（一次性，不提交）：T5 改回 20 min（`T4 < T5` 变红）；T2 改为 1900 s（`T1 < T2` 变红）；T8 改为 3000 s（`T6 < T8` 变红）；T3 改为 T2 + 100 = 2300 s（`T3 ≥ 600 + T2` 变红）；`ci-vps-owner-fixture.ts` 的压缩常量不跟着改（`observer-timeout` 场景超时）。
+  - `pnpm test:integration platform/test/ci-vps-deadlines.integration.test.ts platform/test/ci-vps-owner.integration.test.ts platform/test/ci-vps-worker.integration.test.ts` 通过；`pnpm check` 退出 0。
+  - giap-vps：受信父会话跑 `pnpm lane:vps` 和 `pnpm lane:vps:post`，期望完整车道照旧通过。车道不经过模型通道，只证明没有别的回归。
+  - P 不跑真实模型。新期限在不花模型费用时只有上面的静态链和 owner、worker 的真实进程场景（时钟压缩）证明；第一次真实使用是合同 PR 的 ⑩。
+- ① `pnpm test` 退出 0，含 `agents.test.js`。
+  - 红：`digest` 用占位值时，消息点名两个 Agent；新 `it` 在改配置之前失败。
+  - `pnpm lint:pr origin/main HEAD` 退出 0：两个 Agent 升了版本，其余八个的摘要不变。
+- ② `pnpm test:integration platform/test/office-delegation.integration.test.ts`，新文件，先以导入失败为红。
+  - `delegationReview` 接受写作样例和纪要样例，每个码有一个拒绝样例，按完整消息匹配（如 `toThrow(/^office-delegation-call$/)`），带差异后缀的消息算失败：
+    - 省略 `agent_preset`；`agent_preset` 是别的 id；两次 `subagent` 调用；没有调用；调用结果是错误；
+    - 子 Session 来源或父 ID 不对；目录两项；没有结算消息；父 Session 回合被取消；父 Session 有 `write` 调用。
+  - 子 Session 复用：子快照加 `arguments.prompt` 时，`minutesReview` 通过；没有选择记录的继承子 Session 以 `office-minutes-preset` 失败。
+  - 文件：`agent-message` 的第二轮只在传了 `sources` 时被接受；`send_message` 投给别的 id，或父 Session 有 `bash` 调用，都被拒绝。
+  - 综合办公：
+    - 数据检查：种子名都是 ASCII；提示含路径；种子名不在 `cordis.patch.yml` 里。
+    - 接受：带末尾换行、不带末尾换行各一条。
+    - 拒绝：有 `subagent` 调用；多出一个文件；种子被改；顺序错；少一个名字；多一个名字；预设不对；回合被取消。
+  - 变异，一次性、不提交，红输出贴进 PR：
+    - 不查 `agent_preset`：省略参数的样例通过；
+    - 去掉父 Session 的写调用检查；
+    - `sources` 默认放行 `agent-message`；
+    - 复位不在第一条：驱动测试变红。
+  - 现有的 `office-writer-delegation`、`office-files`、`office-knowledge` 集成测试不改样例，照样通过；写作样例只在调用参数里补上 `agent_preset`。
+- ③ 驱动测试（mock 浏览器和原生历史，写法同 `office-slides.integration.test.ts`），经 `RUNNERS` 调用：
+  - 单回合委派成功：脚本依次为复位、种子、两次文件集合、一次产物读取；`typeComposer` 的参数为 `[prompt]`；`startOfficeTask` 收到 `office-general`；`<id>-delegated.json` 等于两个判定的返回值。
+  - 文件两轮：`typeComposer` 的参数为 `[FILES_PROMPT, FILES_CONFIRM]`。
+  - 父 Session 结束回合却没有委派：立即以 `office-delegation-call` 失败，没有 300 s 等待。
+  - 文件第二轮：`FILES_CONFIRM` 之后父 Session 的回合结束、没有 `send_message`：立即以 `office-files-relay` 失败，没有 300 s 等待。
+  - 两个子 Session：以 `office-child-ambiguous` 失败。
+  - 每个失败样例断言 `<id>-delegated.json` 的 `failure` 恰等于该码，不是 `office-scenario-failed`；另有一条两次 `subagent` 调用的样例，`failure` 恰为 `office-delegation-call`。
+- ④ `pnpm test:integration platform/test/model-entry.integration.test.ts`：`RUNNERS` 与 `MODEL_AGENT_CASES` 的键相等；选择 `office-general` 原样返回。
+- ⑤ `pnpm check` 退出 0。描述里列出改动的 `.ts`、`.js`、`.mjs` 文件改动前后的有效行数（量法同 8.4 ⑩），其中 `office-delegation-host.mjs` 不超过 800。新码和移入核心的码都用 `assert(cond, code)`（#913），提取后 `office-writer-oracle.ts` 里没有 `assert.equal`。不引用 `tasks.md` 的行号（#921）。
+- ⑥ giap-vps：受信父会话在冻结的 head 上跑 `pnpm lane:vps` 和 `pnpm lane:vps:post`。期望：
+  - `office-delegation`：
+    - 第一个 `it`：显式写作子 Agent、`office-general` 被拒、`exclusions` 照旧。真实创建的综合办公 Agent 能发布 `subagent`，说明九个名单项的 `readDocument` 都成功了；
+    - 第二个 `it`：复制反例的结果仍为 `[{ copied: false, accepted: true }, { copied: true, accepted: false }]`。
+  - `managed-policy` 的 start 和 restart，以及其余读 `RETAINED_TOOLS` 的 Docker 用例：`office-general` 的 `toolNames` 含 `send_message`、`interrupt_agent`，由 `RETAINED_TOOLS['office-general']` 断言；缺失时按「确定性用例」里的撤回办法处理。按 `managed-policy-oracle.ts:94-100` 的注释，租约 scope 里没有 Agent，不安装 `subagent`，所以这里不验证名单。
+  - `office-agents` 照旧通过。
+- ⑦ 本机：父会话在最终 head 上跑一次不带参数的 `pnpm test:stack`。理由是 `deployment-model-wire.ts` 改了；确定性 provider，5 次检索。期望委派的子 Agent 仍是写作，证据行格式不变。
+- ⑧ 预算估计（`scripts/pr-diff-lines.sh` 口径，增加加删除）。按 8.x 校准为 ×1.0–1.45。
+
+  | 部分                                                                                                                           | 估算行数                  |
+  | ------------------------------------------------------------------------------------------------------------------------------ | ------------------------- |
+  | `plugins/office-agents/`：`cordis.patch.yml` 约 46、`SKILL.md` 约 6、`agents.json` 8、`agents.test.js` 约 16、README 约 24     | 约 100                    |
+  | 判定：`office-writer-oracle.ts` 提取约 60，`office-delegation-case.ts`（复位、综合办公用例、委派定义）约 130，判定泛化约 18    | 约 210                    |
+  | 运行器：`office-delegated-model-fixture.mjs` 加 `.d.mts` 约 150，写作分支约 8，登记约 60                                       | 约 220                    |
+  | 测试：`office-delegation.integration.test.ts`（判定约 150、综合办公约 70、驱动约 170），写作、`model-entry`、两个预设判定约 65 | 约 455                    |
+  | 确定性发射方与注释约 35，`platform/test/README.md` 约 20                                                                       | 约 55                     |
+  | 合计                                                                                                                           | 约 1040，校准后 1040–1510 |
+  - 合同 PR 按 Q4 取 A 是一个 PR，加 `diff-limit-exempt` 标签；P 约 95 行，不需要豁免。
+
+- ⑨ 停下回到用户的情况（不放宽判定）。下面的「修正一次」「重试一次」都占用 ⑩ 的 2 次额外运行，用完就停。每个码只属于一类：
+  - 人设缺陷，修正一次：只改综合办公的人设或 `official-writing/SKILL.md`，换新 SHA 和 ref `refs/heads/codex/issue-800-routing-2`，重新审查；再次出现就停。码：
+    - `office-delegation-call`、`office-delegation-preset`、`office-child-ambiguous`（没委派、没传或传错 `agent_preset`、委派了两次）；
+    - `office-general-subagent`（普通文件任务被委派）；
+    - `office-delegation-parent-write`、`office-files-parent-tools`、`office-files-relay`。
+  - 非代码原因，重试一次：同一 SHA 的新 ref（`-b`），不改代码；再失败就停。码：
+    - 子 Session 上复用的手动内容码，即各 Agent 除 `-preset`、`-turn`、`-skill`、`-seeds`、`-tier`、`-observer` 和 `office-knowledge-retrieval` 以外的码：`office-proofreader-findings`、`-original`、`-document`、`-workspace`；`office-minutes-record`、`-owners`；`office-report-facts`、`-materials`、`-copied`；`office-event-agenda`、`-brief`、`-owners`；`office-data-rows`、`-chart`、`-bar`、`-xlsx`、`-workspace`；`office-slides-count`、`-titles`、`-pptx`、`-workspace`；`office-files-plan`、`-organized`、`-workspace`；`office-knowledge-answer`、`-citation`、`-scope`、`-budget`、`-workspace`；
+    - 写作委派沿用的现有内容码（`office-docx-*`，`office-docx-observer` 除外、`office-child-contribution`、`office-child-not-fresh`、`office-delegation-prompt`）；
+    - `office-artifacts.ts` 读取器的内容码：`office-xlsx-rows`、`-sheet`、`-charts`、`-identity`，`office-pptx-slide`、`-identity`（表格和演示的子 Session 产物）；读取脚本本身的 `-observer` 码仍归立即停；
+    - `office-general-workspace`、`office-general-list`；
+    - `office-parent-completion`（父回合被取消或出错）；
+    - `<id>-delegated-end` 的 300 s 超时和 `office-scenario-failed`（码之外的异常；有了第 ② ③ 项的完整消息样例，判定码不会落到这里）。
+  - 立即停：
+    - 修正要改专业预设或它的 Skill（Non-goals）：子 Session 的 `-skill`、`office-writer-skill`；
+    - 子 Session 的 `-turn`：原因不唯一，判不出该修人设还是该重试。第一条提示由 DSH 按 `arguments.prompt` 写入，但回合数会因父 Session 向已结算的子 Session 再发 `send_message` 而多出，回合也会因模型或接口错误而不是 `completed`；停下交用户看证据；
+    - 不由模型决定、由 DSH 或运行器决定的码：子 Session 的 `-preset`（`office-delegation-preset` 已先通过，子 Session 却不是该预设）、`office-files-tier`（档由 `initializeChild` 按父 Session 写入）；`office-child-lineage`、`office-child-catalog`、`office-child-descriptor`、`office-delegation-membership`、`office-delegation-result`、`office-delegation-settlement`、`office-parent-prompt`、`office-general-preset`、`office-general-turn`；
+    - 复位码、任何种子码（`-seeds`）、读取码（`office-files-observer`）；
+    - `office-knowledge-retrieval`（模型车道没有知识库，委派出现成功检索）；
+    - `office-history-incomplete`；
+    - 任何由 P 之后的期限（`it` 1900 s、worker 2200 s、job 45 min）造成的中断：不再放宽，回到用户；
+    - 续接后子 Session 没有开始第二轮（Q1）；
+    - 上面没有列出的任何码，包括运行器经 `startOfficeTask`、`boundSession`、`officeSnapshot` 和空闲等待带来的 `office-preset-selection`、`office-preset-binding`、`office-session-list`、`office-browser-turn-idle`、`office-native-turn-end`、`office-turn-identity`、`office-turn-count`、`office-turn-completion`、`office-prompt`、`office-observer-required`。
+  - P：新测试或 owner、worker 的现有测试在新值下失败，或车道失败。
+  - 现有十条手动用例在全量运行里失败：先按非代码原因重试一次，再失败就停。
+  - ⑩ 的 2 次额外运行用完。
+  - Docker 车道里 `office-general` 是 broken，或 `office-delegation` 失败（缺 `send_message`、`interrupt_agent` 不停，按「确定性用例」里 `RETAINED_TOOLS` 一条撤回）；`test:stack` 失败。
+  - `office-delegation-host.mjs` 无法净增不超过 0 行。
+- ⑩ 真实模型：在 ⑥⑦ 通过、审查完成后，由父会话在最终 SHA 的 checkout 里执行恰好一次：`pnpm ci:model <最终 SHA> refs/heads/codex/issue-800-routing`，不带 `--agents`。
+  - 前提：P 已合入；最终 SHA 含 P 的期限。
+  - 规模：19 条 Agent 用例，加上全量运行独有的工作区字节、权限档和 `deployment-isolation`。粗估 100–150 次模型请求，估算 15–22 min。
+  - 期望：
+    - 收据为 `"command":"pnpm test:model"`，`invocation.json` 的 `approval.agents` 为 `null`（`ci-vps-owner.mjs:258`），`result.json` 的 `selection` 为 `null`；
+    - `result.json` 的 `cases` 恰为十九项、顺序同登记；
+    - 八个新的 `<id>-delegated.json`、写作委派仍写的 `office-delegation.json` 和 `office-general.json` 都没有 `failure`；
+    - `browser-health.json` 计数为 0，清理完成；
+    - PR 里记下这次 Execute 步骤的时长和 `managed-model` 的 `it` 用时，作为以后校准期限的实测值。
+  - 预算：本 issue 合计最多 3 次真实模型运行。第一次在经审查的最终 SHA 上；以后每一次都占用另外 2 次中的一次，无论是同一 SHA 的重试（ref `-b`、`-c`）还是人设修正后的新 SHA（ref `-2`）。
+    - 每用一次都在 PR 里记一次。
+
+Non-goals (10.1–10.2):
+
+- 10.3：README 的路由表说明和委派段、`docs/EMPLOYEE_GUIDE.md`、`design.md` 决定 2 的工具表措辞（含 `tool-subagent-control`）。
+- P 之外的通道改动：准入窗口、`await-retirement`、`finalize` 的期限、Actions 的触发方式；在 main 上实测基线（Q3）；拆分合同 PR（Q4）。
+- 四条停用路由用例、委派失败用例（17.x）；在 Docker 里断言过滤后的可选值（11.1(c)、14.1）。
+- 校对委派的批注副本轮（Q5）；写作手动用例的 Skill 检查（Q6，另报）。
+- 判定父 Session 转述给员工的文字；在手动判定和「父 Session 不写文件」之外，再把 bash 生成的 XLSX、PPTX 归属到子 Session。
+- 改九个专业预设、它们的 Skill 和手动判定的语义；改 `startOfficeTask` 和 `runOfficeTurnScenario`；把新 bundle 送进已有的卷。
+
+Review focus (10.1–10.2):
+
+- 人设和 Skill 逐字，没有禁词；`agent_preset` 必须显式；停用路由规则与三条边界齐全；普通文件操作不委派。
+- `tool-subagent` 的配置恰为三个键，九项顺序同清单；版本门禁的结论正确。
+- 写作只共用血缘核心：码和行为除了新增的 `agent_preset` 检查和三处 `assert.equal` 改为 `assert` 都不变，复制反例的结论不变；整段历史计数、结算和父写检查只用于八条新用例；判定的泛化在默认参数下与今天逐字等价。
+- 运行器：复位在写种子之前；父 Session 不委派、文件第二轮不转达时都快速失败；文件第二轮等第二次结算之后的父回合结束；证据不含回答文字。
+- 确定性发射方都显式传预设，宿主文件不超过 800 行。
+- P：表里九个值都改了，链的每个不等式由测试断言；owner 的时钟压缩跟着 T8 改；没有遗漏的副本；`model.yml` 只改 `timeout-minutes`。
+
 ## 11. 停用行为探测（`platform/test/`）
 
 依赖：第 4、7、8 组。
