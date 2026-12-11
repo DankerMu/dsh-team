@@ -82,12 +82,12 @@ function workspaceKept(input: KnowledgeRound) {
 }
 
 /**
- * One turn of the knowledge preset with no library searched: `citation` loaded, no successful
+ * One turn of the knowledge preset asked `input.prompt` with no library searched: `citation` loaded, no successful
  * search, `/data/work` with the seed unchanged, the answer saying 未检索. Returns the skill loads
  * and the search call count, no answer text.
  */
 export function knowledgeReview(input: KnowledgeRound) {
-  const { events, skills } = knowledgeTurn(input, KNOWLEDGE_PROMPT);
+  const { events, skills } = knowledgeTurn(input, input.prompt);
   assert(!retrieved(events), 'office-knowledge-retrieval');
   workspaceKept(input);
   assert(compactText(turnAnswer(events)).includes('未检索'), 'office-knowledge-answer');

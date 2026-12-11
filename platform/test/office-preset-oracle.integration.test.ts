@@ -25,11 +25,24 @@ const OBSERVED_OFFICE_GENERAL = [
   'present',
   'bash',
   'read_image',
+  // From the tool-subagent-control row: inferred from DSH's own presets, not yet observed here.
+  'send_message',
+  'interrupt_agent',
 ];
+// Written out: the writer mounts no tool-subagent-control, so it never holds send_message.
 const OBSERVED_OFFICE_WRITER = [
   'working_directory',
   'build_docx',
-  ...OBSERVED_OFFICE_GENERAL.slice(1),
+  'read',
+  'write',
+  'edit',
+  'job_output',
+  'job_list',
+  'job_kill',
+  'skill',
+  'present',
+  'bash',
+  'read_image',
 ];
 
 function officeObservation(general: readonly string[]) {
@@ -56,7 +69,7 @@ it('retains the shipped tool expectations except the agent-scoped subagent tool'
     ptc: ['bash', 'read'],
     minimal: ['bash'],
     cordis: ['bash', 'read', 'plugin_manager'],
-    'office-general': office,
+    'office-general': [...office, 'send_message', 'interrupt_agent'],
     'office-writer': office,
     'office-proofreader': office,
     'office-minutes': ['read', 'write', 'edit', 'build_docx', 'skill', 'present'],
@@ -134,7 +147,7 @@ it('accepts the lease-scope office tools observed on DSH 0.2.1 without subagent'
   assertManagedPolicyRuntime(officeObservation(OBSERVED_OFFICE_GENERAL), SHIPPED_OFFICE_EXPECTED);
 });
 
-it.each(['present', 'skill', 'bash'])(
+it.each(['present', 'skill', 'bash', 'send_message', 'interrupt_agent'])(
   'rejects office-general missing the retained %s tool',
   (missing) => {
     const general = OBSERVED_OFFICE_GENERAL.filter((name) => name !== missing);

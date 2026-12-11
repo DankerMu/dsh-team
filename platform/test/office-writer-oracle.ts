@@ -139,15 +139,30 @@ export function presetIs(input: HistoryRecords, preset: string, code: string) {
   assert(selected === preset, code);
 }
 
-/** The complete history of exactly these prompts' turns, each completed. */
-export function promptTurns(input: HistoryRecords, prompts: readonly string[], code: string) {
+/**
+ * The complete history of exactly these prompts' turns, each completed. Prompt `i` is a message of
+ * source kind `sources[i]` (every one `user` by default); `user` messages always count, messages of
+ * kinds outside `sources` do not.
+ */
+export function promptTurns(
+  input: HistoryRecords,
+  prompts: readonly string[],
+  code: string,
+  sources: readonly string[] = prompts.map(() => 'user'),
+) {
   const events = historyEvents(input);
   const of = (type: string) => events.filter((event) => event.type === type);
   const said = of('user/message')
-    .filter((event) => record(record(event.data).source).kind === 'user')
+    .filter((event) =>
+      ['user', ...sources].includes(String(record(record(event.data).source).kind)),
+    )
     .map((event, index) => {
-      const content = record(event.data).content;
-      return Array.isArray(content) && content.some((part) => record(part).text === prompts[index]);
+      const { content, source } = record(event.data);
+      return (
+        record(source).kind === sources[index] &&
+        Array.isArray(content) &&
+        content.some((part) => record(part).text === prompts[index])
+      );
     });
   const ends = of('turn/end').map((end) => record(record(end.data).reason).kind);
   assert(
@@ -254,10 +269,24 @@ export function builtDocx(
   return { name, docx, attempts };
 }
 
-function childLineage(delegation: OfficeDelegation, events: Record<string, unknown>[]) {
-  const { parent } = delegation;
-  const child = record(delegation.child);
-  const identity = record(delegation.identity);
+export interface DelegationParent extends HistoryRecords {
+  sessionId: string;
+  cwd: string;
+  preset: unknown;
+  catalog: unknown;
+}
+
+/** A parent and the child it delegated to: the child's `session/list` row and subagent projection. */
+interface DelegationLineage {
+  parent: DelegationParent;
+  child: unknown;
+  identity: unknown;
+}
+
+function childLineage(lineage: DelegationLineage, events: readonly Record<string, unknown>[]) {
+  const { parent } = lineage;
+  const child = record(lineage.child);
+  const identity = record(lineage.identity);
   assert(
     parent.preset === 'office-general' &&
       child.origin === 'subagent' &&
@@ -292,66 +321,98 @@ function childLineage(delegation: OfficeDelegation, events: Record<string, unkno
   return { child, identity };
 }
 
-function delegationEvidence(
-  input: OfficeHistory,
-  delegation: OfficeDelegation,
-  childEvents: Record<string, unknown>[],
-) {
-  const { child, identity } = childLineage(delegation, childEvents);
-  const { parent } = delegation;
-  const events = historyEvents(parent);
+/** The parent's `kind: 'user'` messages are exactly `prompts`, each from an RPC, after its first turn start. */
+function parentPrompts(events: readonly Record<string, unknown>[], prompts: readonly string[]) {
   const starts = events.filter((event) => event.type === 'turn/start');
-  const prompts = events.filter(
+  const said = events.filter(
     (event) => event.type === 'user/message' && record(record(event.data).source).kind === 'user',
   );
-  assert(prompts.length === 1 && starts.length > 0, 'office-parent-prompt');
-  const prompt = record(prompts[0]);
-  const source = record(record(prompt.data).source);
-  const content = record(prompt.data).content;
-  assert(
-    typeof source.rpcId === 'string' &&
-      source.rpcId.length > 0 &&
-      Array.isArray(content) &&
-      content.some(
-        (part: unknown) => record(part).type === 'text' && record(part).text === parent.prompt,
-      ),
-    'office-parent-prompt',
-  );
+  assert(said.length === prompts.length && starts.length > 0, 'office-parent-prompt');
+  said.forEach((prompt, index) => {
+    const source = record(record(prompt.data).source);
+    const content = record(prompt.data).content;
+    assert(
+      typeof source.rpcId === 'string' &&
+        source.rpcId.length > 0 &&
+        Array.isArray(content) &&
+        content.some(
+          (part: unknown) => record(part).type === 'text' && record(part).text === prompts[index],
+        ),
+      'office-parent-prompt',
+    );
+  });
   const start = record(starts[0]);
-  const turn = record(start.data).turn;
+  const prompt = record(said[0]);
   assert(Number(start.seq) < Number(prompt.seq), 'office-parent-prompt');
+  return { turn: record(start.data).turn, prompt };
+}
+
+/**
+ * The lineage core of every delegation verdict: an office-general parent whose `kind: 'user'`
+ * messages are exactly `prompts`, one native `subagent` call (in the first turn, or in the whole
+ * history when `history`) naming `preset` and answered by a successful result, and the one spawn
+ * child it created in /data/work, listed once in the parent's catalog. Returns the call arguments.
+ */
+export function delegationLineage(
+  lineage: DelegationLineage,
+  childEvents: readonly Record<string, unknown>[],
+  expected: { preset: string; prompts: readonly string[]; history: boolean },
+) {
+  const { child, identity } = childLineage(lineage, childEvents);
+  const { parent } = lineage;
+  const events = historyEvents(parent);
+  const { turn, prompt } = parentPrompts(events, expected.prompts);
   const calls = events.filter(
     (event) =>
       event.type === 'tool/call' &&
       record(event.data).name === 'subagent' &&
-      record(event.data).turn === turn,
+      (expected.history || record(event.data).turn === turn),
   );
-  assert.equal(calls.length, 1, 'office-delegation-call');
+  assert(calls.length === 1, 'office-delegation-call');
   const call = record(calls[0]);
   const callData = record(call.data);
   const args = record(JSON.parse(String(callData.arguments)));
   assert(
     typeof callData.callId === 'string' &&
       Number(call.seq) > Number(prompt.seq) &&
-      args.prompt === input.prompt &&
       args.description === identity.label,
     'office-delegation-call',
   );
+  assert(args.agent_preset === expected.preset, 'office-delegation-preset');
   const catalog = events.filter(
     (event) => event.type === 'subagent/catalog' && record(event.data).childId === child.sessionId,
   );
-  assert.equal(catalog.length, 1, 'office-delegation-membership');
+  assert(catalog.length === 1, 'office-delegation-membership');
   assert(Number(record(catalog[0]).seq) > Number(call.seq), 'office-delegation-membership');
   const terminal = delegationResult(events, call);
   assert(Number(record(catalog[0]).seq) < Number(terminal.seq), 'office-delegation-membership');
   return {
-    parentId: parent.sessionId,
-    childId: child.sessionId,
-    callId: callData.callId,
-    callSeq: call.seq,
-    catalogSeq: record(catalog[0]).seq,
-    parentTerminalSeq: terminal.seq,
+    events,
+    args,
+    evidence: {
+      parentId: parent.sessionId,
+      childId: child.sessionId,
+      callId: callData.callId,
+      callSeq: call.seq,
+      catalogSeq: record(catalog[0]).seq,
+      parentTerminalSeq: terminal.seq,
+    },
   };
+}
+
+function delegationEvidence(
+  input: OfficeHistory,
+  delegation: OfficeDelegation,
+  childEvents: Record<string, unknown>[],
+) {
+  const { parent } = delegation;
+  const { args, evidence } = delegationLineage(delegation, childEvents, {
+    preset: 'office-writer',
+    prompts: [parent.prompt],
+    history: false,
+  });
+  assert(args.prompt === input.prompt, 'office-delegation-call');
+  return evidence;
 }
 
 function delegationResult(events: Record<string, unknown>[], call: Record<string, unknown>) {
@@ -359,7 +420,7 @@ function delegationResult(events: Record<string, unknown>[], call: Record<string
   const ends = events.filter(
     (event) => event.type === 'turn/end' && record(event.data).turn === data.turn,
   );
-  assert.equal(ends.length, 1, 'office-parent-completion');
+  assert(ends.length === 1, 'office-parent-completion');
   const end = record(ends[0]);
   assert(record(record(end.data).reason).kind === 'completed', 'office-parent-completion');
   assert(

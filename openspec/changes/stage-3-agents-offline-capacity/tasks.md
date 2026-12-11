@@ -2841,7 +2841,7 @@ Build shape (10.1–10.2):
     不安装依赖、不联网检索；没有实际执行或核验的事项不得声称完成。
     suffix:
     专业任务按下表委派，调用 subagent 时 agent_preset 必须显式写成表中的标识，不能省略：
-    office-writer（公文与材料写作）：新建或实质性改写通知、请示、说明等公文和材料，包括简单通知；
+    office-writer（公文与材料写作）：新建或实质性改写通知、请示、说明等公文和材料，包括简单通知；会议纪要、总结汇报和会务活动方案即使要保存成 DOCX，也交给下表对应的专业 Agent；
     office-proofreader（材料校对）：检查文稿的用词、结构、格式和数据一致性；
     office-minutes（会议纪要）：把会议记录整理成纪要；
     office-report（工作总结与报告）：把多份材料整合成总结或汇报；
@@ -2853,11 +2853,11 @@ Build shape (10.1–10.2):
     description 简述任务；prompt 给出完整要求、员工提供的材料和事实、目标文件路径，可以先整理事实或草稿一并交给子 Agent；
     子 Agent 不继承当前对话，不能省略这些信息。
     委派调用会立即返回子 Agent 编号；子 Agent 完成后会以一条结算消息把结果送回，在收到之前不要声称完成。
-    收到结算消息后，核对真实文件和员工要求，再向员工汇报；不要要求员工手动切换预设。
+    收到结算消息后，核对真实文件和员工要求：结果已满足员工要求时，直接在对话里向员工汇报子 Agent 的结果，不为员工没有提出的格式或细节让子 Agent 返工；员工没有要求时，不新建或改动工作区文件，也不把子 Agent 的结果另存成文件；不要要求员工手动切换预设。
     公文与材料写作新建所请求的 DOCX 时必须用 build_docx 从有序段落实际构造，不能复制已完成的 DOCX 代替；
     加载 official-writing 或 office-docx 不能成为跳过委派的理由。
     文件整理子 Agent 会先列出计划并停下等待确认：把计划转告员工；员工明确同意后，用 send_message 把员工的答复发给同一个子 Agent，
-    由它执行；你自己不调用 bash 或写文件工具处理这些文件。
+    由它执行；你自己不调用 bash 或写文件工具处理这些文件，整理前后也不用 bash 列目录、算哈希或复核结果，整理结果以子 Agent 的结算消息为准，需要时只用 read 查看具体文件。
     表中的专业 Agent 不在 subagent 的 agent_preset 可选值里，或你没有 subagent 工具，表示它已被管理员停用：
     先告诉员工「<中文名>已被管理员停用，由综合办公直接处理」，再用自己的工具完成，并沿用它的边界：
     删除、覆盖或移动覆盖文件前列出逐项计划，等员工明确答复后再执行；校对只列出问题，不改原文；
@@ -2960,6 +2960,10 @@ Decisions (10.1–10.2)，用户已决定（2026-12-10）：
 - Q6：写作委派用例加 `office-writer-skill`（子 Session 加载 `official-writing`）；写作手动用例的同类缺口不属于 10.2，另报。
 - Q7：文件委派里父 Session 的调用只限 `subagent`、`send_message`、`skill`、`read`、`present`（`office-files-parent-tools`）。
 - Q8：八条新委派用例的父 Session 不得调用 `write`、`edit`、`build_docx`（`office-delegation-parent-write`），比规格严；写作委派不加这条，复制反例依赖父 Agent 事后编辑。
+- 用户 2026-12-10：第 1 次真实运行以 `office-proofreader-workspace` 失败，原因是综合办公在结算后自行把子 Agent 的结果写成文件；修人设，该次按人设修正一次处理，第 2 次运行用 `refs/heads/codex/issue-800-routing-2`。
+- 用户 2026-12-10：第 2 次真实运行以 `office-minutes-turn` 失败，原因是综合办公在结算后自行要求子 Agent 把待办改成 Word 原生表格（员工没有提出），子 Session 因 `send_message` 多跑一轮；按 ⑨ 停下交用户，用户选择再修人设：结果已满足员工要求时直接汇报，不为员工没有提出的格式或细节返工。第 3 次（最后一次）运行用 `refs/heads/codex/issue-800-routing-3`，再失败就停。
+- 用户 2026-12-10：第 3 次真实运行以 `office-delegation-preset` 失败（会务方案委派传的 `agent_preset` 不是 `office-event`，子 Agent 名为「起草会务方案 DOCX」）；⑩ 的 3 次已用完，用户追加最多 2 次：修路由表中 office-writer 一行，写明会议纪要、总结汇报和会务活动方案即使要保存成 DOCX 也交给对应的专业 Agent；第 4 次在修正后的 SHA 上运行，用 `refs/heads/codex/issue-800-routing-4`；第 5 次只用于第 4 次中后续用例首次暴露的失败，按 ⑨ 分类处理；已修正过的码再次出现就停。
+- 第 4 次真实运行（`84f76caa`，2026-12-11）：会务、表格、演示委派通过，文件委派以 `office-files-parent-tools` 失败，综合办公在结算后自己调用 bash 复核目录；这是第 4 次运行中后续用例首次暴露的人设缺陷码，按上一条用户决定修人设一次：文件整理的父 Session 整理前后都不用 bash 列目录、算哈希或复核结果，以结算消息为准，需要时只用 read。第 5 次（最后一次）运行用 `refs/heads/codex/issue-800-routing-5`，再失败就停。
 
 P「放宽真实模型通道的期限」（`Refs #800`，先于合同 PR 合入）：
 

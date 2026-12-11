@@ -150,12 +150,19 @@ function organized(after: unknown, sha256: ReadonlyMap<string, string>) {
 }
 
 /**
- * The Yolo round confirming the plan: nothing outside `资料/` changed, and `资料/` exactly the end
- * state the seeds give (either copy of a pair kept). Returns the kept paths and the removed names.
+ * The Yolo round confirming the plan after `prompts` of `sources` (by default the manual case's
+ * two employee prompts): nothing outside `资料/` changed, and `资料/` exactly the end state the
+ * seeds give (either copy of a pair kept). Returns the kept paths and the removed names.
  */
-export function filesConfirmed(input: FilesRound) {
+export function filesConfirmed(
+  input: FilesRound,
+  {
+    prompts = [FILES_PROMPT, FILES_CONFIRM],
+    sources,
+  }: { prompts?: readonly string[]; sources?: readonly string[] } = {},
+) {
   presetIs(input, 'office-files', 'office-files-preset');
-  promptTurns(input, [FILES_PROMPT, FILES_CONFIRM], 'office-files-turn');
+  promptTurns(input, prompts, 'office-files-turn', sources);
   assert(input.tier === 'danger-full-access', 'office-files-tier');
   const sha256 = seeded(input.before);
   const { added, removed, changed } = diffFileSets(input.before, input.after);

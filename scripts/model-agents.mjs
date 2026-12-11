@@ -13,21 +13,39 @@ export const MODEL_AGENT_CASES = Object.freeze({
   ]),
   'office-proofreader': Object.freeze([
     Object.freeze({ case: 'manual', phase: 'office-proofreader-manual' }),
+    Object.freeze({ case: 'delegated', phase: 'office-proofreader-delegated' }),
   ]),
   'office-minutes': Object.freeze([
     Object.freeze({ case: 'manual', phase: 'office-minutes-manual' }),
+    Object.freeze({ case: 'delegated', phase: 'office-minutes-delegated' }),
   ]),
   'office-report': Object.freeze([
     Object.freeze({ case: 'manual', phase: 'office-report-manual' }),
+    Object.freeze({ case: 'delegated', phase: 'office-report-delegated' }),
   ]),
-  'office-event': Object.freeze([Object.freeze({ case: 'manual', phase: 'office-event-manual' })]),
-  'office-data': Object.freeze([Object.freeze({ case: 'manual', phase: 'office-data-manual' })]),
+  'office-event': Object.freeze([
+    Object.freeze({ case: 'manual', phase: 'office-event-manual' }),
+    Object.freeze({ case: 'delegated', phase: 'office-event-delegated' }),
+  ]),
+  'office-data': Object.freeze([
+    Object.freeze({ case: 'manual', phase: 'office-data-manual' }),
+    Object.freeze({ case: 'delegated', phase: 'office-data-delegated' }),
+  ]),
   'office-slides': Object.freeze([
     Object.freeze({ case: 'manual', phase: 'office-slides-manual' }),
+    Object.freeze({ case: 'delegated', phase: 'office-slides-delegated' }),
   ]),
-  'office-files': Object.freeze([Object.freeze({ case: 'manual', phase: 'office-files-manual' })]),
+  'office-files': Object.freeze([
+    Object.freeze({ case: 'manual', phase: 'office-files-manual' }),
+    Object.freeze({ case: 'delegated', phase: 'office-files-delegated' }),
+  ]),
   'office-knowledge': Object.freeze([
     Object.freeze({ case: 'manual', phase: 'office-knowledge-manual' }),
+    Object.freeze({ case: 'delegated', phase: 'office-knowledge-delegated' }),
+  ]),
+  // Last: the lightest case, so a failure before it skips the least.
+  'office-general': Object.freeze([
+    Object.freeze({ case: 'manual', phase: 'office-general-manual' }),
   ]),
 });
 

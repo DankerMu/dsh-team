@@ -182,9 +182,9 @@ function protocol(ctx) {
     return { ...directive, prompt: [{ type: 'text', text: token }] };
   }
   /**
-   * Host-direct child creation. The office-writer default belongs to the `subagent` tool, so
-   * writer children name their preset explicitly; caller delivery keeps any settlement notice
-   * from waking the parent after its owned turn.
+   * Host-direct child creation. Like a `subagent` call, which has no default preset, writer
+   * children name their preset explicitly; caller delivery keeps any settlement notice from
+   * waking the parent after its owned turn.
    */
   async function start(parent, prompt, signal, { provider = 'spawn', agentPreset } = {}) {
     const activation = await ctx.subagents.startActivation({
@@ -363,25 +363,20 @@ async function coldRead(ctx, parent, childId) {
 }
 
 /**
- * The office-writer default and the refusal of any other preset belong to the `subagent` tool
- * itself, so they are proven through a real model-issued call, not a host-direct start.
+ * The explicit office-writer preset and the refusal of a preset outside the allowed list belong
+ * to the `subagent` tool itself, so they are proven through a real model-issued call, not a
+ * host-direct start.
  */
 async function successfulChild(ctx, parent, fixture, report) {
   const held = fixture.task('hold');
   const refused = fixture.task();
+  const delegate = (description, task, preset) => ({
+    name: 'subagent',
+    arguments: { description, prompt: task.prompt[0].text, agent_preset: preset },
+  });
   const parentTask = fixture.task('complete', [
-    {
-      name: 'subagent',
-      arguments: { description: 'Owned writer default', prompt: held.prompt[0].text },
-    },
-    {
-      name: 'subagent',
-      arguments: {
-        description: 'Owned refused preset',
-        prompt: refused.prompt[0].text,
-        agent_preset: 'office-general',
-      },
-    },
+    delegate('Owned explicit writer', held, 'office-writer'),
+    delegate('Owned refused preset', refused, 'office-general'),
   ]);
   const created = [];
   const stop = ctx.on('agent/created', ({ agent }) => {
@@ -404,7 +399,7 @@ async function successfulChild(ctx, parent, fixture, report) {
         (event) =>
           event.type === 'tool/result' && event.data.message.toolCallId === call.data.callId,
       );
-    assert.equal(JSON.parse(calls[0].data.arguments).agent_preset, undefined);
+    assert.equal(JSON.parse(calls[0].data.arguments).agent_preset, 'office-writer');
     assert.notEqual(result(calls[0]).data.message.isError, true);
     assert.equal(JSON.parse(calls[1].data.arguments).agent_preset, 'office-general');
     assert.equal(result(calls[1]).data.message.isError, true, 'another preset is refused');
@@ -546,8 +541,9 @@ async function siblingIsolation(ctx, parent, fixture, report) {
 }
 
 /**
- * Children not created through the `subagent` tool get no office-writer default: a spawn child
- * joins its parent's preset (every 0.2.1 in-process child is continuable), a fork inherits it.
+ * A child that names no preset, as a `subagent` call omitting `agent_preset` would request: a
+ * spawn child joins its parent's preset (every 0.2.1 in-process child is continuable), a fork
+ * inherits it.
  */
 async function exclusions(ctx, parent, fixture, report) {
   const standard = await create(ctx, 'standard');
