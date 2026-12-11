@@ -3172,7 +3172,7 @@ Minimal mergeable slice: atomic - 一个探测用例和它的结论记录
 
 Risk packs (11.1): fixture level compact（与 issue 建议一致：只加测试自有的探测用例，不改产品代码）。selected - 测试证据（探测的价值全在证据：每个问题记录原始观测，测试只在观测做不成时失败，不因答案是「不成立」而失败，见 ②）、运行时假设（结论决定第 15 组、17.2、18.1 能否进行；静态阅读只给出候选，真实镜像上的观测才算数）、共享测试夹具（只调用已经导出的函数，已有测试和夹具一律不改，见「边界」）。not selected - 平台代码、插件、镜像、覆盖层生成器（`platform/src/`、`plugins/`、`images/` 都不改）、Public API、Auth、Config、真实模型（只用确定性适配器）。
 
-PR 体量：用户 2026-12-11 决定单 PR 加 `diff-limit-exempt` 标签（预计约 650 行，全部是测试自有文件和 `design.md` 的结论）；这一决定只用于本 PR。
+PR 体量：用户 2026-12-11 决定单 PR 加 `diff-limit-exempt` 标签（先按约 650 行估计；实现后约 1845 行，全部是 `platform/test/` 下的测试自有文件，用户同日再次确认接受），另加 `design.md` 的结论；这一决定只用于本 PR。
 
 静态阅读（发行版 0.2.1-rc.2，`npm pack` 后只读，引用记入 PR 描述）给出的探测依据：
 
