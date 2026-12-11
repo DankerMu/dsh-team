@@ -51,18 +51,18 @@
 
 工具按表落到 DSH 插件行：
 
-| 标识                 | 工具行                                       | 说明                                                                                        |
-| -------------------- | -------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| `office-general`     | fs、bash、jobs、skill、present、subagent     | 现状加路由                                                                                  |
-| `office-writer`      | fs、bash、jobs、`build_docx`、skill、present | 不变                                                                                        |
-| `office-proofreader` | fs、bash、skill、present                     | 表中的「office-docx」要靠 `/usr/bin/python3` 读 DOCX，所以带 bash；不改原文由人设和验收保证 |
-| `office-minutes`     | fs、`build_docx`、skill、present             | 表中只有文件读写；DOCX 经 `build_docx` 写出                                                 |
-| `office-report`      | fs、`build_docx`、skill、present             | 知识检索工具由 knowledge-base 插件在宿主层注册，所有预设都能看到                            |
-| `office-knowledge`   | skill、present                               | 没有 fs、bash、`build_docx`；生效工具只有 Skill 加载、交付和宿主层的知识库检索、列出        |
-| `office-data`        | fs、bash、jobs、skill、present               | openpyxl                                                                                    |
-| `office-slides`      | fs、bash、jobs、skill、present               | python-pptx                                                                                 |
-| `office-event`       | fs、`build_docx`、skill、present             | 议程和分工表用 `build_docx` 的有序段落表达                                                  |
-| `office-files`       | fs、bash、jobs、skill、present               | 破坏性动作前确认（决定 8）                                                                  |
+| 标识                 | 工具行                                                                                          | 说明                                                                                        |
+| -------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `office-general`     | fs、bash、jobs、skill、present、subagent、subagent-control（`send_message`、`interrupt_agent`） | 现状加路由；subagent-control 用于把员工对文件整理计划的确认转给同一个文件整理子 Agent       |
+| `office-writer`      | fs、bash、jobs、`build_docx`、skill、present                                                    | 不变                                                                                        |
+| `office-proofreader` | fs、bash、skill、present                                                                        | 表中的「office-docx」要靠 `/usr/bin/python3` 读 DOCX，所以带 bash；不改原文由人设和验收保证 |
+| `office-minutes`     | fs、`build_docx`、skill、present                                                                | 表中只有文件读写；DOCX 经 `build_docx` 写出                                                 |
+| `office-report`      | fs、`build_docx`、skill、present                                                                | 知识检索工具由 knowledge-base 插件在宿主层注册，所有预设都能看到                            |
+| `office-knowledge`   | skill、present                                                                                  | 没有 fs、bash、`build_docx`；生效工具只有 Skill 加载、交付和宿主层的知识库检索、列出        |
+| `office-data`        | fs、bash、jobs、skill、present                                                                  | openpyxl                                                                                    |
+| `office-slides`      | fs、bash、jobs、skill、present                                                                  | python-pptx                                                                                 |
+| `office-event`       | fs、`build_docx`、skill、present                                                                | 议程和分工表用 `build_docx` 的有序段落表达                                                  |
+| `office-files`       | fs、bash、jobs、skill、present                                                                  | 破坏性动作前确认（决定 8）                                                                  |
 
 全部预设去掉联网工具的规则不变（`webToolsEnabled` 关闭时覆盖层移除 `@deepseek-ai/dsh-tool-web`）。所有人设写明使用 `/usr/bin/python3` 和镜像预装库、不安装依赖。DSH 发行版的 `office-xlsx` Skill 让模型先调 `load_workspace_dependencies`；这些预设不挂该工具，人设明确改用系统 Python（见风险）。
 
