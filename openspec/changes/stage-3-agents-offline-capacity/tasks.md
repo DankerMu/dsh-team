@@ -303,6 +303,28 @@ Required evidence (5.2):
 Non-goals (5.2): 受信通道的 `--agents`（第 6 组）；`platform/test/README.md` 的 test:model 段和花费规则（5.3）；新增任何用例（第 7、8、10 组，17.3、17.4）；拆分 `managed-model.model.test.ts` 的共用置备或改 `runOfficeWriterScenario`；改 `deployment-isolation` 用例本身；`.env.example` 登记内部变量；改 `docker`、`dsh-api`、`first-run` 的参数语义。
 Review focus (5.2): 选择是否只在 `import.meta.main` 里解析、密钥检查是否仍最先；继承变量是否在两条启动路径上都被清除或覆盖；四条消息是否在 `known` 列表里且不回显参数；带选择时跳过的阶段是否不再出现在 `result.json`，不带选择时 `result.json` 原有字段与值是否不变；登记表的阶段名是否与现有字符串逐字相同；`RUNNERS` 是否只在 `model-agent-runners.ts`、与登记表的双向相等是否由集成测试检查；四条消息是否只在 `MODEL_SELECTION_MESSAGES` 里有字面量；`docker` 转发是否逐字未变。
 
+Risk packs (5.3): fixture level expanded（与 issue 建议一致）。selected - Documentation（`platform/test/README.md` 是 `pnpm test:model` 选择方式和花费规则的唯一说明处，`scripts/README.md:203` 只写通道的 `--agents`，不重复；每句都对着代码核对，见证据 ①）、花费（`model-budget`：真实模型运行花额度，规则写错会让 PR 少跑或多跑）、测试证据（带标识的受信运行，见 ③）；not selected - 平台代码、测试代码、`scripts/`、Public API、Config、镜像、关键路径、`.github/workflows/`。
+
+- 改动只在 `platform/test/README.md`：
+  - 在 test:model 段开头那段（`:43`）之后加一段「Agent 选择」：`pnpm test:model <id>…` 的标识取自 `plugins/office-agents/agents.json`；只跑这些 Agent 在 `MODEL_AGENT_CASES`（`scripts/model-agents.mjs`）里登记的用例，按登记表顺序，每个 Agent 先手动后委派；带标识时不跑工作区字节、权限档位（`managed-model.model.test.ts:171,185`）和 Yolo 隔离（`deployment-isolation.model.test.ts:39`，测试记为 skipped）；只有不以 `-` 开头的位置参数是 Agent 标识，以 `-` 开头的选项照常转给 vitest（`scripts/verify-browser-runtime.mjs:405-409`）；委派用例登记在被委派的专业 Agent 下（`scripts/model-agents.mjs:5-6`），所以 `pnpm test:model office-general` 只跑综合办公自己的手动用例，不覆盖委派；未知、重复或没有登记用例的标识在资源创建前失败，消息取自 `MODEL_SELECTION_MESSAGES`；缺密钥最先失败；不给标识跑全部。受信通道 `pnpm ci:model <sha> <ref> --agents=<id,…>` 把同一选择传到 giap-vps，细节在 `scripts/README.md`（只链接，不重复）。
+  - 同一段写花费规则（design 决定 7）：PR 跑它改动的 Agent；共享改动（综合办公的路由表、委派名单和人设，共享 Skill 和 Skill 布局，镜像 Python 库）不带标识跑全部（「委派名单和人设」见 Decisions (5.3)）；阶段结束前不带标识跑一次全部；开发与生产用同一个管理员模型（`deepseek-v4.1-flash`，`managed-model.model.test.ts` 保存的管理员配置），不在其他模型上重跑。
+  - `## Evidence required: Real model tool` 的 Command 行加上带标识的形式。
+  - 不写全量运行的不稳定和逐用例验收：那是 #961 一次性的用户决定，规则归 #962。
+- ① 逐句核对：PR 描述列出新段每个事实对应的代码位置（选择解析 `scripts/model-agents.mjs:85-103`，入口 `scripts/verify-browser-runtime.mjs:400-406`，登记表顺序 `managed-model.model.test.ts:34-45`，两处跳过，模型名）。
+- ② `pnpm fmt:check` 通过；`bash scripts/docs-only-diff.sh` 认定为文档改动（`platform/test/*.md` 不在 `plugins/`、`images/` 下），所以不要求车道。
+- ③ 真实模型（任务行的验证）：本地 `pnpm test:model` 只在受信 Linux 上跑，所以经受信通道在 `<经审查的最终 SHA>` 的 checkout 里（`scripts/README.md:203`）运行 `pnpm ci:model <SHA> refs/heads/codex/issue-789-model-budget --agents=office-writer,office-general`。
+  - 镜像：为免在 VPS 上原地构建，先在同一 SHA 上跑 `pnpm lane:vps`（文档改动本不要求，这里只为得到三个角色的镜像；通过后照常 `lane:vps:post`，多一份 Docker 证据无害）。车道因与本 PR 无关的原因失败时停下回到用户，不改用别的镜像来源。保留车道暂存，装 `~/.config/dsh-team/verification-images/<SHA>.json`（核对三个角色），每次运行前确认它存在（`scripts/README.md:205`：缺失会静默改为原地构建）。
+  - 期望结果（照 6.1–6.2 ⑧ 的先例；VPS 上只用只读命令）：Actions run 结论 success，日志最后的 `serve` 收据为 `"command":"pnpm test:model office-writer office-general"`；owner `result.json` 为 `exitCode 0`、`cleanupComplete true`；本地 `.run/ci-model/<invocation>/invocation.json` 的 `approval.agents` 为 `["office-writer","office-general"]`；VPS 的 `ci/<invocation>/evidence/` 下有 `model-<runId>/`，没有 `yolo-isolation-*`，其中有 `office-docx.json`（writer 手动）、`office-delegation.json`（writer 委派）、`office-general.json`，没有其他 Agent 的文件；`result.json` 含 `selection: ["office-writer","office-general"]` 和 `cases: ["office-writer/manual","office-writer/delegated","office-general/manual"]`，没有 `absentBefore`、`exactFileAfter`、`wrongContentRejected`（`managed-model.model.test.ts:262-275`）；Actions 日志的 vitest 汇总里 `deployment-isolation` 为 skipped。
+  - 次数：首次加至多 1 次非代码原因的重试（10.1–10.2 ⑨ 的分类；本 PR 不改代码，所以没有修正一次）。重试用同一 SHA、新 ref `refs/heads/codex/issue-789-model-budget-2`；其他失败停下回到用户。最后一次尝试结束后才移除映射、车道暂存和 codex ref。
+- PR 描述：`## Runtime evidence` 写 ③ 的运行（Actions run、invocation、上面各项事实）和车道；issue 验收标准里「文档改动写明 review-only 的理由」由这次真实运行取代（先例 2.3 ③）。「未测试」写明：不带参数的全量运行（#962）、停用路由用例（第 17 组，尚不存在）、其余八个 Agent 的选择。
+- PR 预算：本块约 25 行，README 约 10 行，合计远低于 400。
+
+Decisions (5.3):
+
+- 共享改动包含综合办公的委派名单和人设（design 决定 7 原文只写「综合办公的路由表」）：委派用例登记在被委派的专业 Agent 下（`scripts/model-agents.mjs:5-6`），只选 `office-general` 只跑它的手动用例；而 #800 的四次人设修正（10.1–10.2 的决定记录）说明只改人设就会让专业 Agent 的委派用例失败。所以这三项都按共享改动跑全部。
+
+Non-goals (5.3): 改任何代码或测试；改 `scripts/README.md` 的通道说明；全量运行的不稳定（#962）；给任务行勾选（阶段末文档批次）；`plugins/office-agents/README.md`（5.2 已改）。
+
 ## 6. 受信模型通道传递 Agent 选择（`scripts/ci-vps-run.mjs`、`scripts/ci-vps-owner.mjs`、`scripts/ci-vps-invoke.mjs`）
 
 依赖：第 2、5 组。
