@@ -1,8 +1,9 @@
 # Office Agent bundle
 
 This DSH `0.2.1-rc.2` bundle provides the presets in [Presets](#presets);
-`office-general` (综合办公) is the fresh-profile default. General selects
-capabilities, delegates writing and checks results; writer drafts Chinese
+`office-general` (综合办公) is the fresh-profile default. General delegates
+specialist tasks by its nine-row routing table, does ordinary file operations
+itself, checks the results and reports them; writer drafts Chinese
 notices, requests, explanations and materials; proofreader lists wording,
 structure, format and internal-consistency problems without changing the
 original; minutes turns a meeting's text record into minutes with topics,
@@ -55,25 +56,44 @@ only and its DOCX is written through `build_docx`.
 Ordinary user/project skill discovery remains available. No document renderer
 or RAGFlow integration is introduced.
 
-General's production persona distinguishes substantive writing from ordinary
-file operations: notices and materials, including short ones, go through the
-native `subagent` tool. The tool takes a short `description`, a self-contained
+General's production persona carries a routing table with one row per
+specialist and does ordinary file operations itself: reading and listing files
+and writing content the employee supplies are not delegated. Specialist tasks
+go through the native `subagent` tool: notices and materials, including short
+ones, to writer; meeting minutes, work summaries and event plans to minutes,
+report and event even when they are saved as DOCX; proofreading, workbooks,
+decks, file organizing and knowledge questions to proofreader, data, slides,
+files and knowledge. Loading `official-writing` or `office-docx` is no reason
+to skip delegation. The tool takes a short `description`, a self-contained
 `prompt` and an explicit `agent_preset`; the row sets no default, so an omitted
 `agent_preset` makes the child inherit General's own preset, and a value outside
 the allowed presets is rejected.
-Include the user's facts and output path because the spawn child does not
-inherit the parent conversation. General may supply facts or drafts, then
-verifies and may edit the real artifact after child construction. Copying an
-already completed DOCX is not a substitute for the child's `build_docx` operation.
-When writer is not among the `agent_preset` choices, the administrator has
-disabled it: General tells the employee so, then writes with its own tools. A
-delegation that fails while writer is offered is reported, not replaced with
-parent-only writing.
-The shared `official-writing` skill preserves that boundary.
+The prompt carries the full request, the employee's materials and facts and the
+target path, because the spawn child does not inherit the parent conversation;
+General may first prepare facts or a draft and pass them along. Copying an
+already completed DOCX is not a substitute for writer's `build_docx` construction.
+When a specialist is not among the `agent_preset` choices, or General has no
+`subagent` tool, General treats it as disabled by the administrator: it tells
+the employee 「<中文名>已被管理员停用，由综合办公直接处理」, then does the task
+with its own tools under that specialist's boundaries (an itemized plan and an
+explicit reply before deleting, overwriting or moving over a file; proofreading
+lists problems without changing the original; knowledge questions are answered
+only from search results, without writing files). When the specialist is offered
+but the delegation fails (creation fails, is rejected or is cancelled), General
+reports the failure and does not do the task itself and claim it delegated.
+Both are persona rules: today the managed overlay does not filter
+`allowedAgentPresets`, so all nine values are always offered. The administrator
+switch arrives with the Agent catalog and overlay tasks of
+`openspec/changes/stage-3-agents-offline-capacity/`, and that change's
+disabled-route and delegation-failure real-model cases will prove the notice and
+the honest report.
+The shared `official-writing` skill carries the writing delegation, disabled
+and failure-report rules.
 All existing tools and skill discovery remain available, including ordinary
 file work and post-child checks. These instructions do not constitute proof of
-model compliance: native child contribution in the unchanged real-model task is
-the acceptance gate.
+model compliance: the real-model delegated cases and 综合办公's own manual case
+are the acceptance gate (`platform/test/README.md` § Policy, permission,
+office-delegation and real-model cases).
 
 Delegation uses only released DSH behavior; the bundle adds no selection plugin.
 General's `tool-subagent` row is configured as `{ provider: spawn, toolName:
@@ -94,8 +114,18 @@ closing text back to the parent; no `send_message` is needed to obtain the
 result. General alone also mounts `tool-subagent-control`: its `send_message`
 relays the employee's confirmation to the same files child after that child
 settles with a plan, and its `interrupt_agent` stops a child. General's persona
-asks it to verify the real file after that settlement and not to claim
-completion before receiving it.
+asks it not to claim completion before the settlement arrives. It then checks
+the real files against the employee's request; when the result meets it, General
+reports the child's result in the conversation and does not send the child back
+for format or details the employee did not ask for. Unless the employee asks,
+it creates or changes no workspace file and does not save the child's result as
+a file of its own.
+File organizing takes two rounds: the files child lists its plan and stops,
+General relays the plan to the employee and, after the employee explicitly
+agrees, sends the reply with `send_message` to the same child, which carries it
+out. General runs neither bash nor file-writing tools on those files, does not
+list, hash or recheck them with bash, takes the child's settlement as the
+result and uses only `read` when it needs to look at a file.
 
 The image copies `package.json`, `docx-construction.js`, `cordis.patch.yml`,
 `agents.json` and the whole `skills/` directory into the canonical root-owned copy
@@ -270,8 +300,9 @@ checks do not run. One successful run covers both rows. Each specialist Agent's
 row is selected by its own id: `pnpm test:model office-proofreader` runs its
 manual case, then the same task delegated by 综合办公; `pnpm test:model
 office-general` runs only 综合办公's own manual file task.
-Parent facts/drafts and later parent edits remain allowed; the delegated task
-does not certify independent content authorship or rendered page layout.
+In the writer's delegated case, parent facts/drafts and later parent edits
+remain allowed; the delegated task does not certify independent content
+authorship or rendered page layout.
 
 Missing or empty `DMXAPI_KEY` makes this shared entry exit nonzero with
 `DMXAPI_KEY is required for real-model verification` before provisioning.
