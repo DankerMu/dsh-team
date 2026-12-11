@@ -8,7 +8,7 @@
       "version": "1.2.0",
       "disableable": false,
       "skillDirs": ["skills/shared"],
-      "digest": "47199fa59188385e366fcc5f6083c325ea1a14293a51df0fd148d4f9adfbea87"
+      "digest": "1e267e70e77349ee3d34e407afad31aac9c1706a168fedc06c25ddf4913a8632"
     },
     {
       "id": "office-writer",
