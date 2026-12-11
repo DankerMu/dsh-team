@@ -368,7 +368,8 @@ receipts and inconsistent receipt fields reject without successful metadata.
 `build_docx` uses the unchanged managed mutation authorization/revocation gate.
 
 This proves an observable construction operation, not independent authorship.
-Parent facts/drafts and later parent edits are permitted; boundary bytes are
+In the writer's delegated acceptance, parent facts/drafts and later parent
+edits are permitted; boundary bytes are
 checked against the construction receipt, while final delivery is inspected
 separately without requiring final-hash equality. The employee-writable profile
 registration copy that DSH loads is not a tamper-proof attestation, and directory descriptors are not a claim
