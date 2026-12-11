@@ -3130,28 +3130,36 @@ Review focus (10.1–10.2):
 - 确定性发射方都显式传预设，宿主文件不超过 800 行。
 - P：表里九个值都改了，链的每个不等式由测试断言；owner 的时钟压缩跟着 T8 改；没有遗漏的副本；`model.yml` 只改 `timeout-minutes`。
 
-Risk packs (10.3): fixture level expanded（与 issue 建议一致：说明的是综合办公对全部专业 Agent 的委派，属共享行为）。selected - Documentation（`plugins/office-agents/README.md` 委派段、`docs/EMPLOYEE_GUIDE.md`、`design.md` 决定 2 的工具表；每个事实对着人设、插件行和用例核对，见 ①）、不写尚不存在的能力（Agent 停用开关由第 12–16 组加，被停用 Agent 的 Session 表现归 18.2，已有卷的自动同步归第 19–25 组，见「边界」）、证据（`plugins/` 下的 Markdown 不算文档改动，`scripts/docs-only-diff.sh:49-55`，要跑车道）；not selected - 人设、Skill、`agents.json`、测试、平台代码、镜像、真实模型（只改说明，不改任何预设行为；README 不在任何 Agent 摘要里，`plugins/office-agents/README.md` 的 Agent manifest 一节，所以不升版本）。
+Risk packs (10.3): fixture level expanded（与 issue 建议一致：说明的是综合办公对全部专业 Agent 的委派，属共享行为）。selected - Documentation（`plugins/office-agents/README.md` 的开头和委派段、`docs/EMPLOYEE_GUIDE.md`、`design.md` 决定 2 的工具表；每个事实对着人设、插件行、用例和截图核对，见 ①）、不写尚不存在的能力（Agent 停用开关与被停用 Session 的表现由第 12–18 组加，已有卷的自动同步由第 19–25 组加，见「边界」）、证据（`plugins/` 下的 Markdown 不算文档改动，`scripts/docs-only-diff.sh:49-55`，要跑车道）；not selected - 人设、Skill、`agents.json`、测试、平台代码、镜像、真实模型（只改说明，不改任何预设行为；版本门禁只比 `agents.json`，README 不在任何 Agent 的 digest 里，不升版本）。
 
 - 改动：
-  - `plugins/office-agents/README.md` 委派段（今天从「General's production persona distinguishes …」到「… not to claim completion before receiving it.」，约 `:58-95`）改写为与 `cordis.patch.yml` 中 `office-general` 人设一致的路由说明：
-    - 普通文件操作自己做，专业任务按九行路由表委派，`agent_preset` 必须显式；纪要、总结汇报和会务活动方案即使要 DOCX 也走各自的专业 Agent；
-    - `prompt` 自带事实和路径（子 Agent 不继承对话）；异步结算；收到结算后核对真实文件和员工要求，结果已满足就直接在对话里汇报，不为员工没提的格式或细节返工，员工没要求时不新建或改动工作区文件、不把结果另存成文件。今天 `:66` 的「verifies and may edit the real artifact after child construction」按新人设收窄（写作用例的父 Session 仍可以核对，`platform/test/README.md` 的写作委派段不改）；
-    - 文件整理：计划转告员工，员工同意后 `send_message` 给同一个子 Agent，父 Session 不用 bash 或写文件工具处理这些文件、不用 bash 复核，以结算为准、需要时只用 `read`；
-    - 专业 Agent 不在可选值里（或没有 `subagent` 工具）时告知员工并自己完成、沿用三条边界；在可选值里而委派失败时如实报告。这两条写明是人设规则：今天九个值总在可选值里，停用开关在第 12–14 组落地，人设的告知与如实报告由 17.3、17.4 的真实运行证明；
-    - 写作 `build_docx` 构造与复制反例的句子保留。
-    - 「How to verify」与 `tool-subagent` 配置那几段只在与上面冲突时改；不重复 `platform/test/README.md` 的用例细节，链接过去。
-  - `docs/EMPLOYEE_GUIDE.md` 新增「## 办公 Agent」一节，放在 Office 两节之前，开头段落的「Office 两节的前提」不改，另写本节自己的前提：
-    - 新会话默认是综合办公，它按任务把工作交给对应的专业 Agent，并在对话里汇报结果；员工也可以在新会话里点会话标题旁显示当前 Agent 名的按钮，在菜单里直接选一个专业 Agent（`office-agent-model-fixture.mjs` 的 `startOfficeTask`：`NEW_BTN` 后点 `SEAT`，菜单项以中文名开头）。
-    - 十个 Agent 各一行：中文名（取 `agents.json`）、做什么、交付什么（DOCX/XLSX/PPTX/只在对话里），以及员工要知道的边界：校对只列问题、不改原文，要批注副本要另外说；文件整理在删除、覆盖或移动覆盖文件前先列计划，等你明确答复；制度与知识检索只依据所选知识库本轮的检索结果作答并给出来源，没有选择知识库时说明没有检索，不写文件（范围控件见 `plugins/knowledge-base/README.md`）。每条对照该预设的人设（`cordis.patch.yml`）和 README 开头的职责段。
-    - 前提：这些 Agent 随办公 bundle 提供；已有员工的实例保留原来的组合（README 开头「existing user volumes are preserved」），新建账号或由管理员「重置配置」后才有（与 Office 两节的前提同一机制；25.1 会改写这句）。
-    - 不写管理员停用 Agent（18.2），不写模型名和验收细节。
+  - `plugins/office-agents/README.md`：
+    - 开头 `:4-6`「General selects capabilities, delegates writing and checks results」改为按九行路由表委派专业任务、自己做普通文件操作、核对并汇报。
+    - 委派段（今天从「General's production persona distinguishes …」到 `:98` 的「… not to claim completion before receiving it.」）改写为与 `cordis.patch.yml` 中 `office-general` 人设一致的路由说明：
+      - 普通文件操作自己做，专业任务按路由表委派，`agent_preset` 必须显式；纪要、总结汇报和会务活动方案即使要 DOCX 也走各自的专业 Agent；
+      - `prompt` 自带事实和路径（子 Agent 不继承对话）；异步结算；收到结算后核对真实文件和员工要求，结果已满足就直接在对话里汇报，不为员工没提的格式或细节返工，员工没要求时不新建或改动工作区文件、不把结果另存成文件。今天 `:66` 的「verifies and may edit the real artifact after child construction」按新人设收窄；
+      - 文件整理：计划转告员工，员工同意后 `send_message` 给同一个子 Agent，父 Session 不用 bash 或写文件工具处理这些文件、不用 bash 复核，以结算为准、需要时只用 `read`；
+      - 专业 Agent 不在可选值里（或没有 `subagent` 工具）时告知员工并自己完成、沿用三条边界；在可选值里而委派失败时如实报告。写明这两条是人设规则：今天覆盖层不过滤 `allowedAgentPresets`，九个值总在可选值里；停用开关由本 change 的 Agent 目录和覆盖层任务加入，人设的告知与如实报告由本 change 的停用路由和委派失败真实用例证明（正文写任务名，不写裸编号，避免与 `:253-254` 表里旧 change 的 17.3、17.4 混淆）；
+      - 写作 `build_docx` 构造与复制反例的句子保留；
+      - `:72`「The shared `official-writing` skill preserves that boundary」改为只说该 Skill 承载写作委派、停用和失败报告三条，不再声称与整段一致：`skills/shared/official-writing/SKILL.md:10` 仍写父 Agent「可以在子任务后核验和修正产物」，与新人设「员工没要求时不改动工作区文件」不一致。改 SKILL.md 属 Non-goals，PR 列为残余并另开 issue。
+    - `tool-subagent` 配置段与 `:134` 的「Verification on giap-vps」、`:244` 的「Preset acceptance tasks」只在与上面冲突时改；不重复 `platform/test/README.md` 的用例细节，链接过去。
+  - `docs/EMPLOYEE_GUIDE.md`：
+    - 新增「## 办公 Agent」一节，放在 Office 两节之前：
+      - 平台初始的新会话默认是综合办公（员工可以在 DSH 设置里改默认，本节不展开），它按任务把专业工作交给对应的专业 Agent，并在对话里汇报结果；
+      - 直接选专业 Agent：在新会话页输入框上方、工作目录旁的 Agent 按钮里，发第一条消息之前选；菜单里还有 DSH 自带的几种模式。已开始的会话保持原来的 Agent，要换就新建会话。出处：截图 `.run/issue213/final-model-evidence/model-f2ef334a-1cea-42b0-a337-df330b57a0c1/office-preset-menu.png`（#213 运行时只有两个办公 Agent，控件位置相同），`office-agent-model-fixture.mjs` 的 `startOfficeTask`（`NEW_BTN`、`SEAT`，菜单项以中文名开头）和 `boundSession` 注释（选择在 Session 建立前暂存）；
+      - 十个 Agent 各一行：中文名（取 `agents.json`）、做什么、交付什么（DOCX、XLSX、PPTX 或只在对话里），以及员工要知道的边界：校对只列问题、不改原文，要批注副本要另外说；文件整理在删除、覆盖或移动覆盖文件前先列计划，等你明确答复；制度与知识检索只依据本轮检索结果作答并给出来源、不写文件。范围默认是「知识库：全部」；只有取消全选（「知识库：不检索」）或部署没有配置知识库时，它才回答本轮未检索（`plugins/knowledge-base/README.md:44,53`，`cordis.patch.yml` 中 `office-knowledge` 的人设）；范围控件只在你自己的会话里，委派出去的子 Agent 用委派当时的范围（`plugins/knowledge-base/README.md:60-61`）。每条对照该预设的人设和 README 开头的职责段；
+      - 不写管理员停用 Agent（18.2），不写模型名和验收细节。
+    - 前提：不另写前提句，把开头 `:5` 的前提段扩到新节，只写可观察的症状和补救：菜单里没有这些办公 Agent、只有综合办公和公文与材料写作，或实例因旧配置启动失败时，请管理员「重置配置」。出处：`plugins/office-agents/README.md:117-120`（已有的非空卷不安装、不覆盖 bundle）、`docs/DEPLOY.md` 升级说明里 `office-agents` 只经员工 profile 副本生效的那一条。这样 25.1 删这一段时一并删掉，不留过期句。
   - `design.md` 决定 2 的工具表：`office-general` 一行的工具补上 `subagent-control`（`send_message`、`interrupt_agent`），说明列写明它用于把员工的确认转给文件整理子 Agent（10.1–10.2 的 Q1 已定，Non-goals (10.1–10.2) 把这项措辞划给 10.3）。issue 的 PR Boundary 只写两个文件；`design.md` 属本 change 的规格文件，按 10.1–10.2 的划分一并改，PR 描述写明。
-- ① 逐句核对：PR 描述列出每个新句子对应的出处（人设行、插件行、用例或 README 段）。
-- ② `pnpm fmt:check`、`pnpm lint:agents` 退出 0；`openspec validate stage-3-agents-offline-capacity --strict --no-interactive` 通过。
+- ① 逐句核对：PR 描述列出每个新句子对应的出处（人设行、插件行、用例、截图或 README 段）。
+- ② `pnpm fmt:check`、`pnpm lint:agents` 退出 0（`lint:agents` 的文件列表不含这两个文件，`scripts/check-agents-commands.sh:20-23`，对内容不起作用）；`openspec validate stage-3-agents-offline-capacity --strict --no-interactive` 通过。
 - ③ 车道：`plugins/` 下的 Markdown 需要 Docker 证据，在经审查的最终 SHA 上跑 `pnpm lane:vps` 并 `lane:vps:post`。不跑真实模型（不改人设、Skill 或预设行）。
-- PR 预算：本块约 30 行；README 委派段改写约 60 行、指南约 30 行、design 约 2 行；合计约 130，低于 400。
+- PR 描述：`## Runtime evidence` 放车道证据，并写明内容不改变任何运行行为、正确性靠 ① 的审查；「未测试」写明文档内容没有机器检查，十个 Agent 都在时的菜单没有截图。
+- PR 预算：本块约 45 行；README 约 60 行、指南约 35 行、design 约 2 行；合计约 140，低于 400。
 
-Non-goals (10.3): 改人设、Skill（含 `official-writing/SKILL.md` 的措辞）或任何预设行；Agent 停用与被停用 Session 的说明（12–18 组）；已有卷的自动同步说明（25.1）；`platform/test/README.md`；给任务行勾选（阶段末文档批次）。
+Review focus (10.3): 每个新句子有出处且与人设一致；没有写停用开关、被停用 Session 或自动同步；界面描述与截图一致；与 `official-writing/SKILL.md:10` 的不一致已列为残余；前提段扩写后 25.1 删一处即可。
+
+Non-goals (10.3): 改人设、Skill（含 `official-writing/SKILL.md` 的措辞）或任何预设行；Agent 停用与被停用 Session 的说明（12–18 组）；已有卷的自动同步说明（25.1）；`platform/test/README.md`；README `:253-254` 表里旧 change 的编号；给任务行勾选（阶段末文档批次）。
 
 ## 11. 停用行为探测（`platform/test/`）
 
