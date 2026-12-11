@@ -3170,6 +3170,56 @@ Non-goals (10.3): 改人设、Skill（含 `official-writing/SKILL.md` 的措辞�
 Suggested fixture level: compact - 只加测试自有的探测用例，不改产品代码
 Minimal mergeable slice: atomic - 一个探测用例和它的结论记录
 
+Risk packs (11.1): fixture level compact（与 issue 建议一致：只加测试自有的探测用例，不改产品代码）。selected - 测试证据（探测的价值全在证据：每个问题记录原始观测，测试只在观测做不成时失败，不因答案是「不成立」而失败，见 ②）、运行时假设（结论决定第 15 组、17.2、18.1 能否进行；静态阅读只给出候选，真实镜像上的观测才算数）、共享测试夹具（只调用已经导出的函数，已有测试和夹具一律不改，见「边界」）。not selected - 平台代码、插件、镜像、覆盖层生成器（`platform/src/`、`plugins/`、`images/` 都不改）、Public API、Auth、Config、真实模型（只用确定性适配器）。
+
+PR 体量：用户 2026-12-11 决定单 PR 加 `diff-limit-exempt` 标签（预计约 650 行，全部是测试自有文件和 `design.md` 的结论）；这一决定只用于本 PR。
+
+静态阅读（发行版 0.2.1-rc.2，`npm pack` 后只读，引用记入 PR 描述）给出的探测依据：
+
+- 停用一个预设：覆盖层追加 `{id: 'preset-<id>', disabled: true}`。
+- 历史：`session/page`，冷读，不激活 Agent。新消息：`session/prompt` 经 `resolve` 包成 `gateway/internal`；原始的 `agent-preset/not-found` 是否出现在 message 里要实测。Session 的预设：`session/projections` 的 `agentPreset`，事件为 `agent-preset/selected`。
+- 个人默认：Web 设置调 `settings/update('agent-preset-registry', {selectedDefault})`。注册表取 `selectedDefault ?? default`。无插入的补丁行整体替换 `config`；office bundle 自己就带 `{id: agent-preset-registry, config: {default: office-general}}`（`plugins/office-agents/cordis.patch.yml:1-3`），所以这一行可能盖掉写在下层的 `selectedDefault`。落盘位置要实测。
+- 委派工具：名单里每个 id 都经 `readDocument` 校验，校验在每个 Agent 创建时进行；失败的表现可能是工具缺席，也可能是 Session 创建失败，要实测。可选值在适配器收到的 `options.tools[]` 中，`name === 'subagent'` 那一项的 `parameters.properties.agent_preset.enum`。
+- 客户端：`lastAgentError` 没有任何 UI 渲染；`session/prompt` 失败时以 Toast 显示 `${message} (${code})`。插件可用的候选：`ctx.conversation.blocks.set(sessionId, {reason})`（组合框阻断，reason 作占位文字）、`ctx.remote.$on('api-session/error')`、会话级 slot（`conversation.input.dock` 等）。客户端代码经包的 `package.json` 里 `dsh.client`（`inject` 声明服务）加 `window.__ModuleLoader__.load` 送到页面；`webserver/index-inject` 只推一个 `kind: 'global'` 值（`plugins/platform-nav/index.js:44-46`、`package.json` 的 `dsh.client`）。
+- bundle：员工选择存于 profile 的 `package.json` 的 `dsh.profile.bundles`。运行中 `pluginManager/setBundleEnabled(name, true)` 重组 profile：bundle 自己的行不过滤名单，覆盖层行仍在其后生效。
+
+- 改动（只新增测试自有文件，加 `design.md`）：
+  - `platform/test/agent-disable-probe.docker.test.ts`：按 `office-delegation.docker.test.ts:40-110` 的方式起真实用户镜像（`runUserImage`、`collectComposition`、`migrationOverlayInput`、`generateManagedConfig`、`execScript`）。基础覆盖层由生成器产出，探测行追加在其后（手写，不改生成器）。用同一个 DSH home 按下面的顺序多次启动 `dsh --profile web --patch <overlay>`（同一 home 多次启动是 `permission-tiers-fixture.ts:31-64` 的现有做法）。
+  - 拆分：`execScript` 是同步的，`docker wait` 上限 60s（`managed-policy-fixture.ts:123-196`），每次启动的就绪截止 12s。所以一次 `execScript` 最多做 3 次启动，状态经共享卷传递。容器里每一步先把证据增量写进 `/data/home/agent-disable-probe-<step>.json`；宿主在 `finally` 里读回已写出的部分（照 `settleOfficeEvidence` 的做法），因为 `execScript` 遇非零退出直接抛错、不返回 stdout。
+  - 测试自有宿主插件（`platform/test/agent-disable-probe-host.mjs`）：确定性适配器（沿用 `office-delegation-host.mjs` 的 `OwnedAdapter` 写法），每次请求记录工具名和 `subagent` 工具的 `parameters`；在容器内经 RPC 执行步骤并写证据。复制的片段受 3% 重复门禁约束（`jscpd.json` 只排除 `*.test.ts`），超出就改为 import；宿主文件不超过 400 行。
+  - 测试自有客户端包，只用于 (d)：放进状态卷（例如 `/data/home/agent-disable-probe-client/`），带 `package.json` 的 `dsh.client`（`platform: web`、`inject` 列出所需服务），宿主一半经覆盖层 `insert`，以绝对路径加载（同 `platform-nav` 的 `/opt/dsh-team/platform-nav/index.js`）。被停用的 id 按决定 13 的路径传递：写在该行的 `config` 里（例如 `disabledAgents`），由宿主一半经 `webserver/index-inject` 的 `kind: 'global'` 推给客户端。客户端不调 `agentPresets.list` 对照，也不写死 Session id。
+  - (d) 的浏览器路径：另起一个 web 容器，用同一个状态卷。只用已经导出的函数自己拼，不 import、不导出也不复制 `prepareWeb`（它写死了权限用例的 provider、档位和固定行，`permission-browser-fixture.mjs:604-671`）：覆盖层用 `generateManagedConfig`、`writeManagedConfig`，加上 `lifecycleWebNetwork(lifecycle, 'ui')`、`webAddress`，追加停用行和探测宿主、客户端两个 `insert`；启动和取 cookie 用 `runWebStartup`、`qualifyHostSession`、`execWebScript`；页面用 `openMappedPage`、`mappedRpc`、`navigateReady`；`openMappedPage` 要传 `runtime`、`profile`、`receiptFile`（`scripts/probe-mapped-host.mjs:192-201`），运行时取 `isolatedBrowserRuntime(lifecycle.runId)`（照 `permission-tiers.docker.test.ts` 的 `runBrowserCase`），旗标取 `mappedFlags`，profile 放在临时目录。web 描述对象的字段照 `permission-browser-fixture.mjs:655-667` 由 lifecycle 填写。不复用 `runPermissionBrowserScenario`。
+  - `design.md` 事实核查 1：由编排方按证据写结论，更正静态阅读中与实测不符的句子（例如「员工看到的是英文内部错误」）。
+- 证据字段：每个观测字段只有三种值，(1) 实测值，(2) `{notApplicable: '<哪一步的什么结果使它不适用>'}`，(3) `{failed: '<原始错误>'}`，后者表示操作执行了但被拒或抛错。缺失和裸 `null` 都算观测没做成。每个问题有 `holds: true|false`。holds 的每个输入都必须是实测值：任一输入为 `notApplicable` 或 `failed` 时，holds 一律记 `false`，下面某项规则明示了另一种记法的除外；测试核对这一点。
+- 步骤与判定：
+  - (a) 启动 1，`office-event` 未停用：以 `agentPreset: office-event` 建 Session，完成两轮，记 `session/page` 的事件和 `session/projections`。启动 2，追加 `preset-office-event` 停用行：`session/page` 两轮仍在；`session/prompt` 的返回原样记录（code、message）；前后 `session/page` 对比没有新的用户消息或回合；`agentPreset` 仍为 `office-event`，没有新的 `agent-preset/selected`。启动 3，去掉停用行：同一 Session 再发一条，以 `office-event` 完成。holds 要求启动 2 的四条和启动 3 的继续全部成立（启动 3 对应规格「重新启用后继续」）。
+  - (b) 覆盖层的员工项都是 `employee`，生成器不为它们写行（`managed-policy-fixture.ts:75-89`、`generate.ts:195`），bundle 自带的注册表行在每次启动里都在。顺序如下：
+    - 设置：在未停用的启动里经 `settings/update` 把 `selectedDefault` 设为 `office-slides`。记录 DSH home 下哪些文件变了，以及 `selectedDefault` 写在哪个文件的哪一行（diff 文件列表加该行内容，不复制整个 profile）。
+    - 基线：不停用，重启。记 `agentPresets/list` 的 `isDefault`，不带 `agentPreset` 新建 Session，记绑定的预设。基线绑定 `office-slides`，说明个人默认在 bundle 行之上仍然生效，A、B 才有区分。基线不是 `office-slides` 时照实记录：个人默认已经盖不过，B 不再有意义，结论按「覆盖层能否盖过」写 holds，并写明原因。
+    - 启动 A：停用 `preset-office-slides`，不追加注册表行。不带 `agentPreset` 新建 Session，记结果。
+    - 启动 B：停用加上 `{id: 'agent-preset-registry', config: {default: 'office-general'}}`（这一行与 bundle 自带的行相同，追加在覆盖层末尾）。记 `isDefault`，不带 `agentPreset` 新建 Session，记结果和绑定的预设，并记录员工的 `selectedDefault` 是否仍在原文件里。
+    - 启用中的个人默认：把 `selectedDefault` 改为 `office-data`，在 B 的条件下重启（`office-slides` 仍停用，注册表行仍在），不带 `agentPreset` 新建 Session，记绑定的预设。15.2 要求它不变，所以绑定到 `office-general` 也照实记录，作为第 15 组的材料。
+    - holds：启动 B 的新 Session 绑定 `office-general`。只在 B 不成立时，再记启动 C（注册表行写 `selectedDefault: office-general`）的同样观测，作为回到用户的材料；B 成立时启动 C 记 `notApplicable`。
+  - (c) 启动 D：bundle 在启动时启用，停用 `preset-office-slides`，名单不过滤。以 `office-general` 建 Session 发一条：记 Session 创建结果、适配器收到的工具名、有没有 `subagent`；创建失败时工具字段记 `notApplicable`。启动 E：再追加 `preset-office-general` 的整行 `config` 替换，内容取 bundle 行、名单去掉 `office-slides`，`!!js` 等标签沿用生成器解析出的值：记 `agent_preset` 的 `enum`。holds：D 的 Session 创建成功且适配器收到的工具里没有 `subagent`，且 E 中 enum 恰为另外八项（清单顺序）。D 的 Session 创建失败时 holds 记 `false`（issue 问的是「委派工具无法发布」，不是「Session 无法创建」），另设字段 `sessionCreationFailedWithStaleList: true` 单列，结论里写明（影响第 13 组）。
+  - (d) 在上面的 web 容器里，浏览器打开启动 2 的停用 Session。客户端插件从 global 拿到停用 id，对照 `sessions` 快照里该 Session 的 `agentPreset`，命中时调 `conversation.blocks.set`，写入「该 Agent 已被管理员停用」。记录：
+    - 插件声明的 `inject` 和实际拿到的服务；
+    - 判定依据；
+    - DOM 中是否出现该中文，以及是否仍出现英文 `gateway/internal` 或 `agent-preset/not-found`；
+    - 截图和控制台错误。
+    - 对照：同一 web 容器再启动一次，覆盖层不加客户端包，打开同一 Session 点发送，记 Toast 原文和截图。先跑对照，再跑插件启动，或者反过来，在证据里写明顺序。
+    - holds：依次尝试候选 `conversation.blocks.set`、`api-session/error`、会话 slot，任一候选做到中文提示可见、DOM 中没有英文错误文本、判定来自 global 中的停用 id，就记 holds，并写明是哪一个候选。前面失败的候选和没试的候选不算 holds 的输入（这是总则的明示例外），各自的结果仍记录，没试的记 `notApplicable`。全部候选都不成立才记 `false`。
+  - (e) 启动 F：先改 profile `package.json` 的 `dsh.profile.bundles` 关掉 office bundle，再 `collectComposition`，用这次的组合生成 F 的覆盖层（员工自选状态，不碰 bundle 行），证据里记 F 覆盖层中有没有 `preset-office-*` 行，再追加 `preset-office-slides` 停用行。运行中调 `pluginManager/setBundleEnabled(<bundle>, true)`，记返回值。之后记 `agentPresets/list`（不含 `office-slides`）、以 `office-general` 新建 Session 的结果、`subagent` 工具是否发布及其 enum；创建失败时后两项记 `notApplicable`。holds：综合办公能新建 Session。委派工具缺席不算不成立，照实记录供 17.2 使用。
+- 回到用户（issue 原文）：「(b) 覆盖层盖不过员工个人默认 → 第 15 组暂停；(d) 找不到 `platform-nav` 拦截 `agent-preset/not-found` 的位置 → 18.1 暂停；(e) 运行中重新勾选 bundle 后综合办公无法新建 Session → 17.2 暂停。出现任一情况时在本 issue 记录证据并回到用户，不改成更弱的做法。」这三项中任一项记为 does not hold 时，编排方在 #802 贴证据并问用户，不改测试去换一个更弱的判定。
+- ① 证据：容器内写 `/data/home/agent-disable-probe-*.json`，宿主一侧写 `.run/issue802/probe-<runId>.json` 和截图。每个问题另向 stdout 写一行 `PROBE 11.1 (<x>) holds|does-not-hold`（用 `process.stdout.write`，不用 `console`），车道的 custody stdout 因此带回结论；编排方在删除 staging 前用 scp 取回 `.run/issue802/`。
+- ② 测试只在观测没做成时失败：启动失败、RPC 无返回、证据字段缺失或为裸 `null`、浏览器起不来。某项为 does not hold，或字段为 `notApplicable`、`failed`，都不算失败；测试为每个字段核对它属于三种值之一。
+- ③ 本地：`pnpm check` 退出 0（含 `duplicate-code`、`dead-code`、`lint:tests`）；`openspec validate stage-3-agents-offline-capacity --strict --no-interactive` 通过。实现方不能跑 `test:docker`；编排方在 giap-vps 上跑 `pnpm lane:vps`，custody 的计数由本 PR 新增的文件和用例推出（不再是 42/151），在经审查的最终 SHA 上跑并 `lane:vps:post`。
+- ④ 清理：每次启动后停掉 DSH 进程；容器和卷由 `runUserImage` 和 lifecycle 的 `registerContainer` 回收。(d) 的浏览器不在其中，按 `permission-browser-fixture.mjs:536-547,585-601` 的 finally 顺序回收：`page.close()`、`browser.chrome.stop()`、`rescueChrome(<profile>/chrome.receipt.json)`、删除临时 profile。
+- 边界：不改 `platform/src/`、`plugins/`、`images/`。已有测试和夹具一律不改，只 import 已经导出的函数。`platform/test/README.md` 的既有段落不改，只有 `pnpm lint:*` 要求时才加一行列出新用例。
+
+Review focus (11.1): 每个 holds 的判定与 issue 的问法一致，没有在测试里变弱；观测是原始数据（返回值、文件差异、enum、DOM），不是推断；判定为 does not hold 时测试仍然通过且证据完整；三种字段值的核对没有漏洞；(b) 有基线；(e) 的组合在 bundle 关闭后重新采集；客户端插件按决定 13 的路径拿停用 id；只用已导出的夹具函数，没有改动已有测试和夹具；holds 不能由 `notApplicable` 或 `failed` 推出；体量在豁免说明范围内。
+
+Non-goals (11.1): 实现停用开关、覆盖层过滤或 `disabledAgents`（第 13 组）；清除个人默认（第 15 组）；中文提示的产品实现（18.1）；17.1、17.2 的正式用例（本探测只给结论，不承担它们的断言）；改生成器或夹具的行为；真实模型。
+
 ## 12. Agent 目录：清单读取、存储、审计和接口（`platform/src/plugin-catalog/`、`platform/src/db/`、`platform/src/audit/`、`platform/src/admin/`）
 
 依赖：第 2 组（清单格式）、第 11 组。
