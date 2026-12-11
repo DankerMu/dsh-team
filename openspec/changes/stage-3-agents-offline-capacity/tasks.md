@@ -2841,7 +2841,7 @@ Build shape (10.1–10.2):
     不安装依赖、不联网检索；没有实际执行或核验的事项不得声称完成。
     suffix:
     专业任务按下表委派，调用 subagent 时 agent_preset 必须显式写成表中的标识，不能省略：
-    office-writer（公文与材料写作）：新建或实质性改写通知、请示、说明等公文和材料，包括简单通知；
+    office-writer（公文与材料写作）：新建或实质性改写通知、请示、说明等公文和材料，包括简单通知；会议纪要、总结汇报和会务活动方案即使要保存成 DOCX，也交给下表对应的专业 Agent；
     office-proofreader（材料校对）：检查文稿的用词、结构、格式和数据一致性；
     office-minutes（会议纪要）：把会议记录整理成纪要；
     office-report（工作总结与报告）：把多份材料整合成总结或汇报；
@@ -2962,6 +2962,7 @@ Decisions (10.1–10.2)，用户已决定（2026-12-10）：
 - Q8：八条新委派用例的父 Session 不得调用 `write`、`edit`、`build_docx`（`office-delegation-parent-write`），比规格严；写作委派不加这条，复制反例依赖父 Agent 事后编辑。
 - 用户 2026-12-10：第 1 次真实运行以 `office-proofreader-workspace` 失败，原因是综合办公在结算后自行把子 Agent 的结果写成文件；修人设，该次按人设修正一次处理，第 2 次运行用 `refs/heads/codex/issue-800-routing-2`。
 - 用户 2026-12-10：第 2 次真实运行以 `office-minutes-turn` 失败，原因是综合办公在结算后自行要求子 Agent 把待办改成 Word 原生表格（员工没有提出），子 Session 因 `send_message` 多跑一轮；按 ⑨ 停下交用户，用户选择再修人设：结果已满足员工要求时直接汇报，不为员工没有提出的格式或细节返工。第 3 次（最后一次）运行用 `refs/heads/codex/issue-800-routing-3`，再失败就停。
+- 用户 2026-12-10：第 3 次真实运行以 `office-delegation-preset` 失败（会务方案委派传的 `agent_preset` 不是 `office-event`，子 Agent 名为「起草会务方案 DOCX」）；⑩ 的 3 次已用完，用户追加最多 2 次：修路由表中 office-writer 一行，写明会议纪要、总结汇报和会务活动方案即使要保存成 DOCX 也交给对应的专业 Agent；第 4 次在修正后的 SHA 上运行，用 `refs/heads/codex/issue-800-routing-4`；第 5 次只用于第 4 次中后续用例首次暴露的失败，按 ⑨ 分类处理；已修正过的码再次出现就停。
 
 P「放宽真实模型通道的期限」（`Refs #800`，先于合同 PR 合入）：
 
