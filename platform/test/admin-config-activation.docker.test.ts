@@ -282,7 +282,7 @@ it('keeps the running model selector unchanged after save and activates the new 
             id: 'platform-nav',
             name: '/opt/dsh-team/platform-nav/index.js',
             disabled: false,
-            config: { admin: false, pluginCatalog: REQUIRED_LOCKS },
+            config: { admin: false, pluginCatalog: REQUIRED_LOCKS, disabledAgents: [] },
           },
           OFFICE_HINTS_ROW,
         ]);
@@ -305,7 +305,7 @@ it('keeps the running model selector unchanged after save and activates the new 
             id: 'platform-nav',
             name: '/opt/dsh-team/platform-nav/index.js',
             disabled: false,
-            config: { admin: true, pluginCatalog: REQUIRED_LOCKS },
+            config: { admin: true, pluginCatalog: REQUIRED_LOCKS, disabledAgents: [] },
           },
           OFFICE_HINTS_ROW,
         ]);

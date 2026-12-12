@@ -39,6 +39,7 @@ export interface StartUserContainerInput {
   readonly modelSettings: Omit<ManagedConfigInput['modelSettings'], 'apiKeyConfigured'>;
   readonly modelKey?: string | undefined;
   readonly pluginCatalog: PluginCatalog;
+  readonly agentStates: ManagedConfigInput['agentStates'];
   readonly signal?: AbortSignal;
   readonly onVerifiedAbsent?: (identity: AbsentInstanceIdentity) => void;
 }

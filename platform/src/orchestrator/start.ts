@@ -544,13 +544,14 @@ async function managedOverlay(
   office: { readonly decision: DocumentServerDecision; readonly settings: Settings },
   composed: Omit<
     Parameters<typeof generateManagedConfig>[0],
-    'instanceAddress' | 'platformPort' | 'office'
+    'instanceAddress' | 'platformPort' | 'office' | 'agentStates'
   >,
 ): Promise<string> {
   const layout = instanceAddressLayout(network.subnet);
   const { upstreamMode } = input.transport.config;
   const generated = generateManagedConfig({
     ...composed,
+    agentStates: input.agentStates,
     instanceAddress: layout.container,
     platformPort: upstreamMode === 'network' ? input.config.port : null,
     office: officeOverlay(

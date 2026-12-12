@@ -45,6 +45,7 @@ const INPUT: ManagedConfigInput = {
   bundles: [],
   platformPort: null,
   office: null,
+  agentStates: [{ id: 'office-general', enabled: true }],
 };
 
 const CREDENTIAL_REALM = { credentials: 'dsh-team-platform' };
@@ -644,7 +645,7 @@ describe('generateManagedConfig', () => {
               id: 'platform-nav',
               name: '/opt/dsh-team/platform-nav/index.js',
               disabled: false,
-              config: { admin, pluginCatalog: {} },
+              config: { admin, pluginCatalog: {}, disabledAgents: [] },
             },
             {
               id: 'office-hints',
@@ -703,8 +704,8 @@ describe('generateManagedConfig', () => {
 
     expect(
       administrator.content.replace(
-        '"config":{"admin":true,"pluginCatalog":{}}',
-        '"config":{"admin":false,"pluginCatalog":{}}',
+        '"config":{"admin":true,"pluginCatalog":{},"disabledAgents":[]}',
+        '"config":{"admin":false,"pluginCatalog":{},"disabledAgents":[]}',
       ),
     ).toBe(employee.content);
     expect(administrator.content.split('"admin":').length).toBe(2);

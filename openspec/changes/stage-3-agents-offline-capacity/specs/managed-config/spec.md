@@ -6,15 +6,15 @@
 
 - 每个被停用的专业 Agent，覆盖层 MUST 写出 `{ "id": "preset-<标识>", "disabled": true }`，不论该预设是否出现在本次组合中，使员工运行中重新勾选办公 Agent bundle 时它仍不可选；办公 Agent bundle 被强制关时，这些预设已由强制关的停用行覆盖，MUST NOT 重复写出。
 - 出现在本次组合中的被停用预设 MUST NOT 再整行重写；bundle 为强制开而员工已取消勾选、覆盖层重新写出其规范 patch 时，写出的行 MUST 去掉被停用的预设。
-- `office-general` 的子 Agent 委派工具的可选预设 MUST 恰好是已启用的专业 Agent，按 Agent 清单顺序，且不设默认预设；没有已启用的专业 Agent 时 MUST NOT 写入该委派工具。这条同样适用于强制开重新写出的规范行。
-- `office-general` 出现在本次组合中、或由强制开重新写出时，覆盖层 MUST 把预设注册表的部署默认固定为 `office-general`；否则 MUST NOT 写入部署默认（强制关时仍按「预装插件的强制状态经覆盖层下发」还原为 `standard`）。
+- `office-general` 的子 Agent 委派工具的可选预设 MUST 恰好是已启用的专业 Agent，按 Agent 清单顺序，且不设默认预设；没有已启用的专业 Agent 时 MUST NOT 写入该委派工具。这条同样适用于强制开重新写出的规范行。有专业 Agent 被停用时，覆盖层 MUST 写出 `office-general` 的整行预设配置（委派名单按上一句过滤），不论办公 Agent bundle 是强制开还是员工自选、是否出现在本次组合中：出现时整行重写观测到的预设，强制开重新写出时在规范行里过滤，员工自选且不在本次组合中时写一行只替换 `config` 的 `{ "id": "preset-office-general", "config": … }`，内容取办公 Agent bundle 的规范 patch（目标不存在时 DSH 跳过该行，运行中重新勾选 bundle 后它排在 bundle 行之后生效）；此时输入里没有该规范 patch，生成器 MUST 抛错。办公 Agent bundle 强制关时 MUST NOT 写这一行。没有专业 Agent 被停用时，覆盖层的输出 MUST 与没有 Agent 启用状态这一输入时逐字节相同，只有平台入口插件配置多出 `disabledAgents: []`。
+- 覆盖层 MUST NOT 因 Agent 启用状态写入预设注册表行；部署默认由办公 Agent bundle 自带的注册表行给出。强制关时仍按「预装插件的强制状态经覆盖层下发」还原为 `standard`；强制开而员工已取消勾选、覆盖层重新写出规范 patch 时，其中的注册表行原样写出。覆盖层带注册表行的这两种情形下员工改不了个人默认，作为已知限制。
 - 被停用的专业 Agent 标识 MUST 按清单顺序写进平台入口插件配置的 `disabledAgents`（见「受管覆盖层启用平台入口插件」）。
 
 #### Scenario: 停用一个专业 Agent
 
 - **WHEN** 生成器输入的 Agent 启用状态里 `office-slides` 为停用，组合中十个预设都存在
 - **THEN** 输出含 `{ "id": "preset-office-slides", "disabled": true }`，不含 `office-slides` 的整行预设；`office-general` 委派工具的可选预设是其余八个专业 Agent，不含 `office-slides`，没有默认预设
-- **AND** 预设注册表的部署默认为 `office-general`，平台入口插件配置的 `disabledAgents` 恰为 `["office-slides"]`
+- **AND** 输出不含预设注册表行，平台入口插件配置的 `disabledAgents` 恰为 `["office-slides"]`
 
 #### Scenario: 专业 Agent 全部停用
 
@@ -30,7 +30,7 @@
 #### Scenario: 员工自己关掉了 bundle
 
 - **WHEN** 办公 Agent bundle 为员工自选且员工已在插件页关闭它，管理员停用了 `office-data`
-- **THEN** 输出含 `office-data` 的停用行，不写预设注册表的部署默认；实例照常启动，新 Session 使用 DSH 的发行默认预设并能完成一轮对话
+- **THEN** 输出含 `office-data` 的停用行和 `{ "id": "preset-office-general", "config": … }` 一行，其中委派可选预设是其余八个专业 Agent，不写预设注册表行；实例照常启动，新 Session 使用 DSH 的发行默认预设并能完成一轮对话
 
 #### Scenario: 运行中重新勾选 bundle
 
@@ -40,7 +40,17 @@
 #### Scenario: 强制开而员工已取消勾选
 
 - **WHEN** 办公 Agent bundle 为强制开、观测组合中没有它的任何一行，`office-slides` 为停用
-- **THEN** 输出按原顺序写出规范 patch 的行，但其中不含 `office-slides` 的预设条目，`office-general` 条目的委派可选预设不含 `office-slides`；另有 `office-slides` 的停用行，部署默认为 `office-general`
+- **THEN** 输出按原顺序写出规范 patch 的行，但其中不含 `office-slides` 的预设条目，`office-general` 条目的委派可选预设不含 `office-slides`；另有 `office-slides` 的停用行；规范 patch 中的预设注册表行原样写出（部署默认 `office-general`）
+
+#### Scenario: 全部启用时输出不变
+
+- **WHEN** Agent 启用状态全部为启用，分别在办公 Agent bundle 为 `employee`（出现与缺席）、`forced-on`（出现与缺席）和 `forced-off` 时调用生成函数
+- **THEN** 每次输出与本要求之前的生成器对同一组其他输入的输出逐字节相同，只有平台入口插件配置多出 `disabledAgents: []`
+
+#### Scenario: 员工自选而缺席时没有规范 patch
+
+- **WHEN** 办公 Agent bundle 为 `employee`、不在本次组合中，`office-data` 为停用，输入中没有该 bundle 的规范 patch
+- **THEN** 生成函数抛出不含任何配置值的错误，不产出文档
 
 #### Scenario: 相同输入得到相同文档
 
@@ -51,7 +61,7 @@
 
 ### Requirement: 纯生成受管覆盖层
 
-生成函数 MUST 仅依据显式输入生成一个完整覆盖层文档，不执行文件、数据库或环境变量访问。模型密钥 MUST 仅由环境变量名引用。调用方 MUST 提供完整的预设组成、可信的 canonical 中文插件 patch 数据，以及每个强制态可管理 bundle 的 canonical patch 与其在组成中的出现情况；生成器 MUST NOT 自行复制另一套插件 patch 或读取用户可写文件作为策略。显式输入还包括：实例子网、上游方式（网络或 published-loopback）、联网工具开关、预装插件目录及各项的类别和管理员状态、插件安装源和仓库探测开关、本次启动的 Office 可用性与 Office 配置、平台端口、办公 Agent 清单及各项的启用状态。
+生成函数 MUST 仅依据显式输入生成一个完整覆盖层文档，不执行文件、数据库或环境变量访问。模型密钥 MUST 仅由环境变量名引用。调用方 MUST 提供完整的预设组成、可信的 canonical 中文插件 patch 数据，以及每个强制态可管理 bundle 的 canonical patch 与其在组成中的出现情况（有专业 Agent 被停用而办公 Agent bundle 为员工自选且不在组成中时，还须提供它的 canonical patch）；生成器 MUST NOT 自行复制另一套插件 patch 或读取用户可写文件作为策略。显式输入还包括：实例子网、上游方式（网络或 published-loopback）、联网工具开关、预装插件目录及各项的类别和管理员状态、插件安装源和仓库探测开关、本次启动的 Office 可用性与 Office 配置、平台端口、办公 Agent 清单及各项的启用状态。
 
 #### Scenario: 模型和权限配置序列化
 
@@ -72,8 +82,8 @@
 
 #### Scenario: 缺少 Agent 启用状态
 
-- **WHEN** 调用方没有提供 Agent 启用状态，或其中含清单之外的标识，或把 `office-general` 标为停用
-- **THEN** 生成函数抛出不含任何配置值的错误，不产出文档
+- **WHEN** 调用方没有提供 Agent 启用状态，或某项的标识重复、不是 kebab-case 或启用状态不是布尔值，或缺少 `office-general`、把它标为停用
+- **THEN** 生成函数抛出不含任何配置值的错误，不产出文档；启用状态只含清单中的标识由调用方保证（它按 Agent 清单构造并忽略清单外的存储行）
 
 ### Requirement: 受管覆盖层启用平台入口插件
 

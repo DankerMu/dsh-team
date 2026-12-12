@@ -1,5 +1,7 @@
 import { isIPv4 } from 'node:net';
 import type { Settings } from '../db/index.ts';
+import { isPlainObject } from '../plain-object.ts';
+import { KEBAB_ID } from '../plugin-catalog/index.ts';
 import type { CatalogEntryState } from '../plugin-catalog/index.ts';
 
 type Json = string | number | boolean | null | readonly Json[] | { readonly [key: string]: Json };
@@ -67,6 +69,13 @@ export interface ManagedConfigInput {
   readonly platformPort: number | null;
   /** This start's ONLYOFFICE configuration; null when Office is unavailable to the instance. */
   readonly office: ManagedOffice | null;
+  /** Every office agent's enabled state in agent manifest order; the general agent is enabled. */
+  readonly agentStates: readonly AgentState[];
+}
+
+interface AgentState {
+  readonly id: string;
+  readonly enabled: boolean;
 }
 
 /** The Document Server peer, its JWT and the platform's public origin, all nonempty. */
@@ -106,27 +115,72 @@ const RELEASE_DEFAULT_PRESET = 'standard';
 // The ONLYOFFICE sidebar plugin's catalog id, which is also its single inserted row id.
 export const ONLYOFFICE = 'dsh-sidebar-onlyoffice';
 
-function filterPlugins(plugins: readonly PluginEntry[]): PluginEntry[] {
-  const filtered: PluginEntry[] = [];
-  for (const plugin of plugins) {
-    if (plugin.name !== undefined && REMOVED_TOOLS.has(plugin.name)) {
-      continue;
-    }
-    if (isGroupPlugin(plugin)) {
-      filtered.push({ ...plugin, config: filterPlugins(plugin.config) });
-      continue;
-    }
-    filtered.push(plugin);
-  }
-  return filtered;
+// The office agent bundle's catalog id, its general agent and that agent's inserted preset row.
+const OFFICE_BUNDLE = 'office-agents';
+const GENERAL_AGENT = 'office-general';
+const GENERAL_PRESET = `preset-${GENERAL_AGENT}`;
+// Matched by package name like REMOVED_TOOLS; the subagent-control tool is a different package.
+const SUBAGENT_TOOL = '@deepseek-ai/dsh-tool-subagent';
+
+/** Specialist agents split by state, each in agent state order; the general agent is never in either. */
+interface AgentPolicy {
+  readonly disabled: readonly string[];
+  readonly enabled: readonly string[];
 }
 
-function transformPreset(preset: PresetEntry, webToolsEnabled: boolean): PresetEntry {
-  if (webToolsEnabled) return preset;
+const presetId = (agent: string) => `preset-${agent}`;
+
+/** Rewrites each plugin, then recurses into the groups it keeps; the input is never modified. */
+function mapPlugins(
+  plugins: readonly PluginEntry[],
+  rewrite: (plugin: PluginEntry) => PluginEntry[],
+): PluginEntry[] {
+  return plugins.flatMap((plugin) =>
+    rewrite(plugin).map((kept) =>
+      isGroupPlugin(kept) ? { ...kept, config: mapPlugins(kept.config, rewrite) } : kept,
+    ),
+  );
+}
+
+const withoutWebTools = (plugin: PluginEntry): PluginEntry[] =>
+  plugin.name !== undefined && REMOVED_TOOLS.has(plugin.name) ? [] : [plugin];
+
+/** The delegation tool offers exactly the enabled specialists, with no default; none drops it. */
+function delegateTo(enabled: readonly string[]) {
+  return (plugin: PluginEntry): PluginEntry[] => {
+    if (plugin.name !== SUBAGENT_TOOL) return [plugin];
+    if (enabled.length === 0) return [];
+    // Keys keep their order; the list replaces the shipped one in place.
+    const config: Record<string, Json> = {};
+    if (isPlainObject(plugin.config)) {
+      for (const [key, value] of Object.entries(plugin.config)) {
+        if (key !== 'agentPreset') config[key] = value;
+      }
+    }
+    config.allowedAgentPresets = [...enabled];
+    return [{ ...plugin, config }];
+  };
+}
+
+function withPlugins(
+  preset: PresetEntry,
+  rewrite: (plugin: PluginEntry) => PluginEntry[],
+): PresetEntry {
   return {
     ...preset,
-    config: { ...preset.config, plugins: filterPlugins(preset.config.plugins) },
+    config: { ...preset.config, plugins: mapPlugins(preset.config.plugins, rewrite) },
   };
+}
+
+/** Web tools per the switch; the general preset's delegation list only once an agent is disabled. */
+function transformPreset(
+  preset: PresetEntry,
+  webToolsEnabled: boolean,
+  policy: AgentPolicy,
+): PresetEntry {
+  const filtered = webToolsEnabled ? preset : withPlugins(preset, withoutWebTools);
+  if (policy.disabled.length === 0 || preset.id !== GENERAL_PRESET) return filtered;
+  return withPlugins(filtered, delegateTo(policy.enabled));
 }
 
 type PatchRow = { readonly insert?: readonly PluginEntry[] } & PluginEntry;
@@ -148,22 +202,33 @@ function insertIds(rows: readonly PatchRow[]): string[] {
   return rows.flatMap((row) => (row.insert ?? []).map((plugin) => String(plugin.id)));
 }
 
-/** Absent rows are re-inserted verbatim: insert is not idempotent, so a present bundle is only enabled. */
+/**
+ * Absent rows are re-inserted verbatim: insert is not idempotent, so a present bundle is only
+ * enabled. Disabled agents' presets are neither enabled nor re-inserted: their own rows disable them.
+ */
 function forcedOnRows(
   rows: readonly PatchRow[],
   present: boolean,
   webToolsEnabled: boolean,
+  policy: AgentPolicy,
 ): Json[] {
-  if (present) return insertIds(rows).map((id) => ({ id, disabled: false }));
+  const hidden = new Set(policy.disabled.map(presetId));
+  if (present) {
+    return insertIds(rows)
+      .filter((id) => !hidden.has(id))
+      .map((id) => ({ id, disabled: false }));
+  }
   return rows.map((row) => {
     // PatchRow is a view of the reader's JSON row; writing it back keeps it JSON.
     if (row.insert === undefined) return row as Json;
-    const insert = row.insert.map((plugin) =>
-      // Reader-validated preset entries carry config.plugins.
-      plugin.name === PRESET_NAME
-        ? transformPreset(plugin as PresetEntry, webToolsEnabled)
-        : plugin,
-    );
+    const insert = row.insert
+      .filter((plugin) => !hidden.has(String(plugin.id)))
+      .map((plugin) =>
+        // Reader-validated preset entries carry config.plugins.
+        plugin.name === PRESET_NAME
+          ? transformPreset(plugin as PresetEntry, webToolsEnabled, policy)
+          : plugin,
+      );
     return { ...row, insert } as Json;
   });
 }
@@ -182,9 +247,13 @@ function forcedOffRows(entry: CatalogEntryState, rows: readonly PatchRow[]): Jso
   });
 }
 
-function catalogRows(input: ManagedConfigInput): { rows: Json[]; disabled: Set<string> } {
+function catalogRows(
+  input: ManagedConfigInput,
+  policy: AgentPolicy,
+): { rows: Json[]; disabled: Set<string> } {
   const rows: Json[] = [];
-  const disabled = new Set<string>();
+  // Disabled agents' observed presets are not rewritten whole either; their own rows disable them.
+  const disabled = new Set(policy.disabled.map(presetId));
   for (const entry of input.pluginCatalog) {
     if (entry.category === 'required') {
       // Required activation is the fixed insert/locale rows below; only forced-on is coherent.
@@ -199,13 +268,77 @@ function catalogRows(input: ManagedConfigInput): { rows: Json[]; disabled: Set<s
     // single disabled row below replaces this plugin's rows and leaves no conflicting state.
     if (entry.id === ONLYOFFICE && input.office === null) continue;
     if (entry.state === 'forced-on') {
-      rows.push(...forcedOnRows(bundle.rows, bundle.present, input.webToolsEnabled));
+      rows.push(...forcedOnRows(bundle.rows, bundle.present, input.webToolsEnabled, policy));
       continue;
     }
     for (const id of insertIds(bundle.rows)) disabled.add(id);
     rows.push(...forcedOffRows(entry, bundle.rows));
   }
   return { rows, disabled };
+}
+
+function isAgentState(value: unknown): value is AgentState {
+  if (!isPlainObject(value)) return false;
+  const keys = Object.keys(value);
+  return (
+    keys.length === 2 &&
+    typeof value.id === 'string' &&
+    KEBAB_ID.test(value.id) &&
+    typeof value.enabled === 'boolean'
+  );
+}
+
+/** Validated agent states; the message never names an id. */
+function agentPolicy(states: unknown): AgentPolicy {
+  if (
+    !Array.isArray(states) ||
+    !states.every(isAgentState) ||
+    new Set(states.map(({ id }) => id)).size !== states.length ||
+    !states.some(({ id, enabled }) => id === GENERAL_AGENT && enabled)
+  ) {
+    throw new TypeError(
+      'Managed overlay agent states must be unique kebab-case ids with boolean states, ' +
+        'the general agent enabled',
+    );
+  }
+  const specialists = states.filter(({ id }) => id !== GENERAL_AGENT);
+  return {
+    disabled: specialists.filter(({ enabled }) => !enabled).map(({ id }) => id),
+    enabled: specialists.filter(({ enabled }) => enabled).map(({ id }) => id),
+  };
+}
+
+/** The general preset entry of the office bundle's canonical patch. */
+function canonicalGeneral(bundles: readonly ManagedBundle[]): PresetEntry {
+  const bundle = bundles.find(({ id }) => id === OFFICE_BUNDLE);
+  // The composition reader validated every row as an object with id-bearing insert entries.
+  const inserted = ((bundle?.patch ?? []) as PatchRow[]).flatMap((row) => row.insert ?? []);
+  const general = inserted.find(({ id }) => id === GENERAL_PRESET);
+  if (general === undefined) {
+    throw new TypeError(
+      'Managed overlay disabled agents need the general preset of the office bundle canonical patch',
+    );
+  }
+  // Reader-validated preset entries carry config.plugins.
+  return general as PresetEntry;
+}
+
+/**
+ * Disabled agents' rows, written whether or not their presets are composed so a runtime re-enable
+ * of the bundle keeps them off; then the general preset's config when nothing else rewrites it.
+ */
+function agentRows(input: ManagedConfigInput, policy: AgentPolicy): Json[] {
+  if (policy.disabled.length === 0) return [];
+  const state = input.pluginCatalog.find(({ id }) => id === OFFICE_BUNDLE)?.state;
+  // Forced-off already disables every preset the bundle inserts.
+  if (state === 'forced-off') return [];
+  const rows: Json[] = policy.disabled.map((id) => ({ id: presetId(id), disabled: true }));
+  // Forced-on rewrites it inside the re-inserted rows; an observed preset is rewritten whole.
+  if (state === 'forced-on' || input.presets.some(({ id }) => id === GENERAL_PRESET)) return rows;
+  const general = transformPreset(canonicalGeneral(input.bundles), input.webToolsEnabled, policy);
+  // Config only: DSH skips the row while the bundle is off and applies it after re-enabling.
+  // PresetConfig is the reader's JSON preset config with its plugins rewritten.
+  return [...rows, { id: GENERAL_PRESET, config: general.config as Json }];
 }
 
 type ForcedState = Exclude<CatalogEntryState['state'], 'employee'>;
@@ -341,11 +474,13 @@ export function generateManagedConfig(input: ManagedConfigInput): ManagedConfigR
   if (!isOffice(input.office)) {
     throw new TypeError('Managed overlay Office config must be null or complete');
   }
+  // Untyped fixture callers can omit them; invalid states fail even before model settings complete.
+  const policy = agentPolicy(input.agentStates);
   if (!hasCompleteModelSettings(input.modelSettings)) {
     return { outcome: 'unconfigured' };
   }
   const { baseURL, apiKeyEnv, models, defaultModel } = input.modelSettings;
-  const catalog = catalogRows(input);
+  const catalog = catalogRows(input, policy);
   return {
     outcome: 'configured',
     content: JSON.stringify([
@@ -380,10 +515,11 @@ export function generateManagedConfig(input: ManagedConfigInput): ManagedConfigR
       },
       ...input.presets
         .filter((preset) => !catalog.disabled.has(preset.id))
-        .map((preset) => transformPreset(preset, input.webToolsEnabled)),
+        .map((preset) => transformPreset(preset, input.webToolsEnabled, policy)),
       ...input.localePatch,
       // Managed policy is last: profile/home/locale edits cannot replace it.
       ...catalog.rows,
+      ...agentRows(input, policy),
       // After the catalog rows, so a forced-on whole patch has already inserted the target.
       ...officeRows(input.instanceAddress, input.office),
       ...knowledgeBaseRows(input.instanceAddress, input.platformPort),
@@ -410,7 +546,11 @@ export function generateManagedConfig(input: ManagedConfigInput): ManagedConfigR
             id: 'platform-nav',
             name: '/opt/dsh-team/platform-nav/index.js',
             disabled: false,
-            config: { admin: input.admin, pluginCatalog: forcedPackageStates(input.pluginCatalog) },
+            config: {
+              admin: input.admin,
+              pluginCatalog: forcedPackageStates(input.pluginCatalog),
+              disabledAgents: [...policy.disabled],
+            },
           },
           // Always on: its client half itself detects whether an ONLYOFFICE viewer is in effect.
           { id: 'office-hints', name: '/opt/dsh-team/office-hints/index.js', disabled: false },

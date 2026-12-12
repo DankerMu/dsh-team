@@ -98,6 +98,7 @@ const BASE: ManagedConfigInput = {
   bundles: [],
   platformPort: null,
   office: null,
+  agentStates: [{ id: 'office-general', enabled: true }],
 };
 
 function content(input: ManagedConfigInput): string {
@@ -461,7 +462,7 @@ describe('generateManagedConfig platform entry catalog states', () => {
     (office) => {
       const config = navigationConfig(shipped(office));
 
-      expect(config).toEqual({ admin: false, pluginCatalog: REQUIRED_STATES });
+      expect(config).toEqual({ admin: false, pluginCatalog: REQUIRED_STATES, disabledAgents: [] });
       ok(typeof config === 'object' && config !== null && 'pluginCatalog' in config);
       ok(typeof config.pluginCatalog === 'object' && config.pluginCatalog !== null);
       expect(Object.keys(config.pluginCatalog)).toEqual(Object.keys(REQUIRED_STATES));
@@ -476,6 +477,7 @@ describe('generateManagedConfig platform entry catalog states', () => {
       expect(config).toEqual({
         admin: true,
         pluginCatalog: { '@dsh-team/office-agents': state, ...REQUIRED_STATES },
+        disabledAgents: [],
       });
       ok(typeof config === 'object' && config !== null && 'pluginCatalog' in config);
       ok(typeof config.pluginCatalog === 'object' && config.pluginCatalog !== null);
@@ -495,6 +497,7 @@ describe('generateManagedConfig platform entry catalog states', () => {
     expect(navigationConfig(input)).toEqual({
       admin: false,
       pluginCatalog: { '@scope/other-name': 'forced-on' },
+      disabledAgents: [],
     });
   });
 
@@ -506,7 +509,7 @@ describe('generateManagedConfig platform entry catalog states', () => {
       '"config":{"admin":false,"pluginCatalog":{"@dsh-team/office-agents":"forced-off",' +
         '"@dsh-team/office-hints":"forced-on","@dsh-team/permission-tiers":"forced-on",' +
         '"@dsh-team/platform-nav":"forced-on",' +
-        '"@dsh-team/zh-locale":"forced-on"}}',
+        '"@dsh-team/zh-locale":"forced-on"},"disabledAgents":[]}',
     );
   });
 });
@@ -725,6 +728,7 @@ describe('generateManagedConfig ONLYOFFICE availability', () => {
           ...(state === 'employee' ? {} : { [`@dsh-team/${ONLYOFFICE}`]: state }),
           '@dsh-team/platform-nav': 'forced-on',
         },
+        disabledAgents: [],
       });
     },
   );

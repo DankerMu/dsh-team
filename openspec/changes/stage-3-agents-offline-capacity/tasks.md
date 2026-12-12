@@ -3274,16 +3274,57 @@ Non-goals (12.1–12.4): 覆盖层写入启用状态（第 13 组）；编排器
 
 11.1 结论带来的改动（用户决定，2026-12-11，见 design 决定 4「11.1 的结果与用户决定」）：13.1 中「固定部署默认」一条改为覆盖层不写部署默认（强制关时仍写 `standard`）；「整行重写综合办公」不再只在强制开时发生，而是不论 bundle 状态，覆盖层始终整行替换 `preset-office-general` 的 `config`，名单按启用状态过滤。规格 `managed-config`「Agent 启用状态经覆盖层下发」中相应的要求和场景由本组 fixture 改写。
 
-- [ ] 13.1 `generate.test.ts` 先写失败用例：每个被停用的预设都写出 `{id, disabled:true}`（不论是否出现在组合中；bundle 强制关时与其停用行合并、不重复）；出现的被停用预设不再整行写出；bundle 强制开而员工已取消勾选时，重新写出的规范行里去掉被停用预设并过滤委派名单；委派名单按清单顺序、无默认；名单为空时去掉委派工具；`office-general` 出现在本次组合中（或由强制开重新写出）时才固定部署默认，否则不写默认；`platform-nav` 配置含 `disabledAgents`；缺少或非法 Agent 状态抛出不含值的错误；验证：用例在现有生成器上失败
+- [ ] 13.1 `generate-agents.test.ts`（新建，见 fixture ①）先写失败用例：每个被停用的预设都写出 `{id, disabled:true}`（不论是否出现在组合中；bundle 强制关时与其停用行合并、不重复）；出现的被停用预设不再整行写出；bundle 强制开而员工已取消勾选时，重新写出的规范行里去掉被停用预设并过滤委派名单；委派名单按清单顺序、无默认；名单为空时去掉委派工具；不因启用状态写注册表行（强制关仍写 `standard`，强制开缺席时规范行里的注册表行原样写出）；`platform-nav` 配置含 `disabledAgents`；缺少或非法 Agent 状态抛出不含值的错误；验证：用例在现有生成器上失败
 - [ ] 13.2 生成器加必需输入 `agentStates` 并实现上述规则；验证：13.1 通过，`pnpm test` 逐文件覆盖率不降
 - [ ] 13.3 更新 `platform/src/managed-config/README.md`；验证：`pnpm lint:agents` 通过
 
 Suggested fixture level: expanded - 改覆盖层生成规则，影响每个实例的组成
 Minimal mergeable slice: 13.1–13.2 同一 PR（生成器的新必需输入在第 14 组接线前由调用方以全部启用传入，行为不变）
 
+Risk packs (13.1–13.2): fixture level expanded（与 issue 建议一致：改覆盖层生成规则，影响每个实例的组成）。selected - 覆盖层生成规则（纯函数，全部由 `generate-agents.test.ts` 证明）、兼容性（全部启用时输出不变，见 ②）、关键路径（`platform/src/orchestrator/` 只加读取清单并传入全部启用的几行）、共享测试夹具（`migrationOverlayInput` 等生成器调用方补上新输入）。not selected - 读取 Agent 启用状态与组合读取器（第 14 组）、清除个人默认（第 15 组）、`platform-nav` 客户端（第 18 组；本 PR 只写配置键，宿主一半现在忽略未知键，`plugins/platform-nav/index.js:39-46`）、真实模型、页面。
+
+PR 体量：用户 2026-12-12 决定单 PR 加 `diff-limit-exempt`（估约 550–650 行；契约行「13.1–13.2 同一 PR」）。PR 先以 fixture 提交打开并加标签，再推实现。
+
+11.1 之后的两项用户决定（2026-12-12）：
+
+- 强制开而员工已取消勾选时，覆盖层重新写出的规范行中的注册表行原样保留（规格「Agent 启用状态经覆盖层下发」已改写）。
+- 员工自选且不在组合中时，整行替换综合办公所需的规范 patch：本 PR 只在生成器里定规则；组合读取器在员工自选状态下也读 office bundle 规范 patch 的改动归第 14 组（#806）。
+
+- 输入：`ManagedConfigInput` 加必需字段 `agentStates: readonly { id: string; enabled: boolean }[]`，按 Agent 清单顺序。校验（失败时抛 `TypeError`，信息不含任何标识或值）：是数组；每项恰为 `id`、`enabled` 两个键；`id` 为 kebab-case 且不重复；`enabled` 为布尔；含 `office-general` 且为启用。kebab-case 判定复用 `platform/src/plugin-catalog/catalog.ts:11` 的 `KEBAB_ID`（经 `index.ts` 导出），不另写正则。校验放在 `hasCompleteModelSettings` 之前（与 `generate.ts:314-346` 的其他输入校验一样），模型未配置时非法 `agentStates` 也抛错。清单外的标识由调用方保证（第 14 组按清单构造），生成器不另持一份清单。
+- 标识对应：清单标识 `X` 对应预设行 id `preset-X`（`plugins/office-agents/cordis.patch.yml` 的插入 id）。被停用的专业 Agent 集合 `D` = `agentStates` 中 `enabled: false` 的标识；已启用的专业 Agent 列表 `E` = 其余非 `office-general` 的标识，保持 `agentStates` 顺序。`office-agents` 是 office bundle 的目录 id。
+- 规则（`D` 为空时以下各条都不改变输出，见 ②）：
+  1. 停用行：对 `D` 中每个 `X` 写 `{ id: 'preset-X', disabled: true }`，按 `agentStates` 顺序，排在目录行（`catalog.rows`）之后、Office 行之前。office bundle 为 `forced-off` 时不写（强制关的停用行已覆盖它插入的全部预设）。
+  2. 观测到的预设：`input.presets` 中 id 为 `preset-X`（`X ∈ D`）的预设不再整行写出。
+  3. 强制开且出现：`forcedOnRows` 写的 `{id, disabled: false}` 跳过 `D` 对应的预设 id（否则会把停用行之前的状态翻回启用，且同一 id 出现两种状态）。
+  4. 强制开且缺席：重新写出的规范行里，插入条目中去掉 `D` 对应的预设条目；`preset-office-general` 条目按第 5 条过滤；注册表行等其余行原样、顺序不变。
+  5. 委派名单过滤（作用于 `office-general` 预设的 `config.plugins`，像 `filterPlugins` 一样递归进入 group）：`name === '@deepseek-ai/dsh-tool-subagent'` 的条目（按包名匹配，不按行 id），其 `config.allowedAgentPresets` 换成 `E`，删除 `config.agentPreset`（若有）；`E` 为空时去掉整个条目。`@deepseek-ai/dsh-tool-subagent-control` 不动。过滤与联网工具过滤（`transformPreset`）都作用时结果与顺序无关，测试覆盖两者同时开启。不修改输入对象。
+  6. 综合办公整行：
+     - 观测到（`input.presets` 含 `preset-office-general`）：它的整行重写按第 5 条过滤。
+     - 强制开且缺席：由第 4 条处理，不另写。
+     - `forced-off`：不写。
+     - 既不是 `forced-on` 也不是 `forced-off`（员工自选，或目录里没有 `office-agents`）且未观测到、`D` 非空：在第 1 条的停用行之后写 `{ id: 'preset-office-general', config: <过滤后的 config> }`，只带这两个键；config 取 `input.bundles` 中 id 为 `office-agents` 的规范 patch 里 `preset-office-general` 插入条目的 `config`，先经联网工具规则再经第 5 条。`input.bundles` 没有 `office-agents`，或其规范 patch 中找不到该条目时抛 `TypeError`（不含值）。`D` 为空时不写。
+  7. 部署默认：不新增任何 `agent-preset-registry` 行。强制关仍写 `standard`，强制开缺席时规范行中的注册表行原样（规则 4）。测试用负断言：`D` 非空、bundle 为 `employee`/强制开出现时，输出中没有 `agent-preset-registry` 行。
+  8. `platform-nav` 行 `config` 变为 `{ admin, pluginCatalog, disabledAgents }`，`disabledAgents` = `D`（按 `agentStates` 顺序），没有时 `[]`，不论 bundle 状态都写。
+- ① 13.1 测试放在新建的 `platform/src/managed-config/generate-agents.test.ts`（`max-lines` 800 不跳过测试文件，`eslint.config.mjs:25`；`generate.test.ts` 与 `generate-catalog.test.ts` 已接近上限；`scripts/check-test-pairing.sh` 允许多一个测试文件，`generate-catalog.test.ts` 是先例）。先在现有生成器上跑红，PR 描述记红的输出。要求：上面每条规则至少一个用例，并覆盖：
+  - 规格「Agent 启用状态经覆盖层下发」每个场景中生成器可断言的部分（「停用一个专业 Agent」「专业 Agent 全部停用」「bundle 强制关」（预设行与只有强制关时逐字节相同）「员工自己关掉了 bundle」「强制开而员工已取消勾选」「全部启用时输出不变」「员工自选而缺席时没有规范 patch」「相同输入得到相同文档」）；运行时子句（实例能启动、能完成一轮对话、运行中重新勾选）归 14.1 和 17.2，不在本 PR。
+  - 「纯生成受管覆盖层」的「缺少 Agent 启用状态」：每类非法输入各一例，断言错误信息不含所给的标识。
+  - 「受管覆盖层启用平台入口插件」的「被停用的 Agent 随平台入口行下发」。
+  - 标识对应：`plugins/office-agents/agents.test.js:107-116,145-160,236` 已证明每个预设行 id 恰为 `preset-<config.id>`、综合办公的委派名单恰为清单的专业 Agent 且按清单顺序；平台侧再加一个用例，以 `readAgentManifest()` 构造 `agentStates`（停用其中两项），断言停用行的 id 恰为 `preset-<清单 id>`、`disabledAgents` 恰为这两项。对应不上时停用行的目标不存在会被静默跳过，所以这两处测试都不能少。
+- ② 兼容性：全部启用时，输出与本 PR 之前的生成器相比只有 `platform-nav` 的 `config` 多出 `disabledAgents: []`。现有测试没有整份文档的期望值，所以基准这样取：在 `generate-agents.test.ts` 里先写好五个输入（office bundle 为 employee 出现/缺席、forced-on 出现/缺席、forced-off；联网工具关闭），输入中 `office-general` 预设带一个 `tool-subagent` 条目，其 `allowedAgentPresets` 与 `E` 不同并带 `agentPreset`，使第 5、6 条若在 `D` 为空时误生效就能被看出；在改 `generate.ts` 之前用现有生成器（base `47db0e76`）对这五个输入各算一次 content 的 sha256，作为常量写进测试并在 PR 描述记下 base SHA 和算法。新生成器的输出解析后删去 `platform-nav` 的 `config.disabledAgents`、再 `JSON.stringify`，其 sha256 必须等于该常量。这是从旧实现取基准，不是按新实现重新生成期望。
+- ③ 调用方（关键路径部分）：`platform/src/orchestrator/orchestrator.ts` 在 `createOrchestrator` 读 `readPluginCatalog()` 的同一处读 `readAgentManifest()`（读失败让启动失败），经启动输入传到 `start.ts`（涉及 `start-identity.ts:23` 的 `StartUserContainerInput`、`orchestrator.ts:34-37` 的 `Omit` 和启动调度的入参），`generateManagedConfig` 调用处传 `agentStates: manifest.agents.map(({ id }) => ({ id, enabled: true }))`。`start.ts` 已有 798 行（上限 800），最多加 2 行：在组装生成器输入的对象里加一行，或在 `orchestrator.ts` 里先算好 `agentStates` 再传入。`start.test.ts`（797 行）只改平台入口配置断言。不读 `agent_settings`、不改 `catalogInput` 和组合读取器（第 14 组）。全部改动的编排器行在 PR 描述中逐一列出供人工白盒审查（用户已决定关键路径的人工审查推迟到 Epic #780 汇总）。
+- ④ 其他生成器调用方一律补上全部启用的 `agentStates`：`platform/test/managed-policy-fixture.ts` 的 `migrationOverlayInput`（经它覆盖 `credential-priority-fixture.ts`、`model-refusal-fixture.ts`、`office-delegation.docker.test.ts`、`permission-tiers.docker.test.ts`、`permission-browser-fixture.mjs`、`agent-disable-probe.docker.test.ts`），以及直接构造输入的 `generate.test.ts`、`generate-catalog.test.ts`、`write.test.ts`；实现方用 `git grep -n "generateManagedConfig(\|ManagedConfigInput"` 列全并写进 PR 描述。精确断言 `platform-nav` 配置的现有位置只加 `disabledAgents: []`，其余断言不改：`generate.test.ts:647,706-707`、`generate-catalog.test.ts:464,477-479,497,505-509`、`start.test.ts:259-267`、`admin-config-activation.docker.test.ts:285,308`（实现方再 grep 一遍确认没有遗漏）。`generate.test.ts` 已有 779 行，只改输入和这些断言。
+- ⑤ 证据：`pnpm check` 退出 0（逐文件覆盖率不降）；13.1 用例在旧生成器上红的输出；`openspec validate stage-3-agents-offline-capacity --strict --no-interactive` 通过。改了 Docker 用例和夹具，编排方在经审查的最终 SHA 上跑 `pnpm lane:vps` 并 `lane:vps:post`，custody 计数不变（43/152）。
+- 边界：不改 `platform/src/managed-config/read.ts`、`start.ts` 的 `catalogInput`、`platform/src/db/`、`platform/src/admin/`、`plugins/`、`images/`。13.3（README）另立 issue，本 PR 不改 `platform/src/managed-config/README.md`。
+
+Review focus (13.1–13.2): 每条规则与规格逐句一致；`D` 为空时输出只多 `disabledAgents: []`；强制开出现时不会把被停用的预设写回启用；委派过滤按包名、递归、不改输入；员工自选缺席且无规范 patch 时抛错而不是静默不写；没有新增注册表行；错误信息不含值；所有生成器调用方都补了输入；编排器改动只有读取清单和传全部启用。
+
+Non-goals (13.1–13.2): 读取管理员保存的启用状态（第 14 组）；组合读取器读员工自选 bundle 的规范 patch（第 14 组）；README（13.3）；清除个人默认（第 15 组）；停用提示的客户端（第 18 组）；实例运行时证据（14.1、17.2）。
+
 ## 14. 编排器传入 Agent 状态（`platform/src/orchestrator/`，关键路径）
 
 依赖：第 13 组。
+
+用户决定（2026-12-12，#804）：组合读取器（`platform/src/managed-config/read.ts`）在 office bundle 为员工自选时也读它的规范 patch、且不套用强制态 bundle 的部分组成和空 patch 校验，`catalogInput` 相应请求它，归本组；第 13 组的生成器在有专业 Agent 被停用、综合办公不在组合中而拿不到该规范 patch 时抛错。
 
 - [ ] 14.1 编排器每次启动读取 Agent 状态传给生成器（`platform/src/orchestrator/start.ts`）；验证：giap-vps `pnpm test:docker` 中新增用例（确定性模型）：停用 `office-slides` 后重启，预设选择器无该项、综合办公 `agent_preset` 的可选值不含它、以 `office-slides` 委派在子 Agent 创建前被拒；九个专业 Agent 全部停用时综合办公没有委派工具且能完成一轮对话；员工关掉 bundle 时实例照常启动、新 Session 可用
 
