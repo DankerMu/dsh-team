@@ -20,6 +20,7 @@ import { createRequire } from 'node:module';
 import { loadConfig } from './platform/dist/config.js';
 import { openDatabase, applyMigrations, readSettings, writeSettings } from './platform/dist/db/index.js';
 import { assertWebBuild } from './platform/dist/web/index.js';
+import { readAgentManifest } from './platform/dist/plugin-catalog/index.js';
 assert.notEqual(process.getuid(), 0);
 assert.equal(process.platform, 'linux');
 assert.equal(process.arch, 'x64');
@@ -28,6 +29,9 @@ const profile = await readFile(config.seccompProfilePath);
 assert.equal(createHash('sha256').update(profile).digest('hex'), process.argv[1]);
 const catalog = await readFile('/app/images/dsh-user/catalog.json');
 assert.equal(createHash('sha256').update(catalog).digest('hex'), process.argv[2]);
+const agents = await readFile('/app/plugins/office-agents/agents.json');
+assert.equal(createHash('sha256').update(agents).digest('hex'), process.argv[3]);
+assert.equal(readAgentManifest().agents.length, 10);
 await assertWebBuild();
 await assert.rejects(access('platform/dist/main.js', constants.W_OK), { code: 'EACCES' });
 const path = join(config.dataDir, 'image-proof.db');
@@ -40,14 +44,14 @@ database = openDatabase(path);
 try {
   assert.equal(readSettings(database).maxRunningInstances, 7);
   assert.deepEqual(database.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all().map(row => row.name),
-    ['audit_events', 'creation_attempts', 'instances', 'platform_sessions', 'schema_migrations', 'settings', 'users']);
+    ['agent_settings', 'audit_events', 'creation_attempts', 'instances', 'platform_sessions', 'schema_migrations', 'settings', 'users']);
 } finally { database.close(); }
 const require = createRequire('/app/platform/package.json');
 const nativeRoot = dirname(require.resolve('better-sqlite3/package.json'));
 assert.equal(existsSync(join(nativeRoot, 'prebuilds')), false, 'Runtime must not select a shipped prebuild');
 const loaded = Object.keys(require.cache).filter(path => path.endsWith('.node')).map(path => realpathSync(path));
 assert.deepEqual(loaded, [realpathSync(join(nativeRoot, 'build/Release/better_sqlite3.node'))]);
-process.stdout.write(JSON.stringify({ uid: process.getuid(), architecture: process.arch, databaseReopened: true, webBuild: true, seccomp: true, catalog: true, applicationReadOnly: true }));
+process.stdout.write(JSON.stringify({ uid: process.getuid(), architecture: process.arch, databaseReopened: true, webBuild: true, seccomp: true, catalog: true, agentManifest: true, applicationReadOnly: true }));
 `;
 
 it('ships a non-root standalone platform with working native persistence, web assets and default seccomp', () => {
@@ -117,6 +121,9 @@ it('ships a non-root standalone platform with working native persistence, web as
     const catalogHash = createHash('sha256')
       .update(readFileSync(new URL('../../images/dsh-user/catalog.json', import.meta.url)))
       .digest('hex');
+    const agentsHash = createHash('sha256')
+      .update(readFileSync(new URL('../../plugins/office-agents/agents.json', import.meta.url)))
+      .digest('hex');
     const observed: unknown = JSON.parse(
       run('artifact', [
         'node',
@@ -125,6 +132,7 @@ it('ships a non-root standalone platform with working native persistence, web as
         artifactProbe,
         profileHash,
         catalogHash,
+        agentsHash,
       ]),
     );
     expect(observed).toMatchObject({
@@ -133,6 +141,7 @@ it('ships a non-root standalone platform with working native persistence, web as
       webBuild: true,
       seccomp: true,
       catalog: true,
+      agentManifest: true,
       applicationReadOnly: true,
     });
     process.stdout.write(

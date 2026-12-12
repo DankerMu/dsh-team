@@ -6,6 +6,7 @@ import { modelConfigRoutes } from './model-config.ts';
 import { modelConnectionRoutes } from './model-connection.ts';
 import { runtimeConfigRoutes } from './runtime-config.ts';
 import { pluginCatalogRoutes } from './plugin-catalog.ts';
+import { agentCatalogRoutes } from './agent-catalog.ts';
 import { pluginSourcesRoutes } from './plugin-sources.ts';
 import { webToolsRoutes } from './web-tools.ts';
 import { ragflowConfigRoutes } from './ragflow-config.ts';
@@ -18,8 +19,8 @@ import { instanceActionRoutes } from './instance-actions.ts';
 import { auditEventRoutes } from './audit-events.ts';
 import { lastErrorCode } from '../orchestrator/index.ts';
 import type { InstanceService } from '../orchestrator/index.ts';
-import { readPluginCatalog } from '../plugin-catalog/index.ts';
-import type { PluginCatalog } from '../plugin-catalog/index.ts';
+import { readAgentManifest, readPluginCatalog } from '../plugin-catalog/index.ts';
+import type { AgentManifest, PluginCatalog } from '../plugin-catalog/index.ts';
 import type { PlatformConfig } from '../config.ts';
 import type { DatabaseHandle } from '../db/index.ts';
 
@@ -241,13 +242,16 @@ export const adminRoutes: FastifyPluginCallback<{
   // Separate plugin: modelConfigRoutes rewrites every 400 as invalid configuration.
   app.register(modelConnectionRoutes, { database, shutdown });
   app.register(runtimeConfigRoutes, { database, resolveSourceAddress, subnetPool });
-  // Read once at construction: a missing or malformed catalog fails buildApp instead of degrading.
-  // A synchronous plugin throw would escape registration, so the error settles through done().
+  // Read once at construction: a missing or malformed catalog or agent manifest fails buildApp
+  // instead of degrading. A synchronous plugin throw would escape registration, so the error
+  // settles through done().
   let catalog: PluginCatalog;
+  let manifest: AgentManifest;
   try {
     catalog = readPluginCatalog();
+    manifest = readAgentManifest();
   } catch (error) {
-    done(error instanceof Error ? error : new Error('Plugin catalog unavailable'));
+    done(error instanceof Error ? error : new Error('Shipped catalog unavailable'));
     return;
   }
   app.register(pluginCatalogRoutes, {
@@ -257,6 +261,7 @@ export const adminRoutes: FastifyPluginCallback<{
     documentServerBundled,
     upstreamMode,
   });
+  app.register(agentCatalogRoutes, { database, resolveSourceAddress, manifest });
   app.register(pluginSourcesRoutes, { database, resolveSourceAddress });
   app.register(webToolsRoutes, { database, resolveSourceAddress });
   app.register(ragflowConfigRoutes, { database, resolveSourceAddress });

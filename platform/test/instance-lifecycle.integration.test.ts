@@ -6,7 +6,7 @@ import { copyFile, cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from '
 import { createServer } from 'node:http';
 import { connect, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import type { Duplex } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import { expect, it } from 'vitest';
@@ -232,12 +232,12 @@ async function copyDevRuntime(repository: string, root: string): Promise<void> {
     recursive: true,
   });
   await copyFile(join(repository, 'platform/package.json'), join(root, 'platform/package.json'));
-  // The plugin catalog ships beside the platform (same relative path in the image); main reads it at start.
-  await mkdir(join(root, 'images/dsh-user'), { recursive: true });
-  await copyFile(
-    join(repository, 'images/dsh-user/catalog.json'),
-    join(root, 'images/dsh-user/catalog.json'),
-  );
+  // The plugin catalog and agent manifest ship beside the platform (same relative paths in the
+  // image); main reads both at start.
+  for (const file of ['images/dsh-user/catalog.json', 'plugins/office-agents/agents.json']) {
+    await mkdir(join(root, dirname(file)), { recursive: true });
+    await copyFile(join(repository, file), join(root, file));
+  }
   for (const file of ['package.json', 'tsconfig.json', 'vite.config.ts', 'index.html']) {
     await copyFile(join(repository, 'platform/web', file), join(root, 'platform/web', file));
   }

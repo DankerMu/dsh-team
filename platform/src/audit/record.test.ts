@@ -26,6 +26,7 @@ const CLOSED_EVENT_TYPES = [
   'ragflow-config.updated',
   'retrieval-config.updated',
   'document-server-config.updated',
+  'agent-catalog.updated',
   'instance.restarted',
   'instance.config-reset',
   'instance.created',

@@ -3232,6 +3232,42 @@ Non-goals (11.1): 实现停用开关、覆盖层过滤或 `disabledAgents`（第
 Suggested fixture level: expanded - 新的公开接口、迁移和审计事件
 Minimal mergeable slice: 12.1–12.4 同一 PR（读取器、表和事件在接口之前没有生产调用方）
 
+Risk packs (12.1–12.4): fixture level expanded（与 issue 建议一致：新的公开接口、迁移和审计事件）。selected - Public API（新路由、请求与响应 schema、`schemas/openapi.json`）、数据库（迁移 9、只前进）、Auth（当前管理员；未登录 401、员工 403）、审计（封闭事件列表新增一项）、Config（平台镜像随附的清单在 `buildApp` 时读取，缺失或格式错让启动失败）、镜像（`platform/Dockerfile` 多复制一个文件，giap-vps 车道证明平台镜像能启动）。not selected - 覆盖层生成器（第 13 组）、编排器（第 14 组，关键路径不动）、页面（第 16 组）、用户镜像、DSH 插件、真实模型。
+
+PR 体量：issue 已写明预计超过 400 行，tasks.md 契约行禁止拆分（「12.1–12.4 同一 PR（读取器、表和事件在接口之前没有生产调用方）」），PR 加 `diff-limit-exempt` 并在描述中引用该契约行。
+
+- 12.1 清单读取：
+  - `platform/Dockerfile` 运行阶段加 `COPY plugins/office-agents/agents.json ./plugins/office-agents/agents.json`，与 `images/dsh-user/catalog.json` 那一行同样的写法；构建上下文是白名单（`platform/Dockerfile.dockerignore` 第一条为 `**`），所以同时在 `!images/dsh-user/catalog.json` 之后加 `!plugins/office-agents/agents.json`（该文件已被 git 跟踪，`platform-dockerignore.integration.test.ts` 的「只放回已跟踪文件」仍成立）；源码树、构建产物和平台镜像里该文件都在 `platform/src/plugin-catalog/` 往上三级的 `plugins/office-agents/agents.json`（与 `DEFAULT_CATALOG_PATH` 同一推法）。
+  - 在 `platform/src/plugin-catalog/` 里加 `readAgentManifest(path = <默认路径>)`，经 `index.ts` 导出。报错风格与 `readPluginCatalog` 相同：`Agent manifest <path> <detail>`，只说路径和位置（`agent <n> field <key> is invalid` 之类），不回显文件内容。读文件、JSON 解析和顶层/逐项校验的骨架与 `readPluginCatalog` 共用（抽出共用部分或让两者走同一个函数），不复制一份；jscpd 3% 门禁不放宽。
+  - 校验：顶层恰为 `version`、`agents`，`version === 1`，`agents` 为非空数组；每项的键集合恰为 `id, name, description, version, disableable, skillDirs, digest`；`id` 为 kebab-case 且不重复；`name`、`description` 为非空字符串；`version` 为 semver（`X.Y.Z`，非负整数，无前导零）；`disableable` 为布尔；`skillDirs` 为数组（可以为空：`office-data`、`office-slides` 的是 `[]`，`agents.json:64,73`），每项为非空字符串；`digest` 为 64 位小写十六进制。平台只用 `id、name、description、version、disableable`，但多余或缺少的键一律拒绝，与插件目录读取器一致。不在平台里重新计算 `digest`（那是 `plugins/office-agents/` 单元测试的事，决定 3）。
+  - 返回类型 `AgentManifest { agents: readonly AgentEntry[] }`，保持清单顺序。
+  - `platform/test/platform-image.docker.test.ts`（只在 giap-vps 跑）：照 `catalog.json` 的写法，镜像内 `/app/plugins/office-agents/agents.json` 的 sha256 与仓库文件一致，并在镜像里用构建产物的 `readAgentManifest()` 读出十项；迁移后的表名列表加上 `agent_settings`（迁移 9 新建这张表，不加就会失败）。
+  - 单元测试（`catalog.test.ts` 或同模块新测试文件）：仓库里的真实 `agents.json` 读出十项，顺序与文件一致，只有 `office-general` 的 `disableable` 为 `false`；每条拒绝规则各一个用例（读不到、非 JSON、顶层多键、version 不为 1、空数组、缺键、多键、各字段非法、id 重复），断言错误信息含路径和位置、不含文件内容。
+- 12.2 迁移 9 与读写函数：
+  - `platform/src/db/migrations/9-agent-settings.sql`：`CREATE TABLE agent_settings (agent_id TEXT NOT NULL PRIMARY KEY, enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)))`。不插入任何行：没有行即为启用（决定 4）。
+  - `platform/src/db/` 新文件 `agent-settings.ts`（同名测试 `agent-settings.test.ts`）放两个函数，经 `index.ts` 导出：`readAgentSettings(database)` 返回 `Record<agentId, boolean>`（只有存了的 id）；`writeAgentSettings(database, states, knownIds)` 整份替换：`states` 的键必须恰为 `knownIds`，否则抛 `SettingsValidationError`（或同类的已有校验错误）且不写；写时先删全部行再按 `knownIds` 顺序插入。db 模块不 import `plugin-catalog`（`plugin-catalog` 已经 import db，反过来是环），已知 id 由调用方传入。
+  - 读的时候遇到 `enabled` 不是 0/1 的行（CHECK 已挡住）不需要额外处理；清单里已经没有的 id 留在表里时，读出后由调用方按清单过滤，与 `catalogStates` 忽略目录外 id 的做法相同。
+  - 写死迁移账本或表名的现有位置随迁移 9 更新，除此之外不动这些用例：版本断言 `[1..8]`（`platform/src/db/migrate.test.ts:146-151`、`platform/test/db.integration.test.ts:347,447`、`platform/test/admin-plugin-catalog.integration.test.ts:81`、`platform/test/admin-document-server-config.integration.test.ts:110`、`platform/test/admin-ragflow-config.integration.test.ts:58`）改为到 9；用例标题里的 `8-instance-document-server` 改为 9 的文件名，「version-8 ledger」（上面三个 admin 集成测试的标题，`:73`、`:93`、`:49`）改为 version-9；`scripts/e2e-scenario.sh:96-111` 的表名列表加 `agent_settings`、版本列表加 9（它由 CI 的 `pnpm e2e` 执行）。
+  - 测试：`pnpm test` 覆盖两个函数的正常和拒绝路径（未知 id、缺 id、值不是布尔）且拒绝后表不变；`pnpm test:integration` 的迁移用例证明全新库与从迁移 8 升级的库都有空的 `agent_settings`，`schema_migrations`（或现有的版本记录方式）到 9。
+- 12.3 审计事件：`platform/src/audit/record.ts` 的 `EVENT_DETAIL_FIELDS` 加 `'agent-catalog.updated': []`（没有细节字段）。「每种事件保留元数据」的单元用例里加上这一种，并按现有用例的写法证明它保留时间戳、操作者、来源地址，省略的可选列为 NULL。后台审计页的中文名（`platform/web/src/audit-page.tsx` 的 `EVENT_NAMES`）不在本 PR：`platform/web/` 不是第 12 组的模块，编排方在 #808（第 16 组）记一条，由页面 PR 一并加上。
+- 12.4 接口：
+  - 新文件 `platform/src/admin/agent-catalog.ts`，经 `routes.ts` 注册；清单在 `buildApp` 时读一次（`routes.ts:244-252` 读 `readPluginCatalog()` 的同一处、同样经 `done(error)`），读失败让 `buildApp` 失败。
+  - 复用 `registerConfigRoute` 的提交边界：同一事务里鉴权（当前管理员）、校验、写入、审计、计数 `runningInstances`、投影；鉴权、事务、审计和错误处理只有一份实现。`registerConfigRoute` 现在只读写 `settings`，为它加一个可选的存储钩子（例如 descriptor 上的 `store: { read(database), write(database, patch) }`，不给时仍是 `readSettings`/`writeSettings`），既有八个 descriptor 的行为和测试不变；`name` 与 `auditType` 联合类型各加一项。不另写一个带鉴权和事务的路由。
+  - 请求体：恰为 `{ entries: [{ id, enabled }] }`，覆盖清单每个 id 恰一次，`enabled` 为布尔。以下一律返回固定的 400（`invalidMessage`），不改存储、不写审计，全部由 descriptor 的 `patch()` 返回 `null` 产生（`config-route.ts` 把写入时抛出的校验错误回显为 `error.message`，不是固定文字；`writeAgentSettings` 的拒绝只是 db 层兜底，正常请求走不到）：未知 id、缺 id、重复 id、`enabled` 不是布尔、项或顶层带未知字段、把 `disableable: false` 的项设为 `false`（即 `office-general`）。规则依据清单的 `disableable` 字段，不在代码里写死 `office-general`。
+  - 响应（GET 与 PUT）：`{ entries: [{ id, name, description, version, disableable, enabled }] }`，按清单顺序；`enabled` 为存储值，没有行时为 `true`；`disableable: false` 的项恒为 `true`。PUT 另带 `runningInstances`（共用边界已有）。保存写一条 `agent-catalog.updated`，操作者为该管理员，对象为空。
+  - 单元测试（`platform/src/**` 每个文件 80% 覆盖率只在单元项目里统计，`platform/test/` 的集成测试不计入；`pnpm lint:tests` 要求同名测试）：`platform/src/admin/agent-catalog.test.ts` 覆盖 descriptor 的每一类 400 与投影（没有行时 `true`、清单外的存储行被忽略）；`config-route.test.ts` 加一个使用存储钩子的用例，既有用例不改。
+  - `pnpm contract:write` 重新生成 `schemas/openapi.json`，不手改。
+  - `smoke/` 新增 hurl：未登录的 GET 与 PUT 返回 401 和 JSON 错误体（smoke 不带登录，已登录路径由集成测试负责）。
+  - `platform/src/admin/README.md` 加一条，写法同 plugin-catalog 那条：清单来源与读取时机、请求和响应形状、各类 400、`disableable` 规则、存储（迁移 9，没有行即启用）、审计事件、下次启动生效。
+  - 真实 TCP 集成测试（`platform/test/` 下，沿用 `platform/test/admin-plugin-catalog.integration.test.ts` 的起服务和登录方式）：未登录 401、员工 403、上面每一类 400 各一个请求且每次之后 GET 结果和审计行数不变、管理员保存停用两个专业 Agent 返回 200 且 GET 读回、审计新增恰一条 `agent-catalog.updated` 且操作者为该管理员、对象为空；再保存一次全部启用，读回全部 `true`。
+- ① 证据：`pnpm check` 退出 0（含 `contract:check`、`duplicate-code`、`dead-code`、`lint:deps`、`lint:tests`）；e2e 证据不在本机取（`scripts/e2e-engine.mjs:8-10` 只在非 root 的 Linux 上运行）：迁移和构建产物读取的清单路径都变了，编排方核对 PR 最终 head 上 CI「Integration, build, contract, e2e」job 中 `pnpm e2e` 这一步通过（`.github/workflows/ci.yml:102-103`），`scripts/e2e-scenario.sh` 的改动由 diff 审查加这一步证明；`pnpm test:integration` 中迁移用例与新接口用例的输出；`pnpm dev:bg` 后 `pnpm smoke` 退出 0，然后 `pnpm dev:stop`；`openspec validate stage-3-agents-offline-capacity --strict --no-interactive` 通过。实现方不能跑 `test:docker`、`test:deploy`；`platform/Dockerfile` 改了，编排方在经审查的最终 SHA 上跑 `pnpm lane:vps` 并 `lane:vps:post`，custody 计数不变（43/152，本 PR 只改已有 Docker 用例），`test:deploy` 起平台镜像即证明清单已复制进镜像且能读。
+- ② 失败要响：清单缺失或非法时平台启动失败，不退回「全部启用」；读到清单外的存储行时按清单过滤，不报错。
+- 边界：不改 `platform/src/managed-config/`、`platform/src/orchestrator/`、`platform/web/`、`plugins/`、`images/`。不改 `agents.json` 本身。既有 descriptor 的接口行为不变。允许改 `platform/Dockerfile.dockerignore` 中新增的那一行。既有测试和脚本的断言不变，只有两类例外：迁移账本与表名（含 `scripts/e2e-scenario.sh`）随迁移 9 更新；`platform-image.docker.test.ts` 的表名列表加 `agent_settings` 并加清单的检查。
+
+Review focus (12.1–12.4): 读取器与 `readPluginCatalog` 没有两份骨架；校验是否把清单的每个字段都锁住；`writeAgentSettings` 拒绝后表不变、整份替换不留旧 id；共用提交边界的扩展没有改变既有八个接口的行为；400 的每一类都不改存储、不写审计；`office-general` 规则来自 `disableable`；响应 schema 与 `schemas/openapi.json` 一致；Dockerfile 路径在源码树、构建产物和镜像里一致；db 与 plugin-catalog 之间没有环。
+
+Non-goals (12.1–12.4): 覆盖层写入启用状态（第 13 组）；编排器读取状态（第 14 组）；页面与审计页中文名（第 16 组）；清除个人默认（第 15 组）；在平台重新计算 `digest`。
+
 ## 13. 覆盖层生成 Agent 启用状态（`platform/src/managed-config/`；调用方在 `platform/src/orchestrator/`，关键路径）
 
 依赖：第 10、12 组（委派名单过滤要求路由 PR 已把「`agent_preset` 必须显式传入」写进人设，否则去掉默认 `agentPreset` 会让公文委派回退）。
