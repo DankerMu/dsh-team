@@ -3236,6 +3236,8 @@ Minimal mergeable slice: 12.1–12.4 同一 PR（读取器、表和事件在接�
 
 依赖：第 10、12 组（委派名单过滤要求路由 PR 已把「`agent_preset` 必须显式传入」写进人设，否则去掉默认 `agentPreset` 会让公文委派回退）。
 
+11.1 结论带来的改动（用户决定，2026-12-11，见 design 决定 4「11.1 的结果与用户决定」）：13.1 中「固定部署默认」一条改为覆盖层不写部署默认（强制关时仍写 `standard`）；「整行重写综合办公」不再只在强制开时发生，而是不论 bundle 状态，覆盖层始终整行替换 `preset-office-general` 的 `config`，名单按启用状态过滤。规格 `managed-config`「Agent 启用状态经覆盖层下发」中相应的要求和场景由本组 fixture 改写。
+
 - [ ] 13.1 `generate.test.ts` 先写失败用例：每个被停用的预设都写出 `{id, disabled:true}`（不论是否出现在组合中；bundle 强制关时与其停用行合并、不重复）；出现的被停用预设不再整行写出；bundle 强制开而员工已取消勾选时，重新写出的规范行里去掉被停用预设并过滤委派名单；委派名单按清单顺序、无默认；名单为空时去掉委派工具；`office-general` 出现在本次组合中（或由强制开重新写出）时才固定部署默认，否则不写默认；`platform-nav` 配置含 `disabledAgents`；缺少或非法 Agent 状态抛出不含值的错误；验证：用例在现有生成器上失败
 - [ ] 13.2 生成器加必需输入 `agentStates` 并实现上述规则；验证：13.1 通过，`pnpm test` 逐文件覆盖率不降
 - [ ] 13.3 更新 `platform/src/managed-config/README.md`；验证：`pnpm lint:agents` 通过
@@ -3256,6 +3258,8 @@ Minimal mergeable slice: atomic - 一处接线和它的 Docker 证据
 
 依赖：第 14 组、第 11 组结论 (b)。
 
+11.1(b) 结论（2026-12-11）：个人默认在员工 profile 的 `cordis.patch.yml`（`profiles/web/`）中，是 `agent-preset-registry` 行的 `selectedDefault`；覆盖层盖不过它。用户决定本组照原设计进行：启动前只清除这一个字段。
+
 - [ ] 15.1 审计写入函数接受 `instance.agent-default-cleared` 及封闭细节 `{agent}`；`platform/src/admin/audit-events.ts` 的细节投影和响应 schema 接受该细节，`pnpm contract:write`；验证：单元测试覆盖细节校验，真实 TCP 集成测试「个人默认清除细节经 HTTP 如实返回」，`pnpm contract:check` 通过
 - [ ] 15.2 启动前在 `managed-composition` 家目录助手里清除指向被停用 Agent 的员工个人默认，写 15.1 的审计；验证：giap-vps Docker 用例：个人默认为 `office-slides` 时被清除且新 Session 用 `office-general`，个人默认为启用中的 `office-data` 时不变、不写审计
 
@@ -3275,6 +3279,8 @@ Minimal mergeable slice: atomic - 页面与其浏览器场景同一 PR，单独�
 ## 17. 停用后的 Session 与路由证据（`platform/test/`）
 
 依赖：第 7.4、10、14 组。
+
+11.1(e) 结论（2026-12-11）：bundle 自己的行带着未过滤的名单，运行中重新勾选后综合办公新建 Session 失败。用户决定由覆盖层始终整行替换综合办公的配置（第 13 组）；17.2 断言重新勾选后综合办公能新建 Session，委派工具的 enum 不含被停用的 Agent。
 
 - [ ] 17.1 Docker 用例：员工以 `office-event` 完成两轮后管理员停用它并重启实例，历史可读、新消息不产生回合、Session 记录的预设不变；重新启用后继续；验证：giap-vps `pnpm test:docker <用例>`
 - [ ] 17.2 Docker 用例（确定性模型）：bundle 为员工自选、启动时员工已关闭，管理员停用 `office-slides`；员工运行中重新勾选 bundle 后，预设选择器里没有「演示文稿」，其余按 11.1(e) 的结论断言；验证：giap-vps `pnpm test:docker <用例>`
