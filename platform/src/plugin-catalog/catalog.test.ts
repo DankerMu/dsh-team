@@ -2,7 +2,13 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { CATALOG_STATES, catalogStates, readAgentManifest, readPluginCatalog } from './index.ts';
+import {
+  agentStates,
+  CATALOG_STATES,
+  catalogStates,
+  readAgentManifest,
+  readPluginCatalog,
+} from './index.ts';
 
 const REPOSITORY_CATALOG = new URL('../../../images/dsh-user/catalog.json', import.meta.url);
 const REPOSITORY_AGENTS = new URL('../../../plugins/office-agents/agents.json', import.meta.url);
@@ -234,5 +240,66 @@ describe('readAgentManifest', () => {
     expect(String(error)).toContain(`Agent manifest ${path}`);
     expect(String(error)).toContain(message);
     expect(String(error)).not.toContain(SENTINEL);
+  });
+});
+
+describe('agentStates', () => {
+  const agent = (id: string, disableable = true) => ({
+    id,
+    name: id,
+    description: id,
+    version: '1.0.0',
+    disableable,
+    skillDirs: [],
+    digest: 'a'.repeat(64),
+  });
+  const manifest = { agents: [agent('general', false), agent('writer'), agent('slides')] };
+
+  it('projects every manifest agent in manifest order, enabled when it has no stored row', () => {
+    expect(agentStates(manifest, {})).toEqual([
+      { id: 'general', enabled: true },
+      { id: 'writer', enabled: true },
+      { id: 'slides', enabled: true },
+    ]);
+  });
+
+  it('reads stored states for manifest ids and ignores stored ids outside the manifest', () => {
+    const states = agentStates(manifest, { retired: false, slides: false, writer: true });
+
+    expect(states).toEqual([
+      { id: 'general', enabled: true },
+      { id: 'writer', enabled: true },
+      { id: 'slides', enabled: false },
+    ]);
+  });
+
+  it('keeps an agent that is not disableable enabled even when stored as disabled', () => {
+    const states = agentStates(manifest, { general: false, writer: false, slides: false });
+
+    expect(states).toEqual([
+      { id: 'general', enabled: true },
+      { id: 'writer', enabled: false },
+      { id: 'slides', enabled: false },
+    ]);
+  });
+
+  it('projects the shipped manifest with every specialist disabled and office-general enabled', () => {
+    const shipped = readAgentManifest();
+    const stored = Object.fromEntries(shipped.agents.map(({ id }) => [id, false]));
+
+    expect(agentStates(shipped, stored)).toEqual([
+      { id: 'office-general', enabled: true },
+      ...[
+        'office-writer',
+        'office-proofreader',
+        'office-minutes',
+        'office-report',
+        'office-event',
+        'office-data',
+        'office-slides',
+        'office-files',
+        'office-knowledge',
+      ].map((id) => ({ id, enabled: false })),
+    ]);
   });
 });

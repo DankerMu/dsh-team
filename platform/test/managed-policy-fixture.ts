@@ -94,7 +94,7 @@ export function migrationOverlayInput(composition: ManagedComposition) {
     ...MIGRATION_OVERLAY_SETTINGS,
     platformPort: null,
     office: null,
-    // Every shipped agent enabled, as the orchestrator passes until stored states are read.
+    // Every shipped agent enabled, as the orchestrator projects an empty agent settings table.
     agentStates: readAgentManifest().agents.map(({ id }) => ({ id, enabled: true })),
   };
 }
@@ -250,11 +250,14 @@ export async function collectComposition(
   name: string,
   // Forced-state manageable bundle ids; the migration-5 catalog forces none.
   bundleIds: readonly string[] = [],
+  // `employee` bundles read for their canonical patch only (the office bundle with an agent disabled).
+  employeeBundleIds: readonly string[] = [],
 ): Promise<ManagedComposition> {
   let sequence = 0;
   return readManagedComposition(
     (script) => Promise.resolve(execScript(lifecycle, `${name}-${String(sequence++)}`, script)),
     bundleIds,
+    employeeBundleIds,
   );
 }
 

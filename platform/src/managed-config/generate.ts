@@ -60,7 +60,10 @@ export interface ManagedConfigInput {
   readonly registryProbeEnabled: boolean;
   /** `catalogStates` projection, in catalog file order; that order is the output order. */
   readonly pluginCatalog: readonly CatalogEntryState[];
-  /** Canonical patch and observed presence of each forced-state manageable bundle. */
+  /**
+   * Canonical patch and observed presence of each forced-state manageable bundle, plus the office
+   * bundle's canonical patch in the `employee` state while an agent is disabled.
+   */
   readonly bundles: readonly ManagedBundle[];
   /**
    * The platform's own listening port in network mode, where it is the instance bridge's +3;
@@ -116,7 +119,7 @@ const RELEASE_DEFAULT_PRESET = 'standard';
 export const ONLYOFFICE = 'dsh-sidebar-onlyoffice';
 
 // The office agent bundle's catalog id, its general agent and that agent's inserted preset row.
-const OFFICE_BUNDLE = 'office-agents';
+export const OFFICE_BUNDLE = 'office-agents';
 const GENERAL_AGENT = 'office-general';
 const GENERAL_PRESET = `preset-${GENERAL_AGENT}`;
 // Matched by package name like REMOVED_TOOLS; the subagent-control tool is a different package.

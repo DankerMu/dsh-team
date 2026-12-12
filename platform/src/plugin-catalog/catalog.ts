@@ -159,3 +159,17 @@ export function catalogStates(
     return { ...entry, state: stored ?? 'employee' };
   });
 }
+
+/**
+ * Effective enabled state per manifest agent, in manifest order: stored ids outside the manifest
+ * are ignored, an agent without a stored row is enabled and a non-disableable agent always is.
+ */
+export function agentStates(
+  manifest: AgentManifest,
+  stored: Readonly<Record<string, boolean>>,
+): { readonly id: string; readonly enabled: boolean }[] {
+  return manifest.agents.map(({ id, disableable }) => ({
+    id,
+    enabled: !disableable || stored[id] !== false,
+  }));
+}
