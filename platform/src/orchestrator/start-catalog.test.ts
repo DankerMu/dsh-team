@@ -185,6 +185,24 @@ it('writes the config-only office-general row from the canonical patch of the em
   expect(rows).not.toContainEqual(CANONICAL_SLIDES);
 });
 
+it('starts with an employee office bundle whose presets are only partly composed', async () => {
+  const { daemon, database, input, owner, overlay } = await fixture();
+  saveAgents(database, ['office-data']);
+  const partial: unknown = JSON.parse(WITH_OFFICE_BUNDLE);
+  if (!isPlainObject(partial)) throw new Error('Fixture composition is not an object');
+  daemon.setComposition(JSON.stringify({ ...partial, entries: [ASSISTANT, CANONICAL_SLIDES] }));
+
+  await owner.startUserContainer(input);
+
+  expect(requestedBundles(daemon.requests)).toEqual([['office-agents']]);
+  const rows = await overlayRows(overlay);
+  expect(rows).toContainEqual({ id: 'preset-office-data', disabled: true });
+  const general = rows.filter((row) => isPlainObject(row) && row.id === 'preset-office-general');
+  expect(general.map((row) => (isPlainObject(row) ? Object.keys(row).sort() : []))).toEqual([
+    ['config', 'id'],
+  ]);
+});
+
 it.each([
   ['every agent enabled and the office bundle the employee’s', 'employee', [], []],
   [
