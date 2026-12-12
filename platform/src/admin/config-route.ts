@@ -4,14 +4,22 @@ import { getSessionUser, readSessionCookie } from '../auth/index.ts';
 import type { SourceAddressResolver } from '../auth/index.ts';
 import { readSettings, writeSettings, SettingsValidationError } from '../db/index.ts';
 import type { DatabaseHandle, Settings } from '../db/index.ts';
+import { isPlainObject } from '../plain-object.ts';
 import { ADMIN_ERRORS as ERRORS } from './empty-body.ts';
 
 export interface AdminConfigOptions {
   database: DatabaseHandle;
   resolveSourceAddress: SourceAddressResolver;
 }
-interface ConfigDescriptor {
+interface ConfigStore<Stored> {
+  read(database: DatabaseHandle): Stored;
+  /** Throws `SettingsValidationError` for a rejected patch; the boundary answers it as 400. */
+  write(database: DatabaseHandle, patch: Record<string, unknown>): void;
+}
+const SETTINGS_STORE: ConfigStore<Settings> = { read: readSettings, write: writeSettings };
+interface ConfigDescriptor<Stored> {
   name:
+    | 'agent-catalog'
     | 'model'
     | 'runtime'
     | 'plugin-catalog'
@@ -29,7 +37,8 @@ interface ConfigDescriptor {
     | 'web-tools.updated'
     | 'ragflow-config.updated'
     | 'retrieval-config.updated'
-    | 'document-server-config.updated';
+    | 'document-server-config.updated'
+    | 'agent-catalog.updated';
   bodySchema: FastifySchema['body'];
   responseSchema: {
     readonly type: 'object';
@@ -40,8 +49,10 @@ interface ConfigDescriptor {
   invalidMessage: string;
   validationGuidance?: string;
   patch(body: unknown): Record<string, unknown> | null;
-  project(settings: Settings): Record<string, unknown>;
-  validate?(settings: Settings): void;
+  /** Storage behind the route; the settings table when omitted. */
+  store?: ConfigStore<Stored>;
+  project(stored: Stored): Record<string, unknown>;
+  validate?(stored: Stored): void;
 }
 export const ERROR_SCHEMA = {
   type: 'object',
@@ -55,12 +66,66 @@ export const ERROR_SCHEMA = {
 
 export class ClientConfigValidationError extends Error {}
 
+/** Contract schema of a whole-list `{ entries: [{ id, <valueKey> }] }` body; `submittedEntries` enforces it. */
+export function entriesBodySchema(description: string, valueKey: string, value: object) {
+  return {
+    type: 'object',
+    additionalProperties: false,
+    required: ['entries'],
+    properties: {
+      entries: {
+        type: 'array',
+        description,
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['id', valueKey],
+          properties: { id: { type: 'string' }, [valueKey]: value },
+        },
+      },
+    },
+  };
+}
+
+/**
+ * The submitted `valueKey` per id, or null unless the body is exactly `{ entries: [{ id, <valueKey> }] }`
+ * naming `size` distinct ids; values are left for the descriptor to check.
+ */
+export function submittedEntries(
+  body: unknown,
+  size: number,
+  valueKey: string,
+): Map<unknown, unknown> | null {
+  if (!isPlainObject(body) || Object.keys(body).join() !== 'entries') return null;
+  const { entries } = body;
+  if (!Array.isArray(entries) || entries.length !== size) return null;
+  const itemKeys = ['id', valueKey].sort().join();
+  const values = new Map<unknown, unknown>();
+  for (const item of entries as unknown[]) {
+    if (!isPlainObject(item) || Object.keys(item).sort().join() !== itemKeys) return null;
+    values.set(item.id, item[valueKey]);
+  }
+  return values.size === size ? values : null;
+}
+
 /** Internal transport/commit boundary for administrator configuration descriptors. */
 export function registerConfigRoute(
   app: FastifyInstance,
+  options: AdminConfigOptions,
+  descriptor: ConfigDescriptor<Settings>,
+): void;
+export function registerConfigRoute<Stored>(
+  app: FastifyInstance,
+  options: AdminConfigOptions,
+  descriptor: ConfigDescriptor<Stored> & { store: ConfigStore<Stored> },
+): void;
+export function registerConfigRoute<Stored>(
+  app: FastifyInstance,
   { database, resolveSourceAddress }: AdminConfigOptions,
-  descriptor: ConfigDescriptor,
+  descriptor: ConfigDescriptor<Stored>,
 ): void {
+  // The overloads admit a descriptor without a store only when it stores Settings.
+  const store = descriptor.store ?? (SETTINGS_STORE as unknown as ConfigStore<Stored>);
   const invalid = { statusCode: 400, error: 'Bad Request', message: descriptor.invalidMessage };
   const response = {
     200: descriptor.responseSchema,
@@ -86,7 +151,7 @@ export function registerConfigRoute(
     },
     (_request, reply) => {
       try {
-        return descriptor.project(readSettings(database));
+        return descriptor.project(store.read(database));
       } catch {
         app.log.error(storageFailure);
         return reply.code(500).send(ERRORS[500]);
@@ -130,17 +195,17 @@ export function registerConfigRoute(
           if (actor === null) return reply.code(401).send(ERRORS[401]);
           if (actor.role !== 'admin') return reply.code(403).send(ERRORS[403]);
           // Persisted corruption must escape the client-validation catch as a storage failure.
-          readSettings(database);
+          store.read(database);
           try {
-            writeSettings(database, patch);
+            store.write(database, patch);
           } catch (error) {
             if (!(error instanceof SettingsValidationError)) throw error;
             throw new ClientConfigValidationError(error.message);
           }
           if (descriptor.validate !== undefined) {
-            const settings = readSettings(database);
+            const stored = store.read(database);
             try {
-              descriptor.validate(settings);
+              descriptor.validate(stored);
             } catch (error) {
               // Descriptor validation errors are safe client guidance, not storage failures.
               if (!(error instanceof Error)) throw error;
@@ -159,7 +224,7 @@ export function registerConfigRoute(
               "SELECT COUNT(*) AS runningInstances FROM instances WHERE status = 'running'",
             )
             .get() as { runningInstances: number };
-          return { ...descriptor.project(readSettings(database)), ...running };
+          return { ...descriptor.project(store.read(database)), ...running };
         });
         return commit();
       } catch (error) {

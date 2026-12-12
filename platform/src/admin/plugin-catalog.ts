@@ -4,28 +4,15 @@ import { ONLYOFFICE } from '../managed-config/index.ts';
 import { officeUnavailableReason } from '../orchestrator/index.ts';
 import { CATALOG_STATES, catalogStates } from '../plugin-catalog/index.ts';
 import type { PluginCatalog } from '../plugin-catalog/index.ts';
-import { isPlainObject } from '../plain-object.ts';
-import { registerConfigRoute } from './config-route.ts';
+import { entriesBodySchema, registerConfigRoute, submittedEntries } from './config-route.ts';
 import type { AdminConfigOptions } from './config-route.ts';
 
 const STATE_SCHEMA = { type: 'string', enum: CATALOG_STATES } as const;
-const BODY_SCHEMA = {
-  type: 'object',
-  additionalProperties: false,
-  required: ['entries'],
-  properties: {
-    entries: {
-      type: 'array',
-      description: 'Every catalog id exactly once; required entries must be forced-on.',
-      items: {
-        type: 'object',
-        additionalProperties: false,
-        required: ['id', 'state'],
-        properties: { id: { type: 'string' }, state: STATE_SCHEMA },
-      },
-    },
-  },
-} as const;
+const BODY_SCHEMA = entriesBodySchema(
+  'Every catalog id exactly once; required entries must be forced-on.',
+  'state',
+  STATE_SCHEMA,
+);
 const RESPONSE_SCHEMA = {
   type: 'object',
   additionalProperties: false,
@@ -62,19 +49,6 @@ const RESPONSE_SCHEMA = {
   },
 } as const;
 
-/** The submitted state per catalog id, or null unless it names every catalog id exactly once. */
-function submittedStates(body: unknown, size: number): Map<unknown, unknown> | null {
-  if (!isPlainObject(body) || Object.keys(body).join() !== 'entries') return null;
-  const { entries } = body;
-  if (!Array.isArray(entries) || entries.length !== size) return null;
-  const states = new Map<unknown, unknown>();
-  for (const item of entries as unknown[]) {
-    if (!isPlainObject(item) || Object.keys(item).sort().join() !== 'id,state') return null;
-    states.set(item.id, item.state);
-  }
-  return states.size === size ? states : null;
-}
-
 export const pluginCatalogRoutes: FastifyPluginCallback<
   AdminConfigOptions & {
     catalog: PluginCatalog;
@@ -92,7 +66,7 @@ export const pluginCatalogRoutes: FastifyPluginCallback<
       'Invalid plugin catalog; provide exactly { entries: [{ id, state }] } covering every catalog entry once. ' +
       `Allowed states: ${CATALOG_STATES.join(' | ')}; required entries must be forced-on`,
     patch(body) {
-      const states = submittedStates(body, catalog.entries.length);
+      const states = submittedEntries(body, catalog.entries.length, 'state');
       if (states === null) return null;
       const pluginCatalog: Record<string, unknown> = {};
       for (const { id, category } of catalog.entries) {

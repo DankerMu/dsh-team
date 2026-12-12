@@ -197,3 +197,43 @@ it.each([
     });
   },
 );
+
+it.each(['audit', 'write', 'read', 'count'] as const)(
+  'commits a storage-hook descriptor through the shared boundary and rolls back a %s failure safely',
+  async (boundary) => {
+    await withApp(async (app, database, lines) => {
+      const path = '/_platform/api/admin/agent-catalog';
+      const { cookie } = await administrator(app, database);
+      const secret = randomBytes(32).toString('hex');
+      database.prepare("INSERT INTO agent_settings VALUES ('office-writer', 0)").run();
+      const ids = (await app.inject({ url: path, headers: { cookie } }))
+        .json<{ entries: { id: string }[] }>()
+        .entries.map(({ id }) => id);
+      if (boundary === 'audit' || boundary === 'write') {
+        database.exec(
+          `CREATE TRIGGER reject_agent_save BEFORE INSERT ON ${boundary === 'audit' ? 'audit_events' : 'agent_settings'} BEGIN SELECT RAISE(ABORT, '${secret}'); END;`,
+        );
+      } else if (boundary === 'read') database.exec('DROP TABLE agent_settings');
+      else database.exec('DROP TABLE instances');
+      const stored =
+        boundary === 'read' ? [] : database.prepare('SELECT * FROM agent_settings').all();
+      const audits = database.prepare('SELECT * FROM audit_events ORDER BY id').all();
+
+      const response = await putConfig(app, path, cookie, {
+        entries: ids.map((id) => ({ id, enabled: true })),
+      });
+      const read = await app.inject({ url: path, headers: { cookie } });
+
+      expect(ids).toHaveLength(10);
+      expect(response.statusCode).toBe(500);
+      expect(response.json()).toEqual(INTERNAL_ERROR);
+      expect(read.statusCode).toBe(boundary === 'read' ? 500 : 200);
+      if (boundary !== 'read')
+        expect(database.prepare('SELECT * FROM agent_settings').all()).toEqual(stored);
+      expect(settingsRows(database)).toEqual(SEEDED_SETTINGS);
+      expect(database.prepare('SELECT * FROM audit_events ORDER BY id').all()).toEqual(audits);
+      for (const value of [secret, 'SQLITE', 'no such table', 'reject_agent_save'])
+        expect((response.body + read.body + lines.join('')).includes(value)).toBe(false);
+    });
+  },
+);

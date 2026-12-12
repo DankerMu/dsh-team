@@ -13,3 +13,4 @@ export {
   documentServerMode,
 } from './settings.ts';
 export type { CatalogState, Settings } from './settings.ts';
+export { readAgentSettings, writeAgentSettings } from './agent-settings.ts';

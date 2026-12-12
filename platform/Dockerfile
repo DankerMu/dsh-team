@@ -33,6 +33,7 @@ COPY --from=build /app/platform/dist ./platform/dist
 COPY --from=build /app/platform/web/dist ./platform/web/dist
 COPY images/seccomp/dsh-user.json ./images/seccomp/dsh-user.json
 COPY images/dsh-user/catalog.json ./images/dsh-user/catalog.json
+COPY plugins/office-agents/agents.json ./plugins/office-agents/agents.json
 COPY --chmod=0755 deploy/document-server-net.sh ./deploy/document-server-net.sh
 RUN mkdir /app/data && chown node:node /app/data
 USER node

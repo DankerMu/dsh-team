@@ -344,7 +344,7 @@ describe('platform startup on a real database file', () => {
       expect(readSettings(reopened).idleMinutes).toBe(15);
       expect(
         reopened.prepare('SELECT version FROM schema_migrations ORDER BY version').all(),
-      ).toEqual([1, 2, 3, 4, 5, 6, 7, 8].map((version) => ({ version })));
+      ).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9].map((version) => ({ version })));
     } finally {
       reopened.close();
     }
@@ -444,9 +444,47 @@ it('forward migration preserves historical instance data and leaves unknown immu
     });
     expect(
       database.prepare('SELECT version FROM schema_migrations ORDER BY version').all(),
-    ).toEqual([1, 2, 3, 4, 5, 6, 7, 8].map((version) => ({ version })));
+    ).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9].map((version) => ({ version })));
   } finally {
     database.close();
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+it.each(['a fresh database', 'a version-8 database'] as const)(
+  'migration 9 gives %s an empty agent_settings table and a ledger through 9',
+  (start) => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-agent-settings-migration-'));
+    const shipped = new URL('../src/db/migrations/', import.meta.url);
+    const earlier = join(root, 'through-8');
+    mkdirSync(earlier);
+    for (const name of readdirSync(shipped).filter((file) => /^[1-8]-.+\.sql$/.test(file)))
+      copyFileSync(new URL(name, shipped), join(earlier, name));
+    const tables = (database: DatabaseHandle) =>
+      database
+        .prepare<[], { name: string }>(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'agent_settings'",
+        )
+        .all();
+    let database = openDatabase(join(root, 'platform.db'));
+    try {
+      if (start === 'a version-8 database') {
+        applyMigrations(database, earlier);
+        expect(tables(database)).toEqual([]);
+        database.close();
+        database = openDatabase(join(root, 'platform.db'));
+      }
+
+      applyMigrations(database);
+
+      expect(tables(database)).toEqual([{ name: 'agent_settings' }]);
+      expect(database.prepare('SELECT * FROM agent_settings').all()).toEqual([]);
+      expect(
+        database.prepare('SELECT version FROM schema_migrations ORDER BY version').all(),
+      ).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9].map((version) => ({ version })));
+    } finally {
+      database.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);

@@ -273,6 +273,7 @@ describe('initial schema', () => {
       { version: 6 },
       { version: 7 },
       { version: 8 },
+      { version: 9 },
     ]);
   });
 
