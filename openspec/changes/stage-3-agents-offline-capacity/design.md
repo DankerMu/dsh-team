@@ -94,8 +94,8 @@ Skill 按 Agent 分目录：每个专业 Agent 的 `customSkillDirs` 只指向 `
 - 员工个人默认（`personal-default-fallback`）：注册表的 `defaultId` 优先取员工设置的 `selectedDefault`（registry tarball `lib/index.js:463-465`），员工把某个专业 Agent 设为个人默认后它被停用，新 Session 会以 `agent-preset/not-found` 失败。做法：除上面的部署默认外，启动前在同一个家目录助手里，若员工的个人默认指向本次被停用的 Agent，平台清掉它，并写一条 `instance.agent-default-cleared` 审计，细节 `{agent}`。个人默认存在员工 profile 的哪个位置、覆盖层能否盖过它，由 11.1 的探测确定；盖不过时回到用户，不自行降级（见开放问题）。
 - 11.1 的结果与用户决定（2026-12-11，证据见「事实核查 1」）：
   - 个人默认存在员工 profile 的 `cordis.patch.yml`（`profiles/web/cordis.patch.yml` 中 `agent-preset-registry` 行的 `selectedDefault`），覆盖层的注册表行盖不过它（11.1(b) 不成立）。用户决定第 15 组按上面的做法进行：启动前只清除这一个字段，不靠覆盖层。
-  - 覆盖层只要带注册表行，员工就改不了个人默认（`settings/update` 返回 `settings/rejected`）。所以用户决定覆盖层不再写 `office-general` 的部署默认，部署默认由 office bundle 自带的注册表行（`plugins/office-agents/cordis.patch.yml:1-3`）给出。强制关时仍写 `standard`，这是今天的行为：bundle 被强制关时员工改不了个人默认，作为已知限制记录。上面「部署默认」一条和规格 `managed-config`「Agent 启用状态经覆盖层下发」中固定 `office-general` 的要求与场景，由第 13 组的 fixture 改写。
-  - 名单里留一个被停用的 id，不只是委派工具发布不了：显式以 `office-general` 新建 Session 也直接失败（11.1(c)）。员工自选的 bundle 在运行中重新勾选后同样如此（11.1(e) 不成立）。用户决定覆盖层始终整行替换 `preset-office-general` 的 `config`（名单按启用状态过滤，规则同上），不论 bundle 是强制开还是员工自选。bundle 未启用时这一行的目标不存在，只告警、被跳过；运行中重新勾选后，这一行排在 bundle 行之后生效。启动时的整行替换已由 11.1(c) 的启动 E 证明；运行中生效还没有直接验证，由 17.2 的 Docker 用例证明。
+  - 覆盖层只要带注册表行，员工就改不了个人默认（`settings/update` 返回 `settings/rejected`）。所以用户决定覆盖层不再写 `office-general` 的部署默认，部署默认由 office bundle 自带的注册表行（`plugins/office-agents/cordis.patch.yml:1-3`）给出。强制关时仍写 `standard`，这是今天的行为：bundle 被强制关时员工改不了个人默认，作为已知限制记录。还没定的一种情形：bundle 强制开、员工已取消勾选时，覆盖层重新写出的规范行里含 bundle 的注册表行（`default: office-general`）。保留这一行，员工就改不了个人默认；去掉它，部署默认会退回发行默认 `standard`。由第 13 组的 fixture 明确取哪一种，需要时回到用户。上面「部署默认」一条和规格 `managed-config`「Agent 启用状态经覆盖层下发」中固定 `office-general` 的要求与场景，由第 13 组的 fixture 改写。
+  - 名单里留一个被停用的 id，不只是委派工具发布不了：显式以 `office-general` 新建 Session 也直接失败（11.1(c)）。员工自选的 bundle 在运行中重新勾选后同样如此（11.1(e) 不成立）。用户决定覆盖层始终整行替换 `preset-office-general` 的 `config`（名单按启用状态过滤，规则同上），不论 bundle 是强制开还是员工自选。bundle 未启用时这一行的目标不存在，预期只告警、被跳过（11.1 只证明了目标不存在的 `disabled: true` 行不阻止启动，目标不存在的 `config` 行同样由 17.2 证明）；运行中重新勾选后，这一行排在 bundle 行之后生效。启动时的整行替换已由 11.1(c) 的启动 E 证明；运行中生效还没有直接验证，由 17.2 的 Docker 用例证明。
 
 备选：在综合办公的 `tool-subagent` 行里按 id 打补丁。没采用：预设子行的 id 由 Loader 分配，生成器已经整行重写预设，沿用它最简单。
 
@@ -193,7 +193,7 @@ PR 顺序（`pr-order`）：每个专业 Agent 的 PR 只加它自己的预设�
 
 事实核查结果见下文「事实核查 1」。发行版原生已经做到：历史可读、不静默继续、不换成别的 Agent；没有做到：给出「已被管理员停用」的明确提示。打开 Session 时员工什么也看不到（`lastAgentError` 没有界面渲染），发送时只出现英文 Toast「resume failed for session …: RemoteError: Unknown agent preset: <id> (gateway/internal)」（11.1(a)、(d) 的对照启动）。
 
-提示（`disabled-agent-notice`）：在已交付、由覆盖层固定启用的 `platform-nav` 客户端里识别被停用预设的 `agent-preset/not-found`，显示「该 Agent 已被管理员停用」的中文提示。被停用的 id 由覆盖层写进 `platform-nav` 配置的 `disabledAgents`（决定 4，与它已有的强制态显示同一做法），不从错误文本猜测。前提是 11.1 的探测找到客户端能拦截该错误的位置；找不到时回到用户，不改成更弱的表现。11.1(d) 已证明可行：客户端包在 `dsh.client.inject` 中声明 `@deepseek-ai/dsh-client-ui-conversation` 和 `@deepseek-ai/dsh-api-session-controller`，从覆盖层 global 取停用 id，与 `sessions` 快照里该 Session 的 `agentPreset` 比对，命中时调用 `conversation.blocks.set(sessionId, {reason})`。组合框因此被阻断，占位文字是中文提示，页面上不出现英文错误。这是在打开 Session 时主动拦截，不需要等到报错。
+提示（`disabled-agent-notice`）：在已交付、由覆盖层固定启用的 `platform-nav` 客户端里，打开 Session 时把该 Session 的 `agentPreset` 与覆盖层下发的 `disabledAgents` 比对，命中时显示「该 Agent 已被管理员停用」的中文提示。不识别错误码：已有 Session 发送失败时客户端收到的是 `gateway/internal`，message 里没有 `agent-preset/not-found`（11.1(a)）。被停用的 id 由覆盖层写进 `platform-nav` 配置的 `disabledAgents`（决定 4，与它已有的强制态显示同一做法），不从错误文本猜测。前提是 11.1 的探测找到客户端能拦截并替换显示的位置；找不到时回到用户，不改成更弱的表现。11.1(d) 已证明可行：客户端包在 `dsh.client.inject` 中声明 `@deepseek-ai/dsh-client-ui-conversation` 和 `@deepseek-ai/dsh-api-session-controller`，从覆盖层 global 取停用 id，与 `sessions` 快照里该 Session 的 `agentPreset` 比对，命中时调用 `conversation.blocks.set(sessionId, {reason})`。组合框因此被阻断，占位文字是中文提示，页面上不出现英文错误。这是在打开 Session 时主动拦截，不需要等到报错。
 
 ### 14. 先停机的整系统备份（`backup`、`busy-backup`）
 
@@ -323,7 +323,7 @@ PR 顺序（`pr-order`）：每个专业 Agent 的 PR 只加它自己的预设�
 
 来源：`platform/test/agent-disable-probe.docker.test.ts`。giap-vps 车道 i802a 在 PR #966 head `5b22c437` 上运行，custody `pnpm test:docker` 共 43 个文件 / 152 个测试通过，runId `03a94dda`。原始证据贴在 #802。上文的源码阅读以这里为准；不一致之处在下面写明。
 
-- (a) 成立。停用后 `session/page` 的两轮完整；`session/prompt` 返回 `gateway/internal`，message 为「resume failed for session "<id>": RemoteError: Unknown agent preset: office-event」（原始的 `agent-preset/not-found` 码只剩在文字里）；前后 `session/page` 没有新记录；`agentPreset` 仍为 `office-event`。重新启用后，同一 Session 第三轮以 `office-event` 完成。
+- (a) 成立。停用后 `session/page` 的两轮完整；`session/prompt` 返回 `gateway/internal`，message 为「resume failed for session "<id>": RemoteError: Unknown agent preset: office-event」（message 里没有 `agent-preset/not-found` 码，只剩注册表的文字「Unknown agent preset: <id>」）；前后 `session/page` 没有新记录；`agentPreset` 仍为 `office-event`。重新启用后，同一 Session 第三轮以 `office-event` 完成。
 - (b) 不成立。`settings/update('agent-preset-registry', {selectedDefault})` 写入员工 profile 的 `cordis.patch.yml`（`profiles/web/` 下，`selectedDefault: <id>` 一行），新 Session 取它。被停用后，以下三种情况不带 `agentPreset` 新建 Session 都以 `agent-preset/not-found` 失败：不加注册表行；覆盖层追加与 bundle 相同的 `{id: agent-preset-registry, config: {default: office-general}}`；该行里另写 `selectedDefault: office-general`。后两种情况下 `agentPresets/list` 都把 `isDefault` 标在 `office-general` 上，与实际创建不一致。覆盖层带注册表行时，员工的 `settings/update` 被拒：「Configuration for "agent-preset-registry" is overridden by a home patch or command-line overlay」。
 - (c) 不成立，比源码阅读预想的更严重。名单里留一个被停用的 id 时，显式以 `office-general` 新建 Session 直接以 `agent-preset/not-found`（被停用的 id）失败，不只是缺委派工具。覆盖层整行替换 `preset-office-general` 的 `config`（名单过滤）后，Session 正常，`subagent` 的 `parameters.properties.agent_preset.enum` 恰为其余八项，顺序与清单一致。
 - (d) 成立，所用候选为 `conversation.blocks.set`，具体做法见决定 13。对照启动不加插件，发送后的 Toast 为英文的 `… (gateway/internal)`。

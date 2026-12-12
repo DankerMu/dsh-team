@@ -3280,7 +3280,7 @@ Minimal mergeable slice: atomic - 页面与其浏览器场景同一 PR，单独�
 
 依赖：第 7.4、10、14 组。
 
-11.1(e) 结论（2026-12-11）：bundle 自己的行带着未过滤的名单，运行中重新勾选后综合办公新建 Session 失败。用户决定由覆盖层始终整行替换综合办公的配置（第 13 组）；17.2 断言重新勾选后综合办公能新建 Session，委派工具的 enum 不含被停用的 Agent。
+11.1(e) 结论（2026-12-11）：bundle 自己的行带着未过滤的名单，运行中重新勾选后综合办公新建 Session 失败。用户决定由覆盖层始终整行替换综合办公的配置（第 13 组）；17.2 断言重新勾选后综合办公能新建 Session，委派工具的 enum 不含被停用的 Agent。11.1(c) 还表明：名单里留着被停用的 id 时，综合办公连父 Session 都建不起来，所以 17.4 的「激活失败」不能靠停用预设制造，要由它的 fixture 另选一种能通过 `readDocument` 校验的失败方式。
 
 - [ ] 17.1 Docker 用例：员工以 `office-event` 完成两轮后管理员停用它并重启实例，历史可读、新消息不产生回合、Session 记录的预设不变；重新启用后继续；验证：giap-vps `pnpm test:docker <用例>`
 - [ ] 17.2 Docker 用例（确定性模型）：bundle 为员工自选、启动时员工已关闭，管理员停用 `office-slides`；员工运行中重新勾选 bundle 后，预设选择器里没有「演示文稿」，其余按 11.1(e) 的结论断言；验证：giap-vps `pnpm test:docker <用例>`
@@ -3294,7 +3294,9 @@ Minimal mergeable slice: 17.1 单独合入（只证明原生行为，不改产�
 
 依赖：第 13 组（`disabledAgents`）、第 17.1 项、第 11 组结论 (d)。
 
-- [ ] 18.1 `platform-nav` 客户端读取覆盖层配置的 `disabledAgents`，识别它们的 `agent-preset/not-found`，显示中文提示「该 Agent 已被管理员停用」；插件单元测试；验证：`pnpm test`，17.1 的 Docker 用例加断言提示文字可见、零意外控制台错误并截图
+11.1(d) 结论（2026-12-11）：成立。做法是客户端包在 `dsh.client.inject` 中声明 `@deepseek-ai/dsh-client-ui-conversation` 和 `@deepseek-ai/dsh-api-session-controller`，用 `disabledAgents` 比对 `sessions` 快照里的 `agentPreset`，命中时调用 `conversation.blocks.set(sessionId, {reason})`；参考实现见 `platform/test/agent-disable-probe-client.js`。
+
+- [ ] 18.1 `platform-nav` 客户端读取覆盖层配置的 `disabledAgents`，打开 Session 时与该 Session 的 `agentPreset` 比对（不识别错误码，见 design 决定 13 和事实核查 1 的 11.1(a)、(d)），显示中文提示「该 Agent 已被管理员停用」；插件单元测试；验证：`pnpm test`，17.1 的 Docker 用例加断言提示文字可见、零意外控制台错误并截图
 - [ ] 18.2 `docs/EMPLOYEE_GUIDE.md` 写明被停用 Agent 的 Session 的表现；验证：`pnpm fmt:check` 通过
 
 Suggested fixture level: expanded - 改员工可见的失败表现，客户端拦截点由探测确定
