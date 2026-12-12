@@ -20,6 +20,9 @@ const READY = 'DSH_TEAM_AGENT_DISABLE_PROBE_READY';
 const PROVIDER = 'agent-disable-probe';
 const MODEL = 'owned';
 const TRUSTED = 'agent-disable.test:3080';
+// 14.1 (#806): a user text carrying this marker makes the Session's first model call delegate to
+// office-slides; every other request is answered with text exactly as before.
+const DELEGATE = 'agent-enable-delegate';
 
 export const name = 'agent-disable-probe';
 export const inject = ['llm', 'agents', 'agentPresets'];
@@ -28,6 +31,7 @@ export async function apply(ctx) {
   const anchor = createRequire('/usr/local/lib/node_modules/@deepseek-ai/dsh/package.json');
   const llm = await import(pathToFileURL(anchor.resolve('@deepseek-ai/dsh-llm')).href);
   const info = { name: 'Owned 11.1 probe' };
+  const delegated = new Set();
   class ProbeAdapter extends llm.LlmAdapter {
     providerInfo(provider) {
       return { id: provider, ...info };
@@ -55,6 +59,28 @@ export async function apply(ctx) {
         subagent: tools.find((tool) => tool.name === 'subagent')?.parameters ?? null,
       };
       appendFileSync(ADAPTER_LOG, `${JSON.stringify(entry)}\n`);
+      const asked = [...(options.messages ?? [])]
+        .flatMap((message) => (message.role === 'user' ? message.content : []))
+        .some((part) => part?.type === 'text' && part.text.includes(DELEGATE));
+      if (asked && !delegated.has(options.sessionId)) {
+        delegated.add(options.sessionId);
+        const call = {
+          type: 'tool-call',
+          id: llm.ToolCallId(randomUUID()),
+          name: 'subagent',
+          arguments: JSON.stringify({
+            description: 'Owned disabled-agent delegation',
+            prompt: 'agent-enable delegated task',
+            agent_preset: 'office-slides',
+          }),
+        };
+        yield { type: 'block-start', index: 0, blockType: call.type };
+        const delta = { id: call.id, name: call.name, argumentsDelta: call.arguments };
+        yield { type: 'tool-call-delta', index: 0, ...delta };
+        yield { type: 'block-end', index: 0, block: call };
+        yield { type: 'finish', reason: { kind: 'tool-calls' } };
+        return;
+      }
       const text = 'Owned 11.1 probe turn settled.';
       yield { type: 'block-start', index: 0, blockType: 'text' };
       yield { type: 'text-delta', index: 0, text };
@@ -160,10 +186,15 @@ const compactPage = ({ hasMore, records }) => ({
     KEEP.has(type) ? { seq, type, data } : { seq, type },
   ),
 });
+// 14.1 (#806) reads tool results and their errors, which the 11.1 compact form drops.
+const fullPage = ({ hasMore, records }) => ({
+  hasMore,
+  records: records.map(({ event: { seq, type, data } }) => ({ seq, type, data })),
+});
 const count = (page, type) =>
   page.measured?.records?.filter((row) => row.type === type).length ?? 0;
 
-async function history(rpc, sessionId) {
+async function history(rpc, sessionId, pick = compactPage) {
   const envelope = await rpc('session/projections', { request: { sessionId } });
   const projections = observe(envelope, wrapProjections);
   const throughSeq = envelope.ok === true ? envelope.value?.asOfSeq : undefined;
@@ -171,7 +202,7 @@ async function history(rpc, sessionId) {
     return { projections, page: na('session/projections gave no sequenced cut') };
   const address = { kind: 'session', sessionId };
   const page = await rpc('session/page', { request: { address, throughSeq, maxMessages: 500 } });
-  return { projections, page: observe(page, compactPage) };
+  return { projections, page: observe(page, pick) };
 }
 
 function prompt(rpc, sessionId, text) {
@@ -331,6 +362,25 @@ const STEPS = {
     const [answer] = await turn(rpc, sessionId, `agent-disable-probe ${step.name}`, 1);
     out('prompt', observe(answer));
     out('adapter', answer.ok === true ? await adapterAfter(sessionId, mark) : na('prompt refused'));
+  },
+  /** 14.1 (#806): one Session and one turn, with full tool results and its child Sessions. */
+  async round(rpc, step) {
+    const out = stepFile(step.name);
+    out('list', observe(await rpc('agentPresets/list', {})));
+    const created = await create(rpc, step.agentPreset);
+    out('created', outcome(created));
+    if (created.ok !== true)
+      return out.skip(['prompt', 'ended', 'adapter', 'page', 'children'], 'Session refused');
+    const sessionId = created.value.sessionId;
+    const mark = adapterEntries().length;
+    const [answer, ended] = await turn(rpc, sessionId, step.text, 1);
+    out('prompt', observe(answer));
+    out('ended', { measured: ended });
+    out('adapter', answer.ok === true ? await adapterAfter(sessionId, mark) : na('prompt refused'));
+    out('page', (await history(rpc, sessionId, fullPage)).page);
+    const children = ({ items }) =>
+      items.filter((row) => row.parentSessionId === sessionId).map((row) => row.sessionId);
+    out('children', observe(await rpc('session/list', { _request: {} }), children));
   },
 };
 

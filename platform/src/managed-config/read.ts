@@ -158,24 +158,29 @@ function bundleInsertIds(row: Record<string, unknown>): string[] {
 
 function projectBundles(
   value: unknown,
-  bundleIds: readonly string[],
+  requested: { readonly forced: readonly string[]; readonly employee: readonly string[] },
   seen: ReadonlySet<string>,
 ): ManagedComposition['bundles'] {
+  const bundleIds = [...requested.forced, ...requested.employee];
   if (!Array.isArray(value) || value.length !== bundleIds.length) invalid();
   return bundleIds.map((id, index) => {
     const bundle = asObject(value[index]);
     if (bundle.id !== id || !Array.isArray(bundle.patch)) invalid();
     const ids = bundle.patch.flatMap((row: unknown) => bundleInsertIds(asObject(row)));
     const found = ids.filter((entry) => seen.has(entry)).length;
-    // A partially composed bundle is neither safely re-insertable nor enabled.
-    if (found !== 0 && found !== ids.length) invalid();
+    // A partially composed forced bundle is neither safely re-insertable nor enabled; an employee
+    // bundle's rows are the employee's, and only its canonical patch is used.
+    if (index < requested.forced.length && found !== 0 && found !== ids.length) invalid();
     // Rows were validated as JSON objects; the generator accepts arbitrary JSON rows.
     const patch = bundle.patch as ManagedComposition['bundles'][number]['patch'];
     return { id, patch, present: ids.length !== 0 && found === ids.length };
   });
 }
 
-function projectComposition(observed: unknown, bundleIds: readonly string[]): ManagedComposition {
+function projectComposition(
+  observed: unknown,
+  requested: Parameters<typeof projectBundles>[1],
+): ManagedComposition {
   const record = asObject(observed);
   if (!Array.isArray(record.skippedBundles) || record.skippedBundles.length > 0) {
     invalid();
@@ -195,19 +200,25 @@ function projectComposition(observed: unknown, bundleIds: readonly string[]): Ma
   if (presets.length === 0) {
     invalid();
   }
-  const bundles = projectBundles(record.bundles, bundleIds, seen);
+  const bundles = projectBundles(record.bundles, requested, seen);
   // Locale rows are validated as JSON objects; the generator accepts arbitrary JSON.
   return { presets, localePatch: record.localePatch as ManagedComposition['localePatch'], bundles };
 }
 
-/** `bundleIds` are only the forced-state manageable catalog ids; `employee` bundles are never read. */
+/**
+ * `bundleIds` are the forced-state manageable catalog ids, validated whole; `employeeBundleIds`
+ * are `employee` bundles whose canonical patch the caller needs (the office bundle while an agent
+ * is disabled), structurally validated but never rejected for partial presence. Results follow
+ * that order. No other `employee` bundle is read.
+ */
 export async function readManagedComposition(
   execute: (script: string) => Promise<string>,
   bundleIds: readonly string[],
+  employeeBundleIds: readonly string[] = [],
 ): Promise<ManagedComposition> {
   let raw: string;
   try {
-    raw = await execute(managedCompositionCommand(bundleIds));
+    raw = await execute(managedCompositionCommand([...bundleIds, ...employeeBundleIds]));
   } catch {
     invalid();
   }
@@ -219,5 +230,5 @@ export async function readManagedComposition(
   }
   if (JSON.stringify(observed) === PROFILE_INCOMPATIBLE_OUTPUT)
     throw new ProfileIncompatibleError();
-  return projectComposition(observed, bundleIds);
+  return projectComposition(observed, { forced: bundleIds, employee: employeeBundleIds });
 }

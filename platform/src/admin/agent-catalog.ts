@@ -1,5 +1,6 @@
 import type { FastifyPluginCallback } from 'fastify';
 import { readAgentSettings, writeAgentSettings } from '../db/index.ts';
+import { agentStates } from '../plugin-catalog/index.ts';
 import type { AgentManifest } from '../plugin-catalog/index.ts';
 import { entriesBodySchema, registerConfigRoute, submittedEntries } from './config-route.ts';
 import type { AdminConfigOptions } from './config-route.ts';
@@ -65,7 +66,7 @@ export const agentCatalogRoutes: FastifyPluginCallback<
       return states;
     },
     project(stored) {
-      // Only manifest ids are read; an agent without a stored false is enabled.
+      const enabled = new Map(agentStates(manifest, stored).map((row) => [row.id, row.enabled]));
       return {
         entries: manifest.agents.map(({ id, name, description, version, disableable }) => ({
           id,
@@ -73,7 +74,7 @@ export const agentCatalogRoutes: FastifyPluginCallback<
           description,
           version,
           disableable,
-          enabled: !disableable || stored[id] !== false,
+          enabled: enabled.get(id) === true,
         })),
       };
     },

@@ -8,10 +8,11 @@ import { acceptObservation, mappedFlags } from '../../scripts/probe-mapped-host.
 import { inspectAsync, record } from './container-start-docker-fixture.ts';
 import { startBrowserPlatform } from './instance-browser-docker-fixture.ts';
 import { instanceGatewayFixture, orderedMounts } from './instance-gateway-docker-fixture.ts';
-import { registerInstanceUser } from './instance-fixture.ts';
+import { configureInstanceModel, registerInstanceUser } from './instance-fixture.ts';
 import { waitDockerIdle, withDockerIdleInstance } from './instance-idle-docker-fixture.ts';
 import { MANAGED_BOOT_ROSTER } from './managed-boot-roster.ts';
 import { runUserImage } from './user-image-fixture.ts';
+import { readAgentManifest } from '../src/plugin-catalog/index.ts';
 
 // Default catalog settings: the four required packages are forced on, the office bundle is the employee's.
 const REQUIRED_LOCKS = {
@@ -311,6 +312,99 @@ it('keeps the running model selector unchanged after save and activates the new 
         ]);
         await observeAdministrator();
         return secondId;
+      } finally {
+        gateway.close();
+        await app.close();
+      }
+    },
+  );
+});
+
+it('keeps the running overlay when an Agent is saved disabled and drops it from the preset list on administrator restart', async () => {
+  await runUserImage(
+    'container-start',
+    () => undefined,
+    undefined,
+    async (lifecycle) => {
+      const { app, database, base, origin } = await startBrowserPlatform(
+        lifecycle,
+        'dsh-team-agent-activation.invalid',
+      );
+      const gateway = instanceGatewayFixture({ base, origin, lifecycle });
+      try {
+        // No model request is sent: this config only admits ordinary instance startup.
+        configureInstanceModel(database);
+        const admin = await registerInstanceUser(base, origin, 'agent-admin@example.test');
+        database.prepare("UPDATE users SET role='admin' WHERE id=?").run(admin.id);
+        const employee = await registerInstanceUser(base, origin, 'agent-employee@example.test');
+        const ownership = { 'dsh-team.user': employee.id };
+        await lifecycle.registerResourceAsync('container', `dsh-team-u-${employee.id}`, ownership);
+        for (const name of [`dsh-team-home-${employee.id}`, `dsh-team-work-${employee.id}`])
+          await lifecycle.registerResourceAsync('volume', name, ownership);
+        const headers = { cookie: admin.cookie, origin, 'content-type': 'application/json' };
+        const presetIds = async () => {
+          const listed = await gateway.rpc(employee.cookie, 'agentPresets/list', {});
+          if (!Array.isArray(listed.presets)) throw new Error('Missing native preset selector');
+          return listed.presets.map((value: unknown) => record(value).id);
+        };
+        const overlay = join(lifecycle.overlayDirectory, `${employee.id}.patch.yml`);
+        const overlayRows = async () => {
+          const rows: unknown = JSON.parse(await readFile(overlay, 'utf8'));
+          if (!Array.isArray(rows)) throw new Error('Managed overlay is not a row list');
+          return rows.map((row: unknown) => record(row));
+        };
+        const disabledAgents = (rows: readonly Record<string, unknown>[]) =>
+          rows
+            .flatMap((row) => {
+              const inserted = row.insert;
+              if (!Array.isArray(inserted)) return [];
+              const entries: readonly unknown[] = inserted;
+              return entries.map((entry) => record(entry));
+            })
+            .filter((entry) => entry.id === 'platform-nav')
+            .map((entry) => record(entry.config).disabledAgents);
+        expect(await gateway.state(employee.cookie, true)).toEqual({
+          status: 'starting',
+          reason: 'starting',
+        });
+        await gateway.ready(employee.cookie);
+        expect(await presetIds()).toContain('office-slides');
+        const bytes = await readFile(overlay);
+        const inode = (await stat(overlay)).ino;
+        expect(disabledAgents(await overlayRows())).toEqual([[]]);
+
+        const saved = await fetch(`${base}/_platform/api/admin/agent-catalog`, {
+          method: 'PUT',
+          headers,
+          body: JSON.stringify({
+            entries: readAgentManifest().agents.map(({ id }) => ({
+              id,
+              enabled: id !== 'office-slides',
+            })),
+          }),
+        });
+        expect(saved.status).toBe(200);
+        expect(record(await saved.json()).runningInstances).toBe(1);
+        expect(await readFile(overlay)).toEqual(bytes);
+        expect((await stat(overlay)).ino).toBe(inode);
+        const restarted = await fetch(
+          `${base}/_platform/api/admin/instances/${employee.id}/restart`,
+          { method: 'POST', headers, body: '{}' },
+        );
+        expect(restarted.status).toBe(200);
+        await gateway.ready(employee.cookie);
+
+        const rows = await overlayRows();
+        expect(rows).toContainEqual({ id: 'preset-office-slides', disabled: true });
+        expect(disabledAgents(rows)).toEqual([['office-slides']]);
+        const presets = await presetIds();
+        expect(presets).not.toContain('office-slides');
+        expect(presets).toContain('office-general');
+        const created = await gateway.rpc(employee.cookie, 'session/create', {
+          request: { cwd: '/data/work' },
+        });
+        expect(typeof created.sessionId).toBe('string');
+        return employee.id;
       } finally {
         gateway.close();
         await app.close();

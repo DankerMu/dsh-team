@@ -57,10 +57,14 @@ function completeObservation(overrides: Record<string, unknown> = {}): string {
 
 const INVALID = 'Invalid managed composition';
 
-async function expectInvalid(raw: string, bundleIds: readonly string[] = []): Promise<void> {
-  await expect(readManagedComposition(() => Promise.resolve(raw), bundleIds)).rejects.toThrow(
-    INVALID,
-  );
+async function expectInvalid(
+  raw: string,
+  bundleIds: readonly string[] = [],
+  employeeBundleIds: readonly string[] = [],
+): Promise<void> {
+  await expect(
+    readManagedComposition(() => Promise.resolve(raw), bundleIds, employeeBundleIds),
+  ).rejects.toThrow(INVALID);
 }
 
 function officePreset(id: string) {
@@ -444,4 +448,77 @@ describe('readManagedComposition', () => {
   it('rejects a bundle that was not requested', async () => {
     await expectInvalid(bundleObservation([]), []);
   });
+
+  it('projects a partially present employee bundle with its canonical patch instead of rejecting it', async () => {
+    const composition = await readManagedComposition(
+      () => Promise.resolve(bundleObservation([officePreset('office-general')])),
+      [],
+      ['office-agents'],
+    );
+
+    expect(composition.bundles).toEqual([
+      { id: 'office-agents', patch: OFFICE_PATCH, present: false },
+    ]);
+  });
+
+  it('still rejects a partially present forced bundle while an employee bundle is requested', async () => {
+    const onlyoffice = { insert: [{ id: 'dsh-sidebar-onlyoffice', name: 'onlyoffice' }] };
+    const raw = completeObservation({
+      entries: [ROOT_PRESET, officePreset('office-general')],
+      bundles: [
+        { id: 'office-agents', patch: OFFICE_PATCH },
+        { id: 'dsh-sidebar-onlyoffice', patch: [onlyoffice] },
+      ],
+    });
+
+    await expectInvalid(raw, ['office-agents'], ['dsh-sidebar-onlyoffice']);
+  });
+
+  it('reads forced bundles first and employee bundles after them, each under its own id', async () => {
+    const scripts: string[] = [];
+    const onlyoffice = { insert: [{ id: 'dsh-sidebar-onlyoffice', name: 'onlyoffice' }] };
+    const observed = completeObservation({
+      entries: [ROOT_PRESET, { id: 'dsh-sidebar-onlyoffice', name: 'onlyoffice' }],
+      bundles: [
+        { id: 'dsh-sidebar-onlyoffice', patch: [onlyoffice] },
+        { id: 'office-agents', patch: OFFICE_PATCH },
+      ],
+    });
+
+    const composition = await readManagedComposition(
+      (script) => {
+        scripts.push(script);
+        return Promise.resolve(observed);
+      },
+      ['dsh-sidebar-onlyoffice'],
+      ['office-agents'],
+    );
+
+    expect(scripts[0]).toContain('const BUNDLE_IDS = ["dsh-sidebar-onlyoffice","office-agents"];');
+    expect(composition.bundles).toEqual([
+      { id: 'dsh-sidebar-onlyoffice', patch: [onlyoffice], present: true },
+      { id: 'office-agents', patch: OFFICE_PATCH, present: false },
+    ]);
+  });
+
+  it.each([
+    ['an inserted row without an id', [{ insert: [{ name: 'x' }] }]],
+    ['a non-object patch row', ['row']],
+    [
+      'an inserted preset without plugins',
+      [{ insert: [{ id: 'p', name: PRESET_NAME, config: { id: 'p' } }] }],
+    ],
+  ])('rejects an employee bundle with %s like a forced one', async (_label, patch) => {
+    await expectInvalid(bundleObservation([], patch), [], ['office-agents']);
+  });
+
+  it.each([
+    ['forced', ['office-agents'], []],
+    ['employee', [], ['office-agents']],
+  ])(
+    'fails a %s bundle whose canonical patch the image did not return',
+    async (_label, forced, employee) => {
+      await expectInvalid(completeObservation(), forced, employee);
+    },
+  );
 });

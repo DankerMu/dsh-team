@@ -33,7 +33,7 @@ export interface OrchestratorDependencies {
 
 export type StartUserContainerInput = Omit<
   StartupInput,
-  'client' | 'database' | 'transport' | 'pluginCatalog' | 'agentStates'
+  'client' | 'database' | 'transport' | 'pluginCatalog' | 'agentManifest'
 >;
 export type AcquireDshCookieInput = Omit<AcquisitionInput, 'client' | 'database' | 'transport'>;
 export type StopUserContainerInput = Omit<RetirementInput, 'client' | 'database' | 'transport'> & {
@@ -319,8 +319,8 @@ export function createOrchestrator(dependencies: OrchestratorDependencies): Orch
   const { client, database } = dependencies;
   // Read once per owner, before listening: a missing or malformed catalog fails startup.
   const pluginCatalog = readPluginCatalog();
-  // Same for the agent manifest; every agent is enabled until stored states are read (group 14).
-  const agentStates = readAgentManifest().agents.map(({ id }) => ({ id, enabled: true }));
+  // Same for the agent manifest; the administrator's stored agent states are read at each start.
+  const agentManifest = readAgentManifest();
   const { instanceFontsDir } = dependencies.config;
   const transport: TransportContext = {
     config: Object.freeze({
@@ -504,7 +504,7 @@ export function createOrchestrator(dependencies: OrchestratorDependencies): Orch
     },
     startUserContainer: (input: StartUserContainerInput) =>
       schedule(
-        { ...input, pluginCatalog, agentStates },
+        { ...input, pluginCatalog, agentManifest },
         start,
         'Container startup failed during account validation or cancellation',
       ),

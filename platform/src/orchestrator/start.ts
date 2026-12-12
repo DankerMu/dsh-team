@@ -10,8 +10,6 @@ import {
   writeManagedConfig,
 } from '../managed-config/index.ts';
 import type { ManagedComposition } from '../managed-config/index.ts';
-import { catalogStates } from '../plugin-catalog/index.ts';
-import type { PluginCatalog } from '../plugin-catalog/index.ts';
 import { DockerHttpError } from './client.ts';
 import type { DockerClient } from './client.ts';
 import { ensureUserVolumes } from './volumes.ts';
@@ -60,7 +58,8 @@ import {
 } from './creation-attempt.ts';
 import type { CreationAttempt } from './creation-attempt.ts';
 import { recordProfileIncompatible } from './start-failure.ts';
-import { isRegistryEnvironmentName, registryEnvironment } from './registry-environment.ts';
+import { isRegistryEnvironmentName } from './registry-environment.ts';
+import { catalogInput } from './start-catalog.ts';
 
 // Composition may load the installed Web profile; a hung helper must not retain home access.
 const START_TIMEOUT_MS = 60_000;
@@ -71,13 +70,13 @@ async function composition(
   input: StartUserContainerInput,
   user: Record<string, unknown>,
   helper: Omit<Parameters<typeof runHomeHelper>[0], 'role'>,
-  bundleIds: readonly string[],
+  { bundleIds, employeeBundleIds }: ReturnType<typeof catalogInput>,
 ): Promise<ManagedComposition> {
   const rejected = { incompatible: false };
   try {
     // The helper reports only closed categories, so the rejection is observed inside it.
     return await runHomeHelper({ ...helper, role: 'managed-composition' }, (execute) =>
-      readManagedComposition(execute, bundleIds).catch((error: unknown) => {
+      readManagedComposition(execute, bundleIds, employeeBundleIds).catch((error: unknown) => {
         rejected.incompatible = error instanceof ProfileIncompatibleError;
         throw error;
       }),
@@ -92,22 +91,6 @@ async function composition(
     }
     throw error;
   }
-}
-
-/**
- * Overlay catalog inputs and the instance registry env from the same registries; only
- * forced-state manageable bundles are read and validated.
- */
-function catalogInput(catalog: PluginCatalog, settings: Settings) {
-  const pluginCatalog = catalogStates(catalog, settings);
-  const { webToolsEnabled, pluginRegistries, registryProbeEnabled } = settings;
-  return {
-    bundleIds: pluginCatalog
-      .filter(({ category, state }) => category === 'manageable' && state !== 'employee')
-      .map(({ id }) => id),
-    overlay: { webToolsEnabled, pluginRegistries, registryProbeEnabled, pluginCatalog },
-    registry: registryEnvironment(pluginRegistries),
-  };
 }
 
 function validateModelEnvironment(name: string, key: string): void {
@@ -544,14 +527,13 @@ async function managedOverlay(
   office: { readonly decision: DocumentServerDecision; readonly settings: Settings },
   composed: Omit<
     Parameters<typeof generateManagedConfig>[0],
-    'instanceAddress' | 'platformPort' | 'office' | 'agentStates'
+    'instanceAddress' | 'platformPort' | 'office'
   >,
 ): Promise<string> {
   const layout = instanceAddressLayout(network.subnet);
   const { upstreamMode } = input.transport.config;
   const generated = generateManagedConfig({
     ...composed,
-    agentStates: input.agentStates,
     instanceAddress: layout.container,
     platformPort: upstreamMode === 'network' ? input.config.port : null,
     office: officeOverlay(
@@ -669,7 +651,7 @@ export async function startUserContainer(
     stage = 'resource limits';
     const settings = readSettings(database);
     const { cpuCores, memoryMiB, defaultPermissionTier } = settings;
-    const catalog = catalogInput(input.pluginCatalog, settings);
+    const catalog = catalogInput(input, settings);
     const nanoCpus = resourceLimit(cpuCores, 1_000_000_000);
     const memory = resourceLimit(memoryMiB, 1_048_576);
     const deadline = AbortSignal.timeout(START_TIMEOUT_MS);
@@ -731,7 +713,7 @@ export async function startUserContainer(
     const volumes = await ensureUserVolumes(client, userId);
     stage = 'managed composition';
     const helper = { client, cleanupClient, userId, home: volumes.home, imageId: image, seccomp };
-    const observed = await composition(input, user, helper, catalog.bundleIds);
+    const observed = await composition(input, user, helper, catalog);
     stage = 'network allocation';
     const cleanup = cleanupClient;
     network = await allocate(userId, () =>
