@@ -6,6 +6,7 @@ import {
   probeVerdicts,
   REQUIRED_FIELDS,
 } from './agent-disable-probe-evidence.ts';
+import { bootRecord } from './agent-disable-probe-host.mjs';
 
 // Independent expectations: openspec stage-3 tasks.md 11.1 (步骤与判定) and the bundle list order in
 // plugins/office-agents/cordis.patch.yml, not the probe's own output.
@@ -321,4 +322,18 @@ it('does not hold (d) on English error text or a decision not taken from the glo
     'candidate-slot': { notApplicable: 'not reached' },
   };
   expect(probeVerdicts(steps).d).toEqual({ holds: false, candidate: null });
+});
+
+it('keeps the launch token out of every field of the boot failure record', () => {
+  // Owned fake token: the launch-line form of DSH 0.2.0-rc.2 (43 base64url characters).
+  const token = 'A'.repeat(42) + '_';
+  const error = new Error(`HTTP deadline /?token=${token}`);
+  const logs = `dsh web: http://10.0.0.2:3080/?token=${token}\nDSH_TEAM_AGENT_DISABLE_PROBE_READY`;
+
+  const record = bootRecord('b-A', error, logs);
+
+  expect(record.label).toBe('b-A');
+  expect(JSON.stringify(record)).not.toContain(token);
+  expect(record.error).toContain('HTTP deadline /?token=<redacted>');
+  expect(record.logTail).toContain('/?token=<redacted>');
 });

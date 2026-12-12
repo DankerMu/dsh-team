@@ -70,6 +70,12 @@ const writeJson = (path, value) => writeFileSync(path, JSON.stringify(value));
 const stepPath = (step) => `${HOME}/${PREFIX}-step-${step}.json`;
 const readStep = (step) =>
   existsSync(stepPath(step)) ? JSON.parse(readFileSync(stepPath(step), 'utf8')).fields : {};
+/** The boot record never carries a launch token. */
+export function bootRecord(label, error, logs) {
+  const redact = (text) => text.replace(/token=[A-Za-z0-9_-]+/g, 'token=<redacted>');
+  const failure = redact(String(error?.stack ?? error)).slice(0, 2000);
+  return { label, error: failure, logTail: redact(logs).slice(-4000) };
+}
 
 /** One step's evidence, rewritten whole after every observation so a crash keeps what was seen. */
 function stepFile(step) {
@@ -94,9 +100,9 @@ function observe(envelope, pick = (value) => value) {
 // `session/projections` answers null for an absent Session: wrapped, it stays a measured value.
 const wrapProjections = (value) => ({ projections: value });
 
-function http(options, body) {
+function http({ path, ...options }, body) {
   return new Promise((resolve, reject) => {
-    const req = request({ ...options, port: 3080 }, (res) => {
+    const req = request({ ...options, path, port: 3080 }, (res) => {
       let text = '';
       res.setEncoding('utf8');
       res.on('data', (chunk) => (text += chunk));
@@ -104,7 +110,7 @@ function http(options, body) {
       res.on('error', reject);
     });
     req.on('error', reject);
-    req.setTimeout(10000, () => req.destroy(new Error(`HTTP deadline ${options.path}`)));
+    req.setTimeout(10000, () => req.destroy(new Error(`HTTP deadline ${path.split('?')[0]}`)));
     req.end(body);
   });
 }
@@ -365,10 +371,7 @@ async function withBoot(address, rows, label, use) {
   try {
     await use(await rpcClient(address, await token));
   } catch (error) {
-    // The boot record never carries a launch token.
-    const logTail = logs.replace(/token=[A-Za-z0-9_-]+/g, 'token=<redacted>').slice(-4000);
-    const failure = String(error?.stack ?? error).slice(0, 2000);
-    writeJson(`${HOME}/${PREFIX}-boot-${label}.json`, { label, error: failure, logTail });
+    writeJson(`${HOME}/${PREFIX}-boot-${label}.json`, bootRecord(label, error, logs));
     throw error;
   } finally {
     signal('SIGTERM');
