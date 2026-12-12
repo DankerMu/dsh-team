@@ -264,6 +264,7 @@ it.each([
               '@dsh-team/platform-nav': 'forced-on',
               '@dsh-team/zh-locale': 'forced-on',
             },
+            disabledAgents: [],
           },
         },
         { id: 'office-hints', name: '/opt/dsh-team/office-hints/index.js', disabled: false },

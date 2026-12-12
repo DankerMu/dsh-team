@@ -1,7 +1,7 @@
 import { validateStopReason } from '../audit/index.ts';
 import { readSettings } from '../db/index.ts';
 import type { DatabaseHandle } from '../db/index.ts';
-import { readPluginCatalog } from '../plugin-catalog/index.ts';
+import { readAgentManifest, readPluginCatalog } from '../plugin-catalog/index.ts';
 import type { DockerClient } from './client.ts';
 import { acquireDshCookie } from './credentials.ts';
 import type { AcquireDshCookieInput as AcquisitionInput } from './credentials.ts';
@@ -33,7 +33,7 @@ export interface OrchestratorDependencies {
 
 export type StartUserContainerInput = Omit<
   StartupInput,
-  'client' | 'database' | 'transport' | 'pluginCatalog'
+  'client' | 'database' | 'transport' | 'pluginCatalog' | 'agentStates'
 >;
 export type AcquireDshCookieInput = Omit<AcquisitionInput, 'client' | 'database' | 'transport'>;
 export type StopUserContainerInput = Omit<RetirementInput, 'client' | 'database' | 'transport'> & {
@@ -319,6 +319,8 @@ export function createOrchestrator(dependencies: OrchestratorDependencies): Orch
   const { client, database } = dependencies;
   // Read once per owner, before listening: a missing or malformed catalog fails startup.
   const pluginCatalog = readPluginCatalog();
+  // Same for the agent manifest; every agent is enabled until stored states are read (group 14).
+  const agentStates = readAgentManifest().agents.map(({ id }) => ({ id, enabled: true }));
   const { instanceFontsDir } = dependencies.config;
   const transport: TransportContext = {
     config: Object.freeze({
@@ -502,7 +504,7 @@ export function createOrchestrator(dependencies: OrchestratorDependencies): Orch
     },
     startUserContainer: (input: StartUserContainerInput) =>
       schedule(
-        { ...input, pluginCatalog },
+        { ...input, pluginCatalog, agentStates },
         start,
         'Container startup failed during account validation or cancellation',
       ),

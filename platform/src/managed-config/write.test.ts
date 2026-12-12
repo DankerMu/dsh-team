@@ -47,6 +47,7 @@ const INPUT: ManagedConfigInput = {
   bundles: [],
   platformPort: null,
   office: null,
+  agentStates: [{ id: 'office-general', enabled: true }],
 };
 
 const OTHER_INPUT: ManagedConfigInput = {

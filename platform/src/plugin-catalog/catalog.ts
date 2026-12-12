@@ -8,7 +8,7 @@ import { isPlainObject } from '../plain-object.ts';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const DEFAULT_CATALOG_PATH = join(ROOT, 'images', 'dsh-user', 'catalog.json');
 const DEFAULT_AGENTS_PATH = join(ROOT, 'plugins', 'office-agents', 'agents.json');
-const KEBAB_ID = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+export const KEBAB_ID = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 type FieldRules = Readonly<Record<string, (value: unknown) => boolean>>;

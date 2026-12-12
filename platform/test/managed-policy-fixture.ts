@@ -7,7 +7,11 @@ import {
   writeManagedConfig,
 } from '../src/managed-config/index.ts';
 import type { ManagedComposition } from '../src/managed-config/index.ts';
-import { catalogStates, readPluginCatalog } from '../src/plugin-catalog/index.ts';
+import {
+  catalogStates,
+  readAgentManifest,
+  readPluginCatalog,
+} from '../src/plugin-catalog/index.ts';
 import {
   acceptObservation,
   exchangeLaunchToken,
@@ -85,7 +89,14 @@ export const MIGRATION_OVERLAY_SETTINGS = {
  * bridge (published-loopback), so ONLYOFFICE is disabled.
  */
 export function migrationOverlayInput(composition: ManagedComposition) {
-  return { ...composition, ...MIGRATION_OVERLAY_SETTINGS, platformPort: null, office: null };
+  return {
+    ...composition,
+    ...MIGRATION_OVERLAY_SETTINGS,
+    platformPort: null,
+    office: null,
+    // Every shipped agent enabled, as the orchestrator passes until stored states are read.
+    agentStates: readAgentManifest().agents.map(({ id }) => ({ id, enabled: true })),
+  };
 }
 
 export const MANAGED_POLICY_EXPECTED: ManagedPolicyRuntimeExpectation = {
