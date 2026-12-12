@@ -52,6 +52,17 @@
 - **WHEN** 办公 Agent bundle 为 `employee`、不在本次组合中，`office-data` 为停用，输入中没有该 bundle 的规范 patch
 - **THEN** 生成函数抛出不含任何配置值的错误，不产出文档
 
+#### Scenario: 保存后下次启动生效
+
+- **WHEN** 管理员把 `office-slides` 保存为停用，员工实例此后启动
+- **THEN** 这次启动的覆盖层含 `office-slides` 的停用行，`disabledAgents` 为 `["office-slides"]`；保存之前已启动的那次启动的覆盖层不变
+- **AND** 存储里不在 Agent 清单中的标识被忽略，清单中没有存储状态的 Agent 视为启用，不可停用的 Agent 总是启用
+
+#### Scenario: 员工自选时读取办公 Agent bundle 的规范 patch
+
+- **WHEN** 办公 Agent bundle 为员工自选，且至少一个专业 Agent 被停用（员工可能已关闭它，或组合中只出现它的一部分行）
+- **THEN** 组成读取器读出它的规范 patch 交给生成器，不因部分出现而拒绝该组成；强制态 bundle 的部分出现仍被拒绝，其他员工自选的 bundle 不被读取；没有专业 Agent 被停用时不读取它
+
 #### Scenario: 相同输入得到相同文档
 
 - **WHEN** 以相同的 Agent 启用状态和其他输入调用两次生成函数
