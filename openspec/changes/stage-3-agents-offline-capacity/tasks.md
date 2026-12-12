@@ -3320,6 +3320,20 @@ Review focus (13.1–13.2): 每条规则与规格逐句一致；`D` 为空时输
 
 Non-goals (13.1–13.2): 读取管理员保存的启用状态（第 14 组）；组合读取器读员工自选 bundle 的规范 patch（第 14 组）；README（13.3）；清除个人默认（第 15 组）；停用提示的客户端（第 18 组）；实例运行时证据（14.1、17.2）。
 
+Fixture (13.3, #805): fixture level light（只改一个 README，规则已由 13.1–13.2 实现和测试，本任务只把它写成文档）。selected - 文档与实现一致。not selected - 代码、测试、运行时证据（文档改动，PR 写明 review-only 的理由）。
+
+- 位置：`platform/src/managed-config/README.md`「Generator inputs and rows」节，在该节现有段落之后另起一段，不改现有段落的文字，只在两处加指向新段落的引用：`README.md:9` 开头列必需输入处补上 `agentStates`；同一段「`forced-on` writes `{ id, disabled: false }` per inserted id when present and the whole canonical patch … when absent」处注明有 Agent 被停用时按新段落处理（出现时跳过被停用的 id，缺席时去掉被停用条目并过滤委派名单，`generate.ts:215-231`）。
+- 内容（逐条对应 `platform/src/managed-config/generate.ts` 在 `206ed3b4` 的实现和 13.1 的规则 1–8，用英文写，与本 README 其余部分一致）：
+  - 必需输入 `agentStates`（`{ id, enabled }[]`，按 Agent 清单顺序）及其校验：不是数组、多余或缺少键、非 kebab-case 或重复的 id、非布尔的 `enabled`、缺少或停用 `office-general` 都抛出不含值的 `TypeError`；校验先于模型设置是否完整的判断。清单外的 id 由调用方保证。
+  - 标识对应 `X` → `preset-X`；`D`（停用的专业 Agent）与 `E`（启用的专业 Agent，保持顺序）。
+  - 规则 1–8 各一句：停用行不论该预设是否出现在组合中都写（员工运行中重新勾选 bundle 时它仍保持停用，`generate.ts:326-329`），位置在目录行之后、Office 行之前，强制关时不写；观测到的被停用预设不整行写出；强制开出现时不翻回启用；强制开缺席时的规范行（去掉 `D`、过滤综合办公、注册表行原样）；委派名单按包名递归过滤、去掉 `agentPreset`、`E` 为空时去掉工具、与联网工具过滤同时作用、`subagent-control` 不动；综合办公整行在四种 bundle 状态下的来源，以及员工自选缺席而没有规范 patch 时抛错；不因启用状态写注册表行；`platform-nav` 的 `disabledAgents`。
+  - `D` 为空时输出与之前相比只多 `disabledAgents: []`。
+  - 当前接线：编排器目前从 Agent 清单构造「全部启用」传入；读取管理员保存的状态、组合读取器在员工自选时读 office bundle 规范 patch，都归第 14 组（#806），在那之前管理员的停用不影响实例。这句话写明它描述的是第 14 组之前的状态，由第 14 组的 PR 改写。
+  - 已接受的限制：强制开而员工已取消勾选时，规范行中的注册表行原样写出（默认 `office-general`，即便员工此前选过别的默认）；被停用的预设在 DSH 中的表现（目标不存在时 DSH 跳过该行并告警）不在本段证明，运行时证据归 14.1 和 17.2。
+- 不写：第 15 组（清除个人默认）、第 18 组（停用提示客户端）的行为；任何尚未实现的东西写成已实现。
+- 证据：`pnpm lint:agents`、`pnpm fmt:check` 通过；`git diff -z --no-renames --name-only origin/main...HEAD | bash scripts/docs-only-diff.sh` 判为文档改动（不跑 giap-vps 车道）；`openspec validate stage-3-agents-offline-capacity --strict --no-interactive` 通过。
+- 评审：一个 correctness 席位逐句对照 `generate.ts` 和规格「Agent 启用状态经覆盖层下发」，找出与实现不符或遗漏的规则。
+
 ## 14. 编排器传入 Agent 状态（`platform/src/orchestrator/`，关键路径）
 
 依赖：第 13 组。
