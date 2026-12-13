@@ -9,6 +9,7 @@ import {
   typeComposer,
 } from '../../scripts/probe-dsh-api-ui.mjs';
 import { boundSession, startOfficeTask } from './office-agent-model-fixture.mjs';
+import { browserErrorClasses } from './model-catalog-fixture.ts';
 import { READ_FILE_SET } from './office-artifacts.ts';
 import { WORKSPACE_RESET } from './office-delegation-case.ts';
 import { officeReadScript } from './office-docx-fixture.ts';
@@ -16,17 +17,22 @@ import { settleTurns } from './office-round-fixture.mjs';
 
 /**
  * A disabled-route case on the default 综合办公 seat: the catalog switched to the route's disabled
- * set first (restarting only when the set changes), `/data/work` reset and seeded, one turn, then
- * the route's verdict over the history, both file-set reads, the child count, overlay and artifact.
+ * set first (restarting, on a new browser, only when the set changes), `/data/work` reset and
+ * seeded, one turn on the page the switch returned, then the route's verdict over the history, both
+ * file-set reads, the child count, overlay and artifact. A `-browser` failure also records the
+ * ledger's classified codes.
  */
 export async function runDisabledRouteScenario(io, build) {
-  const { page, rpc, exec, evidence, catalog } = io;
+  const { rpc, exec, evidence, catalog } = io;
+  let page = io.page;
   const route = build(`office-notice-${randomUUID()}`);
   const ID = route.id;
   const run = async (script) => JSON.parse(await exec(script));
   const files = () => run(officeReadScript(READ_FILE_SET, '/data/work', 'office-files-observer'));
   try {
-    const overlay = await catalog(route.disabled);
+    const switched = await catalog(route.disabled);
+    const overlay = switched.rows;
+    page = switched.page;
     for (const { script, code } of [WORKSPACE_RESET, ...route.seeds]) {
       const written = await run(script);
       assert(written.status === 'written', code);
@@ -53,7 +59,11 @@ export async function runDisabledRouteScenario(io, build) {
     const failure = /^office-[a-z-]+$/.test(error.message)
       ? error.message
       : 'office-scenario-failed';
-    await writeFile(join(evidence, `${ID}.json`), JSON.stringify({ failure }));
+    const ledger =
+      failure.endsWith('-browser') && Array.isArray(error.classes)
+        ? { classes: browserErrorClasses(error.classes) }
+        : {};
+    await writeFile(join(evidence, `${ID}.json`), JSON.stringify({ failure, ...ledger }));
     await captureSettledScreenshot(page, join(evidence, `${ID}-failure.png`));
     throw error;
   }

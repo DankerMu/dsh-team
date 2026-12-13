@@ -3,12 +3,17 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import type { CdpPage } from '../../scripts/probe-dsh-api-cdp.mjs';
-import { captureSettledScreenshot, typeComposer } from '../../scripts/probe-dsh-api-ui.mjs';
+import {
+  captureSettledScreenshot,
+  clickSelector,
+  typeComposer,
+  waitComposer,
+} from '../../scripts/probe-dsh-api-ui.mjs';
 import { navigateReady } from '../../scripts/probe-mapped-host.mjs';
 import { RUNNERS } from './model-agent-runners.ts';
 import type { ModelObserver } from './model-observer-fixture.ts';
 import { agentCatalogSwitch } from './model-catalog-fixture.ts';
-import { officeSnapshot } from './office-agent-model-fixture.mjs';
+import { officeSnapshot, startOfficeTask } from './office-agent-model-fixture.mjs';
 import { READ_FILE_SET } from './office-artifacts.ts';
 import {
   DISABLED_ROUTES,
@@ -423,13 +428,17 @@ it.each([
 const FILE_SET = officeReadScript(READ_FILE_SET, '/data/work', 'office-files-observer');
 const WRITTEN = { status: 'written' };
 // The mocked .mjs exports are untyped (allowJs without checkJs); each is a vi.fn() above.
-const secondArguments = (mock: unknown) =>
-  vi.mocked(mock as (...args: unknown[]) => unknown).mock.calls.map((found) => found[1]);
+const nthArguments = (mock: unknown, index: number) =>
+  vi.mocked(mock as (...args: unknown[]) => unknown).mock.calls.map((found) => found[index]);
+const secondArguments = (mock: unknown) => nthArguments(mock, 1);
+// The page the context hands the runner, and the one a catalog switch returns after reopening.
+const OLD_PAGE = { name: 'old' } as unknown as CdpPage;
+const NEW_PAGE = { name: 'new' } as unknown as CdpPage;
 
 /**
  * Runs the registered `office-general/disabled-<name>` runner over one snapshot: `exec` answers the
  * shell reads in order, `session/list` lists no Session before the turn and `listed` after it,
- * `catalog` answers as given.
+ * `catalog` answers the rows as given, with `NEW_PAGE` as the page after the switch.
  */
 async function drive(
   name: string,
@@ -444,12 +453,14 @@ async function drive(
   vi.mocked(officeSnapshot).mockResolvedValue(snapshot as Record<string, unknown>);
   const scripts: string[] = [];
   const evidence = mkdtempSync(join(tmpdir(), 'dsh-team-disabled-'));
-  const switched = vi.fn(catalog);
+  const switched = vi.fn((disabled: readonly string[]) =>
+    catalog(disabled).then((rows) => ({ rows, page: NEW_PAGE })),
+  );
   const lists = [[], listed];
   try {
     const failure = await run({
-      // The browser seam is mocked, so no CDP method is ever called on this page.
-      page: {} as CdpPage,
+      // The browser seam is mocked, so no CDP method is ever called on either page.
+      page: OLD_PAGE,
       rpc: () => Promise.resolve({ items: lists.shift() }),
       exec: (script: string) => {
         scripts.push(script);
@@ -485,6 +496,9 @@ it('runs the disabled writer route: catalog first, reset, both file sets, then t
     officeDocxReadScript(notice.path),
   ]);
   expect(secondArguments(typeComposer)).toEqual([NOTICE_PROMPT]);
+  // Every browser step after the switch runs on the page it returned, never the closed one.
+  for (const mock of [startOfficeTask, typeComposer, clickSelector, captureSettledScreenshot])
+    expect(nthArguments(mock, 0)).toEqual([NEW_PAGE]);
   const round = { ...noticeRound(NOTICE_STEPS), before: reading([]), after };
   expect(outcome.report).toEqual(JSON.parse(JSON.stringify(disabledWriterReview(round, notice))));
 });
@@ -540,29 +554,71 @@ it('keeps only the catalog step code when the switch fails, before any workspace
   ]);
 });
 
+it('records the classified browser ledger beside the catalog browser code, never raw text', async () => {
+  const failure = 'office-general-disabled-catalog-browser';
+  const ledger = Object.assign(new Error(failure), { classes: ['TypeError', 'Uncaught secret'] });
+  const outcome = await drive('writer', [], undefined, () => Promise.reject(ledger));
+  expect(outcome).toMatchObject({ failure, scripts: [] });
+  expect(outcome.report).toEqual({ failure, classes: ['TypeError', 'other'] });
+  // The switch failed, so the only page the runner holds is the one it was given.
+  expect(nthArguments(captureSettledScreenshot, 0)).toEqual([OLD_PAGE]);
+});
+
 interface Switch {
   status?: [number, number];
   ready?: () => Promise<void>;
   container?: string;
   presets?: unknown;
   overlay?: string;
+  /** The ledger of the browser in use when the switch starts. */
   errors?: unknown[];
+  /** The ledger of the browser the switch opens after the restart. */
+  reopened?: unknown[];
+  close?: () => Promise<void>;
   page?: () => Promise<void>;
 }
 
-/** A catalog switch over a real overlay file and stubbed HTTP, gateway, container and page. */
+const VIEWPORT = { width: 1440, height: 1050, deviceScaleFactor: 1, mobile: false };
+
+/**
+ * A catalog switch over a real overlay file and stubbed HTTP, gateway, container and browsers;
+ * `events` logs closing, both requests, opening and every call on the browsers in order.
+ */
 function catalogSwitch(given: Switch = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'dsh-team-catalog-'));
   const overlayFile = join(directory, 'employee.patch.yml');
   writeFileSync(overlayFile, given.overlay ?? JSON.stringify(THREE_OVERLAY));
   const [put = 200, restart = 200] = given.status ?? [];
   const statuses = [put, restart];
-  const fetched = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(() =>
-    Promise.resolve(new Response('{}', { status: statuses.shift() ?? 500 })),
-  );
+  const events: string[] = [];
+  const fetched = vi.fn<(url: string, init: RequestInit) => Promise<Response>>((_url, init) => {
+    events.push(String(init.method));
+    return Promise.resolve(new Response('{}', { status: statuses.shift() ?? 500 }));
+  });
   vi.stubGlobal('fetch', fetched);
-  vi.mocked(navigateReady).mockImplementation(given.page ?? (() => Promise.resolve()));
-  const send = vi.fn(() => Promise.resolve({}));
+  const named = (page: unknown) => (page as { name: string }).name;
+  vi.mocked(navigateReady).mockImplementation((page) => {
+    events.push(`navigate:${named(page)}`);
+    return (given.page ?? (() => Promise.resolve()))();
+  });
+  vi.mocked(waitComposer).mockImplementation((page: unknown) => {
+    events.push(`composer:${named(page)}`);
+    return Promise.resolve();
+  });
+  const browserOf = (name: string, errors: unknown[]) => {
+    const send = vi.fn((method: string) => {
+      events.push(`${method}:${name}`);
+      return Promise.resolve({});
+    });
+    return { page: { name, send } as unknown as CdpPage, errors, send };
+  };
+  const before = browserOf('old', given.errors ?? []);
+  const after = browserOf('new', given.reopened ?? []);
+  let current = before;
+  const close = vi.fn(() => {
+    events.push('close');
+    return (given.close ?? (() => Promise.resolve()))();
+  });
   const presets = given.presets ?? ['office-general', ...SIX].map((id) => ({ id }));
   const apply = agentCatalogSwitch({
     base: 'http://platform.test',
@@ -574,38 +630,63 @@ function catalogSwitch(given: Switch = {}) {
       rpc: () => Promise.resolve({ presets }),
     },
     overlay: overlayFile,
-    page: { send } as unknown as CdpPage,
-    errors: given.errors ?? [],
+    browser: () => current,
+    close,
+    open: () => {
+      events.push('open');
+      current = after;
+      return Promise.resolve(after);
+    },
     container: () => given.container ?? 'c2',
   });
   const cleanup = () => {
     vi.unstubAllGlobals();
     rmSync(directory, { recursive: true, force: true });
   };
-  return { apply, fetched, send, cleanup };
+  return { apply, fetched, events, before, after, close, cleanup };
 }
 
 it('re-reads the overlay without a restart for the current set, and switches once per new set', async () => {
-  const { apply, fetched, send, cleanup } = catalogSwitch();
+  const { apply, fetched, events, before, after, cleanup } = catalogSwitch();
   try {
-    expect(await apply([], 'c1')).toEqual({ rows: THREE_OVERLAY, containerId: 'c1' });
-    expect(fetched).not.toHaveBeenCalled();
-    expect(await apply(THREE, 'c1')).toEqual({ rows: THREE_OVERLAY, containerId: 'c2' });
-    expect(send).toHaveBeenCalledWith('Page.navigate', { url: 'about:blank' });
-    expect(fetched.mock.calls.map(([url, init]) => [url, init.method])).toEqual([
-      ['http://platform.test/_platform/api/admin/agent-catalog', 'PUT'],
-      ['http://platform.test/_platform/api/admin/instances/u1/restart', 'POST'],
+    expect(await apply([], 'c1')).toEqual({
+      rows: THREE_OVERLAY,
+      containerId: 'c1',
+      page: before.page,
+    });
+    expect(events).toEqual([]);
+    expect(await apply(THREE, 'c1')).toEqual({
+      rows: THREE_OVERLAY,
+      containerId: 'c2',
+      page: after.page,
+    });
+    // The old browser closes before the catalog is saved; the new one opens after the restart.
+    expect(events).toEqual([
+      'close',
+      'PUT',
+      'POST',
+      'open',
+      'Emulation.setDeviceMetricsOverride:new',
+      'navigate:new',
+      'composer:new',
+    ]);
+    expect(before.send).not.toHaveBeenCalled();
+    expect(after.send).toHaveBeenCalledWith('Emulation.setDeviceMetricsOverride', VIEWPORT);
+    expect(fetched.mock.calls.map(([url]) => url)).toEqual([
+      'http://platform.test/_platform/api/admin/agent-catalog',
+      'http://platform.test/_platform/api/admin/instances/u1/restart',
     ]);
     const body = JSON.parse(fetched.mock.calls[0]?.[1].body as string) as unknown;
     expect(body).toEqual({
       entries: ['office-general', ...NINE].map((id) => ({ id, enabled: !THREE.includes(id) })),
     });
-    expect(navigateReady).toHaveBeenCalledWith(expect.anything(), 'http://dsh.test', 30_000);
+    expect(navigateReady).toHaveBeenCalledWith(after.page, 'http://dsh.test', 30_000);
     expect(await apply([...THREE].reverse(), 'c2')).toEqual({
       rows: THREE_OVERLAY,
       containerId: 'c2',
+      page: after.page,
     });
-    expect(fetched).toHaveBeenCalledTimes(2);
+    expect(events).toHaveLength(7);
   } finally {
     cleanup();
   }
@@ -619,14 +700,45 @@ it.each([
   ['list', { presets: [{ id: 'office-general' }, { id: 'office-files' }] }],
   ['list', { presets: 'no list' }],
   ['overlay', { overlay: '{"not":"rows"}' }],
+  ['page', { close: () => Promise.reject(new Error('chrome still running')) }],
   ['page', { page: () => Promise.reject(new Error('no composer')) }],
   ['browser', { errors: ['TypeError'] }],
+  ['browser', { reopened: ['TypeError'] }],
 ] as [string, Switch][])('fails the switch at %s with its step code', async (code, given) => {
   const { apply, cleanup } = catalogSwitch(given);
   try {
     await expect(apply(THREE, 'c1')).rejects.toThrow(
       exactly(`office-general-disabled-catalog-${code}`),
     );
+  } finally {
+    cleanup();
+  }
+});
+
+it('fails on the old browser ledger before closing it or saving the catalog', async () => {
+  const { apply, fetched, close, cleanup } = catalogSwitch({ errors: ['net::ERR_ABORTED'] });
+  try {
+    await expect(apply(THREE, 'c1')).rejects.toMatchObject({
+      message: 'office-general-disabled-catalog-browser',
+      classes: ['net::ERR_ABORTED'],
+    });
+    expect(close).not.toHaveBeenCalled();
+    expect(fetched).not.toHaveBeenCalled();
+  } finally {
+    cleanup();
+  }
+});
+
+it('fails on the reopened browser ledger after the restart, carrying only classified codes', async () => {
+  const { apply, events, cleanup } = catalogSwitch({
+    reopened: ['TypeError', 'wait-timeout:composer', 7],
+  });
+  try {
+    await expect(apply(THREE, 'c1')).rejects.toMatchObject({
+      message: 'office-general-disabled-catalog-browser',
+      classes: ['TypeError', 'other', 'other'],
+    });
+    expect(events.slice(0, 4)).toEqual(['close', 'PUT', 'POST', 'open']);
   } finally {
     cleanup();
   }

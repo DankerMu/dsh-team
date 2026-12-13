@@ -27,7 +27,7 @@ import { registerInstanceUser } from './instance-fixture.ts';
 import { instanceGatewayFixture } from './instance-gateway-docker-fixture.ts';
 import { runPermissionModelScenario } from './permission-model-fixture.mjs';
 import { RUNNERS } from './model-agent-runners.ts';
-import { agentCatalogSwitch } from './model-catalog-fixture.ts';
+import { agentCatalogSwitch, browserErrorClasses } from './model-catalog-fixture.ts';
 import { installModelObserver } from './model-observer-fixture.ts';
 import { runUserImage } from './user-image-fixture.ts';
 
@@ -63,12 +63,31 @@ it('lets a fresh employee use the administrator model to create exact workspace 
         const { app, database, base, origin } = await startBrowserPlatform(lifecycle, host);
         const gateway = instanceGatewayFixture({ base, origin, lifecycle });
         const evidence = resolve('.run/issue82', `model-${lifecycle.runId}`);
+        // The browser in use, its profile directory and receipt, while one is open.
         let profile: string | undefined;
         let receiptFile: string | undefined;
         let browser: Awaited<ReturnType<typeof openMappedPage>> | undefined;
+        const current = () => {
+          if (browser === undefined) throw new Error('Missing model acceptance browser');
+          return browser;
+        };
+        /**
+         * Closes the browser in use; afterwards none is in use. Its directory goes only after the
+         * rescue succeeds, so a failed rescue leaves the receipt for external rescue.
+         */
+        const closeBrowser = async () => {
+          const [closing, directory, receipt] = [browser, profile, receiptFile];
+          browser = undefined;
+          profile = undefined;
+          receiptFile = undefined;
+          try {
+            await closeMapped(closing?.page, closing?.chrome, closing?.welcome);
+          } finally {
+            if (receipt) await rescueChrome(receipt);
+            if (directory) await rm(directory, { recursive: true, force: true });
+          }
+        };
         try {
-          profile = await mkdtemp(join(tmpdir(), 'dsh-team-model-browser-'));
-          receiptFile = join(profile, 'chrome.receipt.json');
           phase = 'administrator-configuration';
           await mkdir(evidence, { recursive: true });
           const admin = await registerInstanceUser(base, origin, 'model-admin@example.test');
@@ -172,15 +191,21 @@ process.stdout.write(JSON.stringify({exists,exact}));`,
           if (selection === null)
             expect(await observe(expected)).toEqual({ exists: false, exact: false });
           phase = 'native-browser';
-          browser = await openMappedPage({
-            origin,
-            cookie: employee.cookie,
-            extraFlags: mappedFlags(host),
-            runtime: isolatedBrowserRuntime(lifecycle.runId),
-            profile: join(profile, 'profile'),
-            receiptFile,
-          });
-          const { page } = browser;
+          /** Opens a browser on a new profile directory; it and its receipt are in use afterwards. */
+          const openBrowser = async () => {
+            profile = await mkdtemp(join(tmpdir(), 'dsh-team-model-browser-'));
+            receiptFile = join(profile, 'chrome.receipt.json');
+            browser = await openMappedPage({
+              origin,
+              cookie: employee.cookie,
+              extraFlags: mappedFlags(host),
+              runtime: isolatedBrowserRuntime(lifecycle.runId),
+              profile: join(profile, 'profile'),
+              receiptFile,
+            });
+            return browser;
+          };
+          const { page } = await openBrowser();
           await navigateReady(page, origin, 30_000);
           await waitComposer(page, 30_000);
           if (selection === null) {
@@ -203,7 +228,7 @@ process.stdout.write(JSON.stringify({exists,exact}));`,
             expect(await observe(expected)).toEqual({ exists: true, exact: true });
             // Qualify the exact-byte oracle without creating a file on behalf of the Agent.
             expect(await observe(`${expected}\n`)).toEqual({ exists: true, exact: false });
-            expect(browser.errors.length).toBe(0);
+            expect(current().errors.length).toBe(0);
             await captureSettledScreenshot(page, join(evidence, 'completed-task.png'));
             phase = 'real-permission-tiers';
             await runPermissionModelScenario({
@@ -231,21 +256,23 @@ process.stdout.write(JSON.stringify({exists,exact}));`,
             employee,
             gateway,
             overlay: join(lifecycle.overlayDirectory, `${employee.id}.patch.yml`),
-            page,
-            errors: browser.errors,
+            browser: current,
+            close: closeBrowser,
+            open: openBrowser,
             container: currentContainer,
           });
-          // A restart replaces the container; `exec` and `observerExec` read this variable per call.
+          // A restart replaces the container and the browser; `exec` and `observerExec` read
+          // `containerId` per call, and each case gets the page in use when it starts.
           const catalog = async (disabled: readonly string[]) => {
             const switched = await switchCatalog(disabled, containerId);
             containerId = switched.containerId;
-            return switched.rows;
+            return { rows: switched.rows, page: switched.page };
           };
           const cases: string[] = [];
           for (const agentCase of selected) {
             phase = agentCase.phase;
             await agentCase.run({
-              page,
+              page: current().page,
               rpc: (method, args) => gateway.rpc(employee.cookie, method, args),
               exec: (script) => gateway.exec(containerId, script),
               evidence,
@@ -254,28 +281,14 @@ process.stdout.write(JSON.stringify({exists,exact}));`,
             });
             cases.push(agentCase.name);
           }
+          // Every earlier browser's ledger was required empty before it closed.
           phase = 'browser-health';
+          const { errors } = current();
           await writeFile(
             join(evidence, 'browser-health.json'),
-            JSON.stringify({
-              count: browser.errors.length,
-              classes: browser.errors.map((value) =>
-                typeof value === 'string' &&
-                [
-                  'error',
-                  'TypeError',
-                  'ReferenceError',
-                  'SyntaxError',
-                  'net::ERR_ABORTED',
-                  'net::ERR_CONNECTION_CLOSED',
-                  'net::ERR_CONNECTION_RESET',
-                ].includes(value)
-                  ? value
-                  : 'other',
-              ),
-            }),
+            JSON.stringify({ count: errors.length, classes: browserErrorClasses(errors) }),
           );
-          expect(browser.errors.length).toBe(0);
+          expect(errors.length).toBe(0);
           phase = 'evidence';
           await writeFile(
             join(evidence, 'result.json'),
@@ -299,15 +312,10 @@ process.stdout.write(JSON.stringify({exists,exact}));`,
             : 'Real model ran the selected Agent cases';
         } finally {
           try {
-            await closeMapped(browser?.page, browser?.chrome, browser?.welcome);
+            await closeBrowser();
           } finally {
-            try {
-              if (receiptFile) await rescueChrome(receiptFile);
-              if (profile) await rm(profile, { recursive: true, force: true });
-            } finally {
-              gateway.close();
-              await app.close();
-            }
+            gateway.close();
+            await app.close();
           }
         }
       },
