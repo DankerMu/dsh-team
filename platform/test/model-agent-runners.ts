@@ -23,10 +23,13 @@ interface ModelAgentContext {
   readonly evidence: string;
   readonly officeObserver: ModelObserver;
   /**
-   * Switches the Agent catalog to exactly `disabled`, restarting the instance only when the set
-   * changes; returns the employee's managed overlay rows. The state lasts until the next call.
+   * Switches the Agent catalog to exactly `disabled`, restarting the instance and opening a new
+   * browser only when the set changes; returns the employee's managed overlay rows and the page in
+   * use, which replaces `page` for the rest of the case. The state lasts until the next call.
    */
-  readonly catalog: (disabled: readonly string[]) => Promise<readonly unknown[]>;
+  readonly catalog: (
+    disabled: readonly string[],
+  ) => Promise<{ readonly rows: readonly unknown[]; readonly page: CdpPage }>;
 }
 
 type Runner = (context: ModelAgentContext) => Promise<void>;
