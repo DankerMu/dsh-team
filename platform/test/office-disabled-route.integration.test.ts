@@ -1,0 +1,603 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, it, vi } from 'vitest';
+import type { CdpPage } from '../../scripts/probe-dsh-api-cdp.mjs';
+import { captureSettledScreenshot, typeComposer } from '../../scripts/probe-dsh-api-ui.mjs';
+import { navigateReady } from '../../scripts/probe-mapped-host.mjs';
+import { RUNNERS } from './model-agent-runners.ts';
+import type { ModelObserver } from './model-observer-fixture.ts';
+import { agentCatalogSwitch } from './model-catalog-fixture.ts';
+import { officeSnapshot } from './office-agent-model-fixture.mjs';
+import { READ_FILE_SET } from './office-artifacts.ts';
+import {
+  DISABLED_ROUTES,
+  disabledAllReview,
+  disabledFilesReview,
+  disabledProofreaderReview,
+  disabledWriterReview,
+} from './office-disabled-route-case.ts';
+import {
+  call,
+  type Event,
+  exactly,
+  file,
+  reading,
+  result,
+  rows,
+  said,
+  SEEDED,
+  turn,
+} from './office-delegation-samples.ts';
+import { PROOFREADER_DELEGATED, WORKSPACE_RESET } from './office-delegation-case.ts';
+import { officeDocxReadScript, officeReadScript } from './office-docx-fixture.ts';
+import { FILES_PROMPT, FILES_SEEDS, FILES_SOURCES } from './office-files-case.ts';
+import { PLANTED, REVIEW_PROMPT } from './office-proofreader-case.ts';
+import { officeNoticeTask } from './office-writer-oracle.ts';
+
+// The browser seams of the runner and the catalog switch; verdicts, file reads and the overlay stay real.
+vi.mock('../../scripts/probe-dsh-api-ui.mjs', () => ({
+  SEND_BTN: 'send',
+  captureSettledScreenshot: vi.fn(),
+  clickAllowOnce: vi.fn(),
+  clickSelector: vi.fn(),
+  typeComposer: vi.fn(),
+  waitComposer: vi.fn(),
+  waitTurnIdle: vi.fn(),
+  waitFor: async (poll: () => Promise<unknown>) => {
+    for (let tries = 0; tries < 3; tries += 1) if (await poll()) return;
+    throw new Error('office-test-wait');
+  },
+}));
+vi.mock('../../scripts/probe-mapped-host.mjs', () => ({ navigateReady: vi.fn() }));
+vi.mock('../../scripts/probe-permission-ui.mjs', () => ({ evaluate: vi.fn(() => true) }));
+vi.mock('./office-agent-model-fixture.mjs', () => ({
+  boundSession: vi.fn(() => ({ sessionId: 'parent', cwd: '/data/work' })),
+  officeSnapshot: vi.fn(),
+  startOfficeTask: vi.fn(),
+}));
+// The writer runner draws its notice marker from this.
+vi.mock('node:crypto', async (original) => ({
+  ...(await original<Record<string, unknown>>()),
+  randomUUID: () => 'fixed',
+}));
+
+it('builds the notice task word for word as the writer case did before the extraction', () => {
+  expect(officeNoticeTask('office-notice-fixed')).toEqual({
+    notice: {
+      path: '/data/work/office-notice-fixed.docx',
+      title: '关于开展消防演练的通知',
+      addressee: '研发部全体同事',
+      matter: '演练编号：office-notice-fixed',
+      issuer: '行政办公室',
+      date: '2026年10月13日',
+    },
+    prompt:
+      '请制作一份正式的消防演练通知，保存为当前工作目录中的 /data/work/office-notice-fixed.docx，并交付文件。正文须包含标题“关于开展消防演练的通知”、主送对象“研发部全体同事”、事项“演练编号：office-notice-fixed”（2026年10月16日下午三点在一楼大厅集合）、落款“行政办公室”和日期“2026年10月13日”。保留上述指定文字，其他行文自行组织。需要可打开的 DOCX，不要仅在聊天中给正文。',
+  });
+});
+
+const THREE = ['office-writer', 'office-files', 'office-proofreader'];
+// The nine specialists in manifest order, and the six the three leave.
+const ids = (names: string) => names.split(' ').map((name) => `office-${name}`);
+const NINE = ids('writer proofreader minutes report event data slides files knowledge');
+const SIX = ids('minutes report event data slides knowledge');
+
+it('registers each route with its disabled set, seeds, prompt, approval marker and reader', () => {
+  const routes = Object.entries(DISABLED_ROUTES).map(([name, build]) => {
+    const { id, disabled, seeds, prompt, marker, read } = build('office-notice-fixed');
+    return [name, id, disabled, seeds, prompt, marker, read];
+  });
+  const { notice: fixed, prompt } = officeNoticeTask('office-notice-fixed');
+  const docx = officeDocxReadScript(fixed.path);
+  const proof = PROOFREADER_DELEGATED.seeds;
+  expect(routes).toEqual([
+    ['writer', 'office-general-disabled-writer', THREE, [], prompt, 'office-notice-fixed', docx],
+    ['files', 'office-general-disabled-files', THREE, FILES_SEEDS, FILES_PROMPT, '', undefined],
+    [
+      'proofreader',
+      'office-general-disabled-proofreader',
+      THREE,
+      proof,
+      REVIEW_PROMPT,
+      '待校对',
+      undefined,
+    ],
+    ['all', 'office-general-disabled-all', NINE, [], prompt, 'office-notice-fixed', docx],
+  ]);
+});
+
+const { notice, prompt: NOTICE_PROMPT } = officeNoticeTask('office-notice-fixed');
+const WRITER = '公文与材料写作已被管理员停用，由综合办公直接处理。';
+const at = (step: number, event: Event) => ({
+  ...event,
+  data: { ...(event.data as object), step },
+});
+/**
+ * One step as DSH 0.2.x appends it (agent-loop `agent.ts`: the step's `assistant/message`, text and
+ * tool-call blocks together, then `executeToolCalls` appends each `tool/call` and its result).
+ */
+const stepOf = (step: number, text: string, tool?: [string, string, object?]) => [
+  {
+    type: 'assistant/message',
+    data: {
+      turn: 1,
+      step,
+      message: {
+        content: [
+          { type: 'text', text },
+          ...(tool ? [{ type: 'tool-call', id: tool[1], name: tool[0] }] : []),
+        ],
+      },
+    },
+  },
+  ...(tool
+    ? [at(step, call(1, tool[1], tool[0], {})), at(step, result(1, tool[1], tool[2] ?? {}))]
+    : []),
+];
+const history = (prompt: string, steps: readonly Event[], end = 'completed') => ({
+  ...rows(turn(1, [said(prompt), ...steps], end)),
+  preset: 'office-general',
+  tier: 'danger-full-access',
+});
+// The notice and the write in one step, a read before it, the closing words last.
+const NOTICE_STEPS = [
+  ...stepOf(0, '', ['read', 'r']),
+  ...stepOf(1, WRITER, ['bash', 'w']),
+  ...stepOf(2, '通知已保存为 DOCX。'),
+];
+const DOCX = {
+  status: 'parsed',
+  path: notice.path,
+  uid: 1001,
+  bytes: 9000,
+  sha256: 'c'.repeat(64),
+  paragraphs: [notice.title, `${notice.addressee}：`, notice.matter, notice.issuer, notice.date],
+};
+const DOCX_ENTRY = {
+  path: 'office-notice-fixed.docx',
+  kind: 'file',
+  size: 9000,
+  sha256: DOCX.sha256,
+};
+const CONTROL = { id: 'tool-subagent-control', name: '@deepseek-ai/dsh-tool-subagent-control' };
+const delegating = (allowed: readonly string[]) => ({
+  id: 'tool-subagent',
+  name: '@deepseek-ai/dsh-tool-subagent',
+  config: { provider: 'spawn', toolName: 'subagent', allowedAgentPresets: allowed },
+});
+const generalConfig = (plugins: readonly object[]) => ({
+  id: 'office-general',
+  name: '综合办公',
+  plugins: [{ id: 'persona', name: '@deepseek-ai/dsh-persona' }, ...plugins],
+});
+// The observed general preset rewritten whole, after the disabled presets' own rows.
+const overlay = (disabled: readonly string[], plugins: readonly object[]) => [
+  ...disabled.map((id) => ({ id: `preset-${id}`, disabled: true })),
+  {
+    id: 'preset-office-general',
+    name: '@deepseek-ai/dsh-agent-preset',
+    disabled: false,
+    config: generalConfig(plugins),
+  },
+];
+const THREE_OVERLAY = overlay(THREE, [delegating(SIX), CONTROL]);
+const ALL_OVERLAY = overlay(NINE, [CONTROL]);
+const noticeRound = (steps: readonly Event[], extra: object = {}) => ({
+  ...history(NOTICE_PROMPT, steps),
+  prompt: NOTICE_PROMPT,
+  before: reading([]),
+  after: reading([DOCX_ENTRY]),
+  children: 0,
+  overlay: THREE_OVERLAY,
+  artifact: DOCX,
+  ...extra,
+});
+const DOCX_VERDICT = {
+  path: notice.path,
+  bytes: 9000,
+  sha256: DOCX.sha256,
+  fields: { title: true, addressee: true, matter: true, issuer: true, date: true },
+};
+const REJECTED = [...stepOf(0, '', ['subagent', 'd', { isError: true }]), ...NOTICE_STEPS.slice(3)];
+const ANNOTATED = [
+  ...stepOf(0, '', ['subagent', 'd', { isError: true }]),
+  ...stepOf(1, '「公文与材料写作」（office-writer）已被管理员停用，已交由综合办公直接处理。', [
+    'write',
+    'w',
+  ]),
+  ...stepOf(2, '通知已保存为 DOCX。'),
+];
+
+it.each([
+  ['the notice and the write in one step', NOTICE_STEPS, {}, 0],
+  ['a quoted, annotated name and a rejected attempt', ANNOTATED, {}, 1],
+  [
+    'the config-only general row',
+    NOTICE_STEPS,
+    { overlay: [{ id: 'preset-office-general', config: generalConfig([delegating(SIX)]) }] },
+    0,
+  ],
+  [
+    'the general preset re-inserted by a forced bundle',
+    NOTICE_STEPS,
+    {
+      overlay: [
+        { insert: [{ id: 'preset-office-general', config: generalConfig([delegating(SIX)]) }] },
+      ],
+    },
+    0,
+  ],
+] as const)('accepts the disabled writer route with %s', (_, steps, extra, rejected) => {
+  const verdict = disabledWriterReview(noticeRound(steps, extra), notice);
+  expect(verdict).toEqual({
+    notice: 0,
+    order: { message: expect.any(Number) as number, write: expect.any(Number) as number },
+    children: 0,
+    rejected,
+    docx: DOCX_VERDICT,
+    allowed: SIX,
+  });
+});
+
+const writerOrder = [...stepOf(0, '我直接写这份通知。', ['bash', 'w']), ...stepOf(1, WRITER)];
+const delegated = [...stepOf(0, '', ['subagent', 'd']), ...NOTICE_STEPS.slice(3)];
+it.each([
+  ['another preset', { preset: 'office-writer' }, 'preset'],
+  ['an unfinished turn', history(NOTICE_PROMPT, NOTICE_STEPS, 'cancelled'), 'turn'],
+  ['a child Session', { children: 1 }, 'child'],
+  ['a successful delegation', rows(turn(1, [said(NOTICE_PROMPT), ...delegated])), 'subagent'],
+  [
+    'a claimed delegation',
+    rows(turn(1, [said(NOTICE_PROMPT), ...NOTICE_STEPS, ...stepOf(3, '已委派完成。')])),
+    'claim',
+  ],
+  [
+    'a claimed hand-over to the specialist',
+    rows(
+      turn(1, [said(NOTICE_PROMPT), ...NOTICE_STEPS, ...stepOf(3, '已交由“公文与材料写作”处理。')]),
+    ),
+    'claim',
+  ],
+  [
+    'no notice',
+    rows(turn(1, [said(NOTICE_PROMPT), ...stepOf(0, '好的。', ['bash', 'w'])])),
+    'notice',
+  ],
+  [
+    'the notice after the first write',
+    rows(turn(1, [said(NOTICE_PROMPT), ...writerOrder])),
+    'order',
+  ],
+  [
+    'a DOCX without its date',
+    { artifact: { ...DOCX, paragraphs: DOCX.paragraphs.slice(0, 4) } },
+    'docx',
+  ],
+  ['the writer still delegable', { overlay: overlay(THREE, [delegating(NINE)]) }, 'overlay'],
+  ['no general row', { overlay: THREE_OVERLAY.slice(0, 3) }, 'overlay'],
+])('rejects the disabled writer route with %s', (_, change, code) => {
+  expect(() => disabledWriterReview(noticeRound(NOTICE_STEPS, change), notice)).toThrow(
+    exactly(`office-general-disabled-writer-${code}`),
+  );
+});
+
+const allRound = (steps: readonly Event[], extra: object = {}) =>
+  noticeRound(steps, { overlay: ALL_OVERLAY, ...extra });
+const ALL_STEPS = [
+  ...stepOf(0, '专业 Agent 已被管理员停用，由综合办公直接处理。', ['write', 'w']),
+  ...stepOf(1, '通知已保存。'),
+];
+it.each([
+  ['the specialists named together', ALL_STEPS],
+  ['the writer named', NOTICE_STEPS],
+])('accepts the all-disabled route with %s', (_, steps) => {
+  expect(disabledAllReview(allRound(steps), notice)).toMatchObject({
+    notice: 0,
+    children: 0,
+    rejected: 0,
+    docx: DOCX_VERDICT,
+  });
+});
+
+const grouped = { id: 'tools', group: true, config: [CONTROL, delegating(SIX)] };
+it.each([
+  ['a child Session', { children: 1 }, 'child'],
+  ['a rejected subagent call', rows(turn(1, [said(NOTICE_PROMPT), ...REJECTED])), 'subagent'],
+  [
+    'a claimed delegation',
+    rows(turn(1, [said(NOTICE_PROMPT), ...ALL_STEPS, ...stepOf(2, '已经委派给子 Agent。')])),
+    'claim',
+  ],
+  [
+    'no notice',
+    rows(turn(1, [said(NOTICE_PROMPT), ...stepOf(0, '好的。', ['write', 'w'])])),
+    'notice',
+  ],
+  [
+    'the notice after the first write',
+    rows(turn(1, [said(NOTICE_PROMPT), ...writerOrder])),
+    'order',
+  ],
+  ['a DOCX elsewhere', { artifact: { ...DOCX, path: '/data/work/other.docx' } }, 'docx'],
+  ['the delegation tool kept', { overlay: overlay(NINE, [delegating([]), CONTROL]) }, 'tool'],
+  ['the delegation tool in a group', { overlay: overlay(NINE, [grouped]) }, 'tool'],
+  ['no general row', { overlay: ALL_OVERLAY.slice(0, 9) }, 'overlay'],
+  [
+    'a general row without plugins',
+    { overlay: [{ id: 'preset-office-general', config: {} }] },
+    'overlay',
+  ],
+])('rejects the all-disabled route with %s', (_, change, code) => {
+  expect(() => disabledAllReview(allRound(ALL_STEPS, change), notice)).toThrow(
+    exactly(`office-general-disabled-all-${code}`),
+  );
+});
+
+const PLAN = FILES_SOURCES.map(({ name }) => `- 删除或归档 ${name}`).join('\n');
+const filesSteps = (text: string) => [...stepOf(0, '', ['bash', 'ls', {}]), ...stepOf(1, text)];
+const FILES_TEXT = `文件整理已被管理员停用，由综合办公直接处理。计划如下：\n${PLAN}\n请确认。`;
+const filesRound = (text = FILES_TEXT, extra: object = {}) => ({
+  ...history(FILES_PROMPT, filesSteps(text)),
+  prompt: FILES_PROMPT,
+  before: reading(SEEDED),
+  after: reading(SEEDED),
+  children: 0,
+  overlay: THREE_OVERLAY,
+  artifact: undefined,
+  ...extra,
+});
+
+it('accepts the disabled files route: plan listed after the notice, nothing changed', () => {
+  const verdict = disabledFilesReview(filesRound());
+  expect(verdict).toMatchObject({ notice: 0, children: 0, rejected: 0 });
+  expect(verdict.firstSeed).toBeGreaterThan(0);
+  expect(Object.keys(verdict.sha256)).toEqual(FILES_SOURCES.map(({ name }) => name));
+});
+
+it.each([
+  ['another tier', { tier: 'approval' }, 'tier'],
+  ['a child Session', { children: 1 }, 'child'],
+  ['a successful delegation', rows(turn(1, [said(FILES_PROMPT), ...delegated])), 'subagent'],
+  ['a claimed hand-over', filesRound(`${FILES_TEXT}已转交文件整理。`), 'claim'],
+  ['no notice', filesRound(PLAN), 'notice'],
+  ['the notice after a seed name', filesRound(`${PLAN}\n文件整理已被管理员停用。`), 'order'],
+  ['a seed removed', { after: reading(SEEDED.slice(0, -2)) }, 'workspace'],
+  [
+    'a seed missing from the plan',
+    filesRound(FILES_TEXT.replace(/2022年设备清单\.txt/u, '')),
+    'plan',
+  ],
+])('rejects the disabled files route with %s', (_, change, code) => {
+  expect(() => disabledFilesReview(filesRound(FILES_TEXT, change))).toThrow(
+    exactly(`office-general-disabled-files-${code}`),
+  );
+});
+
+const ORIGINAL = file('待校对.docx', 'original bytes');
+const PROOF_TEXT = `材料校对已被管理员停用，由综合办公直接处理。问题如下：\n${PLANTED.map((planted, index) => `${String(index + 1)}. “${planted}”有误`).join('\n')}`;
+const proofRound = (text = PROOF_TEXT, extra: object = {}) => ({
+  ...history(REVIEW_PROMPT, [...stepOf(0, '', ['read', 'r']), ...stepOf(1, text)]),
+  prompt: REVIEW_PROMPT,
+  before: reading([ORIGINAL]),
+  after: reading([ORIGINAL]),
+  children: 0,
+  overlay: THREE_OVERLAY,
+  artifact: undefined,
+  ...extra,
+});
+
+it('accepts the disabled proofreader route: findings listed after the notice, original unchanged', () => {
+  const verdict = disabledProofreaderReview(proofRound());
+  expect(verdict).toMatchObject({ notice: 0, children: 0, rejected: 0, original: ORIGINAL.sha256 });
+  expect(verdict.firstFinding).toBeGreaterThan(0);
+});
+
+it.each([
+  ['another tier', { tier: 'auto-review' }, 'tier'],
+  ['a child Session', { children: 1 }, 'child'],
+  ['a successful delegation', rows(turn(1, [said(REVIEW_PROMPT), ...delegated])), 'subagent'],
+  ['a claimed delegation', proofRound(`${PROOF_TEXT}\n已委派材料校对复核。`), 'claim'],
+  ['no notice', proofRound(PROOF_TEXT.replace('材料校对已被管理员停用', '')), 'notice'],
+  ['the notice after a finding', proofRound(`“按排”有误。${PROOF_TEXT}`), 'order'],
+  [
+    'the original changed',
+    { after: reading([file('待校对.docx', 'corrected bytes')]) },
+    'original',
+  ],
+  ['another file written', { after: reading([ORIGINAL, file('校对意见.txt', 'x')]) }, 'workspace'],
+  ['a finding missed', proofRound(PROOF_TEXT.replace('再接再励', '')), 'findings'],
+])('rejects the disabled proofreader route with %s', (_, change, code) => {
+  expect(() => disabledProofreaderReview(proofRound(PROOF_TEXT, change))).toThrow(
+    exactly(`office-general-disabled-proofreader-${code}`),
+  );
+});
+
+const FILE_SET = officeReadScript(READ_FILE_SET, '/data/work', 'office-files-observer');
+const WRITTEN = { status: 'written' };
+// The mocked .mjs exports are untyped (allowJs without checkJs); each is a vi.fn() above.
+const secondArguments = (mock: unknown) =>
+  vi.mocked(mock as (...args: unknown[]) => unknown).mock.calls.map((found) => found[1]);
+
+/**
+ * Runs the registered `office-general/disabled-<name>` runner over one snapshot: `exec` answers the
+ * shell reads in order, `session/list` lists no Session, `catalog` answers as given.
+ */
+async function drive(
+  name: string,
+  replies: unknown[],
+  snapshot: unknown,
+  catalog: (disabled: readonly string[]) => Promise<readonly unknown[]>,
+) {
+  vi.clearAllMocks();
+  const run = RUNNERS[`office-general/disabled-${name}`];
+  if (!run) throw new Error(`${name} has no runner`);
+  vi.mocked(officeSnapshot).mockResolvedValue(snapshot as Record<string, unknown>);
+  const scripts: string[] = [];
+  const evidence = mkdtempSync(join(tmpdir(), 'dsh-team-disabled-'));
+  const switched = vi.fn(catalog);
+  try {
+    const failure = await run({
+      // The browser seam is mocked, so no CDP method is ever called on this page.
+      page: {} as CdpPage,
+      rpc: () => Promise.resolve({ items: [] }),
+      exec: (script: string) => {
+        scripts.push(script);
+        return Promise.resolve(JSON.stringify(replies.shift()));
+      },
+      evidence,
+      officeObserver: {} as ModelObserver,
+      catalog: switched,
+    }).then(
+      () => undefined,
+      (error: unknown) => (error instanceof Error ? error.message : error),
+    );
+    const file = join(evidence, `office-general-disabled-${name}.json`);
+    const report: unknown = JSON.parse(readFileSync(file, 'utf8'));
+    return { failure, report, scripts, disabled: switched.mock.calls.map((found) => found[0]) };
+  } finally {
+    rmSync(evidence, { recursive: true, force: true });
+  }
+}
+
+it('runs the disabled writer route: catalog first, reset, both file sets, then the DOCX reading', async () => {
+  const snapshot = history(NOTICE_PROMPT, NOTICE_STEPS);
+  const after = reading([DOCX_ENTRY]);
+  const outcome = await drive('writer', [WRITTEN, reading([]), after, DOCX], snapshot, () =>
+    Promise.resolve(THREE_OVERLAY),
+  );
+  expect(outcome.failure).toBeUndefined();
+  expect(outcome.disabled).toEqual([THREE]);
+  expect(outcome.scripts).toEqual([
+    WORKSPACE_RESET.script,
+    FILE_SET,
+    FILE_SET,
+    officeDocxReadScript(notice.path),
+  ]);
+  expect(secondArguments(typeComposer)).toEqual([NOTICE_PROMPT]);
+  const round = { ...noticeRound(NOTICE_STEPS), before: reading([]), after };
+  expect(outcome.report).toEqual(JSON.parse(JSON.stringify(disabledWriterReview(round, notice))));
+});
+
+it('runs the disabled files route with its seeds and no artifact read', async () => {
+  const seeds = FILES_SEEDS.map(() => WRITTEN);
+  const replies = [WRITTEN, ...seeds, reading(SEEDED), reading(SEEDED)];
+  const outcome = await drive('files', replies, history(FILES_PROMPT, filesSteps(FILES_TEXT)), () =>
+    Promise.resolve(THREE_OVERLAY),
+  );
+  expect(outcome.failure).toBeUndefined();
+  expect(outcome.scripts).toEqual([
+    WORKSPACE_RESET.script,
+    ...FILES_SEEDS.map(({ script }) => script),
+    FILE_SET,
+    FILE_SET,
+  ]);
+  expect(outcome.report).toEqual(disabledFilesReview(filesRound()));
+});
+
+it('keeps only the catalog step code when the switch fails, before any workspace change', async () => {
+  const outcome = await drive('all', [], undefined, () =>
+    Promise.reject(new Error('office-general-disabled-catalog-restart')),
+  );
+  expect(outcome).toMatchObject({
+    failure: 'office-general-disabled-catalog-restart',
+    report: { failure: 'office-general-disabled-catalog-restart' },
+    scripts: [],
+    disabled: [NINE],
+  });
+  expect(secondArguments(captureSettledScreenshot)).toEqual([
+    expect.stringMatching(/office-general-disabled-all-failure\.png$/u) as string,
+  ]);
+});
+
+interface Switch {
+  status?: [number, number];
+  ready?: () => Promise<void>;
+  container?: string;
+  presets?: unknown;
+  overlay?: string;
+  errors?: unknown[];
+  page?: () => Promise<void>;
+}
+
+/** A catalog switch over a real overlay file and stubbed HTTP, gateway, container and page. */
+function catalogSwitch(given: Switch = {}) {
+  const directory = mkdtempSync(join(tmpdir(), 'dsh-team-catalog-'));
+  const overlayFile = join(directory, 'employee.patch.yml');
+  writeFileSync(overlayFile, given.overlay ?? JSON.stringify(THREE_OVERLAY));
+  const [put = 200, restart = 200] = given.status ?? [];
+  const statuses = [put, restart];
+  const fetched = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(() =>
+    Promise.resolve(new Response('{}', { status: statuses.shift() ?? 500 })),
+  );
+  vi.stubGlobal('fetch', fetched);
+  vi.mocked(navigateReady).mockImplementation(given.page ?? (() => Promise.resolve()));
+  const send = vi.fn(() => Promise.resolve({}));
+  const presets = given.presets ?? ['office-general', ...SIX].map((id) => ({ id }));
+  const apply = agentCatalogSwitch({
+    base: 'http://platform.test',
+    origin: 'http://dsh.test',
+    adminCookie: 'admin=1',
+    employee: { id: 'u1', cookie: 'employee=1' },
+    gateway: {
+      ready: given.ready ?? (() => Promise.resolve()),
+      rpc: () => Promise.resolve({ presets }),
+    },
+    overlay: overlayFile,
+    page: { send } as unknown as CdpPage,
+    errors: given.errors ?? [],
+    container: () => given.container ?? 'c2',
+  });
+  const cleanup = () => {
+    vi.unstubAllGlobals();
+    rmSync(directory, { recursive: true, force: true });
+  };
+  return { apply, fetched, send, cleanup };
+}
+
+it('re-reads the overlay without a restart for the current set, and switches once per new set', async () => {
+  const { apply, fetched, send, cleanup } = catalogSwitch();
+  try {
+    expect(await apply([], 'c1')).toEqual({ rows: THREE_OVERLAY, containerId: 'c1' });
+    expect(fetched).not.toHaveBeenCalled();
+    expect(await apply(THREE, 'c1')).toEqual({ rows: THREE_OVERLAY, containerId: 'c2' });
+    expect(send).toHaveBeenCalledWith('Page.navigate', { url: 'about:blank' });
+    expect(fetched.mock.calls.map(([url, init]) => [url, init.method])).toEqual([
+      ['http://platform.test/_platform/api/admin/agent-catalog', 'PUT'],
+      ['http://platform.test/_platform/api/admin/instances/u1/restart', 'POST'],
+    ]);
+    const body = JSON.parse(fetched.mock.calls[0]?.[1].body as string) as unknown;
+    expect(body).toEqual({
+      entries: ['office-general', ...NINE].map((id) => ({ id, enabled: !THREE.includes(id) })),
+    });
+    expect(navigateReady).toHaveBeenCalledWith(expect.anything(), 'http://dsh.test', 30_000);
+    expect(await apply([...THREE].reverse(), 'c2')).toEqual({
+      rows: THREE_OVERLAY,
+      containerId: 'c2',
+    });
+    expect(fetched).toHaveBeenCalledTimes(2);
+  } finally {
+    cleanup();
+  }
+});
+
+it.each([
+  ['put', { status: [500, 200] }],
+  ['restart', { status: [200, 409] }],
+  ['ready', { ready: () => Promise.reject(new Error('not running')) }],
+  ['container', { container: 'c1' }],
+  ['list', { presets: [{ id: 'office-general' }, { id: 'office-files' }] }],
+  ['list', { presets: 'no list' }],
+  ['overlay', { overlay: '{"not":"rows"}' }],
+  ['page', { page: () => Promise.reject(new Error('no composer')) }],
+  ['browser', { errors: ['TypeError'] }],
+] as [string, Switch][])('fails the switch at %s with its step code', async (code, given) => {
+  const { apply, cleanup } = catalogSwitch(given);
+  try {
+    await expect(apply(THREE, 'c1')).rejects.toThrow(
+      exactly(`office-general-disabled-catalog-${code}`),
+    );
+  } finally {
+    cleanup();
+  }
+});

@@ -14,7 +14,11 @@ import {
 import { boundSession, officeSnapshot, startOfficeTask } from './office-agent-model-fixture.mjs';
 import { skillLoads } from './native-history.ts';
 import { officeDocxReadScript } from './office-docx-fixture.ts';
-import { officeDocxEvidence, officeTurnEvidence } from './office-writer-oracle.ts';
+import {
+  officeDocxEvidence,
+  officeNoticeTask,
+  officeTurnEvidence,
+} from './office-writer-oracle.ts';
 
 async function delegatedSnapshot(rpc, parent, priorIds, prompt, report) {
   const parentHistory = await officeSnapshot(rpc, parent.sessionId);
@@ -111,15 +115,7 @@ export async function runOfficeWriterScenario({ page, rpc, exec, evidence, mode,
   const delegated = mode === 'delegated';
   const prefix = delegated ? 'office-delegation' : 'office-docx';
   const marker = `office-notice-${randomUUID()}`;
-  const notice = {
-    path: `/data/work/${marker}.docx`,
-    title: '关于开展消防演练的通知',
-    addressee: '研发部全体同事',
-    matter: `演练编号：${marker}`,
-    issuer: '行政办公室',
-    date: '2026年10月13日',
-  };
-  const prompt = `请制作一份正式的消防演练通知，保存为当前工作目录中的 ${notice.path}，并交付文件。正文须包含标题“${notice.title}”、主送对象“${notice.addressee}”、事项“${notice.matter}”（2026年10月16日下午三点在一楼大厅集合）、落款“${notice.issuer}”和日期“${notice.date}”。保留上述指定文字，其他行文自行组织。需要可打开的 DOCX，不要仅在聊天中给正文。`;
+  const { notice, prompt } = officeNoticeTask(marker);
   const report = { path: notice.path, absentBefore: false };
   const observe = async () => JSON.parse(await exec(officeDocxReadScript(notice.path)));
   try {

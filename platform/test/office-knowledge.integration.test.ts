@@ -417,8 +417,9 @@ async function drive(replies: unknown[], turn: Record<string, unknown>) {
         return Promise.resolve(JSON.stringify(replies.shift()));
       },
       evidence,
-      // The one-turn runner never reads the office observer.
+      // The one-turn runner never reads the office observer or the catalog.
       officeObserver: {} as ModelObserver,
+      catalog: () => Promise.reject(new Error('office-test-catalog')),
     }).catch((error: unknown) => {
       failure = error;
     });

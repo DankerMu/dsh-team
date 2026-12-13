@@ -51,6 +51,20 @@ export function docxEvidence(value: unknown) {
   };
 }
 
+/** The fire-drill notice task of `marker`: the fields the DOCX must hold and the employee's prompt. */
+export function officeNoticeTask(marker: string) {
+  const notice: OfficeNotice = {
+    path: `/data/work/${marker}.docx`,
+    title: '关于开展消防演练的通知',
+    addressee: '研发部全体同事',
+    matter: `演练编号：${marker}`,
+    issuer: '行政办公室',
+    date: '2026年10月13日',
+  };
+  const prompt = `请制作一份正式的消防演练通知，保存为当前工作目录中的 ${notice.path}，并交付文件。正文须包含标题“${notice.title}”、主送对象“${notice.addressee}”、事项“${notice.matter}”（2026年10月16日下午三点在一楼大厅集合）、落款“${notice.issuer}”和日期“${notice.date}”。保留上述指定文字，其他行文自行组织。需要可打开的 DOCX，不要仅在聊天中给正文。`;
+  return { notice, prompt };
+}
+
 export function officeDocxEvidence(value: unknown, expected: OfficeNotice) {
   const parsed = record(value);
   assert(parsed.path === expected.path && parsed.uid === 1001, 'office-docx-identity');

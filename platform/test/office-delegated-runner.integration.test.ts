@@ -108,8 +108,9 @@ async function drive(name: string, replies: unknown[], snapshots: Snapshots) {
         return Promise.resolve(JSON.stringify(replies.shift()));
       },
       evidence,
-      // The delegated runner never reads the office observer.
+      // The delegated runner never reads the office observer or the catalog.
       officeObserver: {} as ModelObserver,
+      catalog: () => Promise.reject(new Error('office-test-catalog')),
     }).then(
       () => undefined,
       (error: unknown) => (error instanceof Error ? error.message : error),

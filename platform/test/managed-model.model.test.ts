@@ -27,6 +27,7 @@ import { registerInstanceUser } from './instance-fixture.ts';
 import { instanceGatewayFixture } from './instance-gateway-docker-fixture.ts';
 import { runPermissionModelScenario } from './permission-model-fixture.mjs';
 import { RUNNERS } from './model-agent-runners.ts';
+import { agentCatalogSwitch } from './model-catalog-fixture.ts';
 import { installModelObserver } from './model-observer-fixture.ts';
 import { runUserImage } from './user-image-fixture.ts';
 
@@ -223,6 +224,23 @@ process.stdout.write(JSON.stringify({exists,exact}));`,
               mobile: false,
             });
           }
+          const switchCatalog = agentCatalogSwitch({
+            base,
+            origin,
+            adminCookie: admin.cookie,
+            employee,
+            gateway,
+            overlay: join(lifecycle.overlayDirectory, `${employee.id}.patch.yml`),
+            page,
+            errors: browser.errors,
+            container: currentContainer,
+          });
+          // A restart replaces the container; `exec` and `observerExec` read this variable per call.
+          const catalog = async (disabled: readonly string[]) => {
+            const switched = await switchCatalog(disabled, containerId);
+            containerId = switched.containerId;
+            return switched.rows;
+          };
           const cases: string[] = [];
           for (const agentCase of selected) {
             phase = agentCase.phase;
@@ -232,6 +250,7 @@ process.stdout.write(JSON.stringify({exists,exact}));`,
               exec: (script) => gateway.exec(containerId, script),
               evidence,
               officeObserver,
+              catalog,
             });
             cases.push(agentCase.name);
           }
