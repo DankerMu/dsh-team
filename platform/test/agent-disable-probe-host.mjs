@@ -359,11 +359,16 @@ const STEPS = {
       out('personalDefault', files.length > 0 ? { measured: locate(files) } : none);
     }
     if (!step.turn) return;
-    if (sessionId === undefined) return out.skip(['prompt', 'adapter'], refused);
+    // 17.2 (#810): `full: true` also keeps whether the turn ended and its full page.
+    const full = step.full === true;
+    const skipped = full ? ['prompt', 'ended', 'adapter', 'page'] : ['prompt', 'adapter'];
+    if (sessionId === undefined) return out.skip(skipped, refused);
     const mark = adapterEntries().length;
-    const [answer] = await turn(rpc, sessionId, `agent-disable-probe ${step.name}`, 1);
+    const [answer, ended] = await turn(rpc, sessionId, `agent-disable-probe ${step.name}`, 1);
     out('prompt', observe(answer));
+    if (full) out('ended', { measured: ended });
     out('adapter', answer.ok === true ? await adapterAfter(sessionId, mark) : na('prompt refused'));
+    if (full) out('page', (await history(rpc, sessionId, fullPage)).page);
   },
   /** 14.1 (#806): one Session and one turn, with full tool results and its child Sessions. */
   async round(rpc, step) {

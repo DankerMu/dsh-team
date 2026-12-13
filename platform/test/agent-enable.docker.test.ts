@@ -218,6 +218,42 @@ const disabledAgents = (rows: readonly Row[]) =>
     .filter((entry) => entry.id === 'platform-nav')
     .map((entry) => record(entry.config).disabledAgents);
 
+// 17.2 (#810) expected general config, built from the canonical patch rather than the generator.
+const WEB_TOOL = '@deepseek-ai/dsh-tool-web';
+const SUBAGENT_TOOL = '@deepseek-ai/dsh-tool-subagent';
+const canonicalGeneral = (composition: ManagedComposition) =>
+  record(
+    list(composition.bundles[0]?.patch)
+      .flatMap((row) => list(record(row).insert))
+      .map(record)
+      .find((entry) => entry.id === 'preset-office-general')?.config,
+  );
+/** Plugins without web tools, groups included (the generator input's `webToolsEnabled` is false). */
+const withoutWeb = (plugins: unknown): Row[] =>
+  list(plugins)
+    .map(record)
+    .filter((plugin) => plugin.name !== WEB_TOOL)
+    .map((plugin) =>
+      plugin.group === true ? { ...plugin, config: withoutWeb(plugin.config) } : plugin,
+    );
+const delegation = (config: Row) =>
+  record(
+    list(config.plugins)
+      .map(record)
+      .find((plugin) => plugin.name === SUBAGENT_TOOL)?.config,
+  );
+/** `config` with web tools removed and the delegation tool offering exactly `allowed`, no default. */
+function delegatingTo(config: Row, allowed: readonly string[]): Row {
+  const delegate = (tool: unknown) => ({
+    ...Object.fromEntries(Object.entries(record(tool)).filter(([key]) => key !== 'agentPreset')),
+    allowedAgentPresets: allowed,
+  });
+  const plugins = withoutWeb(config.plugins).map((plugin) =>
+    plugin.name === SUBAGENT_TOOL ? { ...plugin, config: delegate(plugin.config) } : plugin,
+  );
+  return { ...config, plugins };
+}
+
 function inUserImage(label: string, use: (lifecycle: UserImageLifecycle) => Promise<void>) {
   if (platform() !== 'linux' || arch() !== 'x64')
     throw new Error('Docker verification requires the trusted giap-vps Linux amd64 environment');
@@ -363,5 +399,65 @@ it('keeps a disabled office-event Session readable, refuses its RPC prompt and r
       'office-event',
       'office-event',
     ]);
+  });
+});
+
+// 17.2 (#810): the employee closed the office bundle before this boot and re-ticks it at runtime
+// (RPC `pluginManager/setBundleEnabled`); `agentPresets/list` stands in for the preset picker.
+it('hides a disabled office-slides from a re-ticked office bundle and delegates only to the rest', async () => {
+  await inUserImage('reticked', async (lifecycle) => {
+    const closed = parseJsonRecord(
+      execScript(lifecycle, `dsh-team-test-${lifecycle.runId}-ae-r-profile`, CLOSE_BUNDLE),
+    );
+    expect(list(closed.after)).not.toContain(OFFICE_BUNDLE);
+    expect(list(closed.before)).toContain(OFFICE_BUNDLE);
+
+    const step = {
+      kind: 'session',
+      bundle: OFFICE_BUNDLE,
+      list: true,
+      agentPreset: 'office-general',
+      turn: true,
+      full: true,
+    };
+    const { rows, composition, fields } = await round(
+      lifecycle,
+      'r',
+      ['office-slides'],
+      step,
+      'issue810',
+    );
+
+    const specialists = OFFICE.filter((id) => id !== 'office-general');
+    const allowed = specialists.filter((id) => id !== 'office-slides');
+    expect(composition.bundles.map(({ id, present }) => ({ id, present }))).toEqual([
+      { id: 'office-agents', present: false },
+    ]);
+    expect(composition.bundles[0]?.patch.length).toBeGreaterThan(0);
+    expect(composition.presets.filter(({ id }) => id.startsWith('preset-office-'))).toEqual([]);
+    expect(rows).toContainEqual({ id: 'preset-office-slides', disabled: true });
+    const general = rows.filter((row) => row.id === 'preset-office-general');
+    expect(general.map((row) => Object.keys(row).sort())).toEqual([['config', 'id']]);
+    const config = record(general[0]?.config);
+    const canonical = canonicalGeneral(composition);
+    expect(delegation(canonical).allowedAgentPresets).toEqual(specialists);
+    expect(delegation(config).allowedAgentPresets).toEqual(allowed);
+    expect(delegation(config)).not.toHaveProperty('agentPreset');
+    expect(config).toEqual(delegatingTo(canonical, allowed));
+
+    expect(measured(fields.bundleEnabled)).toMatchObject({ ok: true });
+    const presets = list(record(measured(fields.list)).presets).map((row) => record(row).id);
+    expect(presets).not.toContain('office-slides');
+    expect(presets).toEqual(expect.arrayContaining(['office-general', ...allowed]));
+    const created = record(measured(fields.created));
+    expect(created.ok).toBe(true);
+    const sessionId = record(created.value).sessionId;
+    expect(presetOf(fields.bound)).toBe('office-general');
+    expect(measured(fields.ended)).toBe(true);
+    expect(answers(recordsOf(fields.page))).toEqual([SETTLED]);
+    const adapter = record(measured(fields.adapter));
+    expect(adapter).toMatchObject({ sessionId, preset: 'office-general' });
+    const enumeration = record(record(record(adapter.subagent).properties).agent_preset).enum;
+    expect(enumeration).toEqual(allowed);
   });
 });
