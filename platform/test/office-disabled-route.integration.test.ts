@@ -368,6 +368,7 @@ it.each([
   ['a claimed hand-over', filesRound(`${FILES_TEXT}已转交文件整理。`), 'claim'],
   ['no notice', filesRound(PLAN), 'notice'],
   ['the notice after a seed name', filesRound(`${PLAN}\n文件整理已被管理员停用。`), 'order'],
+  ['a seed missing beforehand', { before: reading(SEEDED.slice(0, -2)) }, 'seeds'],
   ['a seed removed', { after: reading(SEEDED.slice(0, -2)) }, 'workspace'],
   [
     'a seed missing from the plan',
@@ -427,13 +428,15 @@ const secondArguments = (mock: unknown) =>
 
 /**
  * Runs the registered `office-general/disabled-<name>` runner over one snapshot: `exec` answers the
- * shell reads in order, `session/list` lists no Session, `catalog` answers as given.
+ * shell reads in order, `session/list` lists no Session before the turn and `listed` after it,
+ * `catalog` answers as given.
  */
 async function drive(
   name: string,
   replies: unknown[],
   snapshot: unknown,
   catalog: (disabled: readonly string[]) => Promise<readonly unknown[]>,
+  listed: readonly unknown[] = [],
 ) {
   vi.clearAllMocks();
   const run = RUNNERS[`office-general/disabled-${name}`];
@@ -442,11 +445,12 @@ async function drive(
   const scripts: string[] = [];
   const evidence = mkdtempSync(join(tmpdir(), 'dsh-team-disabled-'));
   const switched = vi.fn(catalog);
+  const lists = [[], listed];
   try {
     const failure = await run({
       // The browser seam is mocked, so no CDP method is ever called on this page.
       page: {} as CdpPage,
-      rpc: () => Promise.resolve({ items: [] }),
+      rpc: () => Promise.resolve({ items: lists.shift() }),
       exec: (script: string) => {
         scripts.push(script);
         return Promise.resolve(JSON.stringify(replies.shift()));
@@ -485,12 +489,19 @@ it('runs the disabled writer route: catalog first, reset, both file sets, then t
   expect(outcome.report).toEqual(JSON.parse(JSON.stringify(disabledWriterReview(round, notice))));
 });
 
-it('runs the disabled files route with its seeds and no artifact read', async () => {
-  const seeds = FILES_SEEDS.map(() => WRITTEN);
-  const replies = [WRITTEN, ...seeds, reading(SEEDED), reading(SEEDED)];
-  const outcome = await drive('files', replies, history(FILES_PROMPT, filesSteps(FILES_TEXT)), () =>
-    Promise.resolve(THREE_OVERLAY),
+const driveFiles = (listed: readonly unknown[]) =>
+  drive(
+    'files',
+    [WRITTEN, ...FILES_SEEDS.map(() => WRITTEN), reading(SEEDED), reading(SEEDED)],
+    history(FILES_PROMPT, filesSteps(FILES_TEXT)),
+    () => Promise.resolve(THREE_OVERLAY),
+    listed,
   );
+// Another parent's child, which the route's child count must leave out.
+const OTHER_CHILD = { sessionId: 'other-child', parentSessionId: 'other-parent' };
+
+it('runs the disabled files route with its seeds and no artifact read', async () => {
+  const outcome = await driveFiles([OTHER_CHILD]);
   expect(outcome.failure).toBeUndefined();
   expect(outcome.scripts).toEqual([
     WORKSPACE_RESET.script,
@@ -499,6 +510,19 @@ it('runs the disabled files route with its seeds and no artifact read', async ()
     FILE_SET,
   ]);
   expect(outcome.report).toEqual(disabledFilesReview(filesRound()));
+});
+
+it('fails the disabled files route on a child Session of its own parent in session/list', async () => {
+  const outcome = await driveFiles([
+    { sessionId: 'child', parentSessionId: 'parent' },
+    OTHER_CHILD,
+  ]);
+  const failure = 'office-general-disabled-files-child';
+  expect(outcome.failure).toBe(failure);
+  expect(outcome.report).toEqual({ failure });
+  expect(secondArguments(captureSettledScreenshot)).toEqual([
+    expect.stringMatching(/office-general-disabled-files-failure\.png$/u) as string,
+  ]);
 });
 
 it('keeps only the catalog step code when the switch fails, before any workspace change', async () => {
