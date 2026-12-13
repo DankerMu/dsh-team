@@ -254,11 +254,12 @@ export async function collectComposition(
   employeeBundleIds: readonly string[] = [],
 ): Promise<ManagedComposition> {
   let sequence = 0;
-  return readManagedComposition(
+  const { composition } = await readManagedComposition(
     (script) => Promise.resolve(execScript(lifecycle, `${name}-${String(sequence++)}`, script)),
     bundleIds,
     employeeBundleIds,
   );
+  return composition;
 }
 
 /** A written overlay and the registries it was generated from, which also set the start's env. */

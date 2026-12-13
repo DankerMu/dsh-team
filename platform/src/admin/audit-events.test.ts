@@ -78,7 +78,7 @@ it('accepts safe boundary values and preserves an explicitly empty email filter'
   });
 });
 
-const DETAILS_CASES: readonly [string, { reason?: string; code?: string }][] = [
+const DETAILS_CASES: readonly [string, { reason?: string; code?: string; agent?: string }][] = [
   ['null', {}],
   ['[]', {}],
   ['"private-content"', {}],
@@ -91,6 +91,8 @@ const DETAILS_CASES: readonly [string, { reason?: string; code?: string }][] = [
     '{"code":"profile-incompatible","password":"private-content"}',
     { code: 'profile-incompatible' },
   ],
+  // Shape only: an id outside the current agent manifest stays readable.
+  ['{"agent":"office-retired","password":"private-content"}', { agent: 'office-retired' }],
 ];
 it.each(DETAILS_CASES)(
   'publishes only a validated stop reason or failure code from stored details %s',
@@ -119,6 +121,8 @@ it.each([
   '{"code":"private-content"}',
   '{"code":null}',
   '{"code":["profile-incompatible"]}',
+  '{"agent":"private-content "}',
+  '{"agent":null}',
   'storage',
 ])('fails safely for corrupt audit details or storage: %s', async (details) => {
   await withApp(async (app, database, lines) => {

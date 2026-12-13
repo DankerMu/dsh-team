@@ -838,6 +838,7 @@ it('delivers saved sources, probe, web switch and forced-off office rows to the 
           ],
         },
       ],
+      clearedDefault: null,
     }),
   );
 

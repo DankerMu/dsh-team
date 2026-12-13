@@ -58,6 +58,7 @@ import {
 } from './creation-attempt.ts';
 import type { CreationAttempt } from './creation-attempt.ts';
 import { recordProfileIncompatible } from './start-failure.ts';
+import { recordClearedDefault } from './start-default.ts';
 import { isRegistryEnvironmentName } from './registry-environment.ts';
 import { catalogInput } from './start-catalog.ts';
 
@@ -65,21 +66,29 @@ import { catalogInput } from './start-catalog.ts';
 const START_TIMEOUT_MS = 60_000;
 const CLEANUP_TIMEOUT_MS = 10_000;
 
-/** A profile rejection is persisted before any network/container exists; the failure is rethrown. */
+/**
+ * A profile rejection is persisted before any network/container exists; the failure is rethrown.
+ * A personal default the helper cleared is audited once the helper is gone, before any network.
+ */
 async function composition(
   input: StartUserContainerInput,
   user: Record<string, unknown>,
   helper: Omit<Parameters<typeof runHomeHelper>[0], 'role'>,
-  { bundleIds, employeeBundleIds }: ReturnType<typeof catalogInput>,
+  { bundleIds, employeeBundleIds, overlay }: ReturnType<typeof catalogInput>,
+  setStage: (stage: string) => void,
 ): Promise<ManagedComposition> {
+  const disabled = overlay.agentStates.filter(({ enabled }) => !enabled).map(({ id }) => id);
   const rejected = { incompatible: false };
+  let read: Awaited<ReturnType<typeof readManagedComposition>>;
   try {
     // The helper reports only closed categories, so the rejection is observed inside it.
-    return await runHomeHelper({ ...helper, role: 'managed-composition' }, (execute) =>
-      readManagedComposition(execute, bundleIds, employeeBundleIds).catch((error: unknown) => {
-        rejected.incompatible = error instanceof ProfileIncompatibleError;
-        throw error;
-      }),
+    read = await runHomeHelper({ ...helper, role: 'managed-composition' }, (execute) =>
+      readManagedComposition(execute, bundleIds, employeeBundleIds, disabled).catch(
+        (error: unknown) => {
+          rejected.incompatible = error instanceof ProfileIncompatibleError;
+          throw error;
+        },
+      ),
     );
   } catch (error) {
     if (rejected.incompatible) {
@@ -91,6 +100,8 @@ async function composition(
     }
     throw error;
   }
+  recordClearedDefault(input, user, read.clearedDefault, setStage);
+  return read.composition;
 }
 
 function validateModelEnvironment(name: string, key: string): void {
@@ -713,7 +724,7 @@ export async function startUserContainer(
     const volumes = await ensureUserVolumes(client, userId);
     stage = 'managed composition';
     const helper = { client, cleanupClient, userId, home: volumes.home, imageId: image, seccomp };
-    const observed = await composition(input, user, helper, catalog);
+    const observed = await composition(input, user, helper, catalog, (next) => (stage = next));
     stage = 'network allocation';
     const cleanup = cleanupClient;
     network = await allocate(userId, () =>

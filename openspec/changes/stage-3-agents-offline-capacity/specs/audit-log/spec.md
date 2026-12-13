@@ -123,7 +123,7 @@
 #### Scenario: 个人默认清除细节经HTTP如实返回
 
 - **WHEN** 管理员查询 `eventType=instance.agent-default-cleared`
-- **THEN** 每项 details 恰为 `{"agent":…}`，值为专业 Agent 标识；存储中非法的细节导致安全500且不回显原文
+- **THEN** 每项 details 恰为 `{"agent":…}`，值为写入时经清单校验的专业 Agent 标识；存储中形状非法的细节（不是 kebab-case 字符串）导致安全500且不回显原文；镜像升级后已不在清单中的历史标识照常返回
 
 #### Scenario: 被删除账号的记录经HTTP返回脱敏邮箱
 

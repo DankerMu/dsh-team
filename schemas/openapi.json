@@ -1433,6 +1433,9 @@
                                 "enum": [
                                   "profile-incompatible"
                                 ]
+                              },
+                              "agent": {
+                                "type": "string"
                               }
                             }
                           }

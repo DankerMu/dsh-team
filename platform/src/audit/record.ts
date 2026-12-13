@@ -1,5 +1,6 @@
 import type { DatabaseHandle } from '../db/index.ts';
 import { hasBoundedEmailLength } from '../db/index.ts';
+import { readAgentManifest } from '../plugin-catalog/index.ts';
 
 interface AuditEvent {
   readonly type: string;
@@ -17,6 +18,7 @@ const INSERT_AUDIT =
 const UNKNOWN_EVENT_TYPE = 'Unknown audit event type';
 const INVALID_STOP_REASON = 'Invalid audit details field "reason"';
 const INVALID_FAILURE_CODE = 'Invalid audit details field "code"';
+const INVALID_AGENT = 'Invalid audit details field "agent"';
 
 const STOP_REASONS: Record<string, true> = {
   idle: true,
@@ -65,6 +67,21 @@ const FAILURE_CODE: DetailField = {
   missing: INVALID_FAILURE_CODE,
 };
 
+/** A specialist the administrator can disable; written only when its personal default is cleared. */
+const AGENT: DetailField = {
+  name: 'agent',
+  required: true,
+  validate: (value) => {
+    if (
+      typeof value !== 'string' ||
+      !readAgentManifest().agents.some(({ id, disableable }) => disableable && id === value)
+    )
+      throw new Error(INVALID_AGENT);
+    return value;
+  },
+  missing: INVALID_AGENT,
+};
+
 const EVENT_DETAIL_FIELDS: Record<string, readonly DetailField[]> = {
   'account.registered': [],
   'login.succeeded': [],
@@ -92,6 +109,7 @@ const EVENT_DETAIL_FIELDS: Record<string, readonly DetailField[]> = {
   'instance.ready': [],
   'instance.stopped': [STOP_REASON],
   'instance.start-failed': [FAILURE_CODE],
+  'instance.agent-default-cleared': [AGENT],
 };
 
 function projectDetails(type: string, details: Record<string, unknown> | undefined): string {
