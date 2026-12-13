@@ -13,6 +13,7 @@ it.each([
   'plugins',
   'knowledge-base',
   'office',
+  'agents',
 ] as const)('offers implemented pages with only %s active', (page) => {
   const { view } = renderAccountPage(<AdminNavigation page={page} />, '/_platform/admin');
 
@@ -28,6 +29,7 @@ it.each([
     HTMLAnchorElement,
   );
   const office = element(view, 'a[href="/_platform/admin/office"]', HTMLAnchorElement);
+  const agents = element(view, 'a[href="/_platform/admin/agents"]', HTMLAnchorElement);
   expect(accounts.getAttribute('aria-current')).toBe(page === 'accounts' ? 'page' : null);
   expect(instances.getAttribute('aria-current')).toBe(page === 'instances' ? 'page' : null);
   expect(audit.getAttribute('aria-current')).toBe(page === 'audit' ? 'page' : null);
@@ -38,6 +40,7 @@ it.each([
     page === 'knowledge-base' ? 'page' : null,
   );
   expect(office.getAttribute('aria-current')).toBe(page === 'office' ? 'page' : null);
+  expect(agents.getAttribute('aria-current')).toBe(page === 'agents' ? 'page' : null);
   expect([...view.querySelectorAll('a')].map((link) => link.textContent)).toEqual([
     '账号管理',
     '实例管理',
@@ -47,6 +50,7 @@ it.each([
     '插件目录',
     '知识库',
     'Office',
+    'Agent 目录',
     '账号设置',
     '返回工作台',
   ]);

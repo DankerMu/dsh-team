@@ -20,6 +20,7 @@ const EVENT_NAMES: Record<string, string> = {
   'ragflow-config.updated': '修改知识库连接',
   'retrieval-config.updated': '修改检索参数',
   'document-server-config.updated': '修改 Office 配置',
+  'agent-catalog.updated': '修改 Agent 目录',
   'instance.restarted': '重启实例',
   'instance.config-reset': '重置实例配置',
   'instance.created': '创建实例',
