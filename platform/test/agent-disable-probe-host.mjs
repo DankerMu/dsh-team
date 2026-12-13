@@ -191,6 +191,8 @@ const fullPage = ({ hasMore, records }) => ({
   hasMore,
   records: records.map(({ event: { seq, type, data } }) => ({ seq, type, data })),
 });
+// 17.1 (#809): an a-step given `full: true` keeps its evidence pages whole; without it, compact.
+const pageOf = (step) => (step?.full === true ? fullPage : compactPage);
 const count = (page, type) =>
   page.measured?.records?.filter((row) => row.type === type).length ?? 0;
 
@@ -268,7 +270,7 @@ const locate = (paths) =>
   );
 
 const STEPS = {
-  async a1(rpc) {
+  async a1(rpc, step) {
     const out = stepFile('a1');
     const created = await create(rpc, 'office-event');
     out('created', observe(created));
@@ -287,24 +289,24 @@ const STEPS = {
       out('page', { failed: `a1 ${label} prompt: ${why}` });
       return out.skip(['projections'], 'a1 did not complete two turns');
     }
-    const { projections, page } = await history(rpc, sessionId);
+    const { projections, page } = await history(rpc, sessionId, pageOf(step));
     out('page', page);
     out('projections', projections);
   },
-  async a2(rpc) {
+  async a2(rpc, step) {
     const out = stepFile('a2');
     const sessionId = sessionOf();
     const fields = ['pageBefore', 'prompt', 'pageAfter', 'projections'];
     if (sessionId === undefined) return out.skip(fields, 'a1 created no Session');
-    out('pageBefore', (await history(rpc, sessionId)).page);
+    out('pageBefore', (await history(rpc, sessionId, pageOf(step))).page);
     out('prompt', outcome(await prompt(rpc, sessionId, 'agent-disable-probe a2 disabled')));
     // Lets any turn the prompt might have started reach the log before it is read again.
     await sleep(3000);
-    const after = await history(rpc, sessionId);
+    const after = await history(rpc, sessionId, pageOf(step));
     out('pageAfter', after.page);
     out('projections', after.projections);
   },
-  async a3(rpc) {
+  async a3(rpc, step) {
     const out = stepFile('a3');
     const sessionId = sessionOf();
     if (sessionId === undefined)
@@ -312,7 +314,7 @@ const STEPS = {
     const mark = adapterEntries().length;
     const [answer, ended] = await turn(rpc, sessionId, 'agent-disable-probe a3 re-enabled', 3);
     out('prompt', outcome(answer));
-    const { projections, page } = await history(rpc, sessionId);
+    const { projections, page } = await history(rpc, sessionId, pageOf(step));
     out('page', answer.ok !== true || ended ? page : { failed: 'a3 turn did not end within 15s' });
     out('projections', projections);
     const refused = na('a3 prompt refused');
