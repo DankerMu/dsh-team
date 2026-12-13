@@ -51,6 +51,7 @@ function completeObservation(overrides: Record<string, unknown> = {}): string {
     entries: [ROOT_PRESET],
     localePatch: CANONICAL_LOCALE_PATCH,
     bundles: [],
+    clearedDefault: null,
     ...overrides,
   });
 }
@@ -213,9 +214,8 @@ describe('readManagedComposition', () => {
     const [bytes = Buffer.alloc(0)] = output;
     expect(bytes.length).toBeGreaterThan(3 * 16 * 1024);
     expect(result).toEqual({
-      presets: [PERSONA_PRESET],
-      localePatch: ZH_LOCALE_PATCH,
-      bundles: [],
+      composition: { presets: [PERSONA_PRESET], localePatch: ZH_LOCALE_PATCH, bundles: [] },
+      clearedDefault: null,
     });
     expect(bytes.findIndex((byte) => byte > 0x7f)).toBe(-1);
   });
@@ -247,6 +247,58 @@ describe('readManagedComposition', () => {
       /^if \(profile\.skippedBundles\.length > 0\) \{\n\s*process\.stdout\.write\('\{"profileIncompatible":true\}'\);\n\s*\} else \{/,
     );
     expect(script).not.toContain('process.exit(0)');
+    // The personal default is cleared only on the compatible branch, after the composition is
+    // complete and before its output.
+    const clear = script.indexOf('clearDisabledDefault(require)');
+    expect(clear).toBeGreaterThan(script.indexOf('const bundles = BUNDLE_IDS.map('));
+    expect(clear).toBeLessThan(script.indexOf('process.stdout.write(JSON.stringify({'));
+    expect(script.indexOf('const clearedDefault =')).toBe(
+      script.lastIndexOf('const clearedDefault ='),
+    );
+  });
+
+  it.each([
+    [[], 'const DISABLED_AGENTS = [];'],
+    [['office-data', 'office-slides'], 'const DISABLED_AGENTS = ["office-data","office-slides"];'],
+  ])('embeds the disabled agent list %j in the script', async (disabled, line) => {
+    const scripts: string[] = [];
+    await readManagedComposition(
+      (script) => {
+        scripts.push(script);
+        return Promise.resolve(completeObservation());
+      },
+      [],
+      [],
+      disabled,
+    );
+
+    expect(scripts[0]).toContain(line);
+  });
+
+  it('returns the cleared default beside the composition', async () => {
+    const result = await readManagedComposition(
+      () => Promise.resolve(completeObservation({ clearedDefault: 'office-slides' })),
+      [],
+      [],
+      ['office-data', 'office-slides'],
+    );
+
+    expect(result).toEqual({
+      composition: { presets: [ROOT_PRESET], localePatch: CANONICAL_LOCALE_PATCH, bundles: [] },
+      clearedDefault: 'office-slides',
+    });
+  });
+
+  it.each([
+    ['a missing clearedDefault', completeObservation({ clearedDefault: undefined })],
+    ['an agent that is not disabled', completeObservation({ clearedDefault: 'office-data' })],
+    ['an empty agent', completeObservation({ clearedDefault: '' })],
+    ['a non-string agent', completeObservation({ clearedDefault: 7 })],
+    ['a list of agents', completeObservation({ clearedDefault: ['office-slides'] })],
+  ])('rejects %s', async (_label, raw) => {
+    await expect(
+      readManagedComposition(() => Promise.resolve(raw), [], [], ['office-slides']),
+    ).rejects.toThrow(INVALID);
   });
 
   it.each([
@@ -368,7 +420,7 @@ describe('readManagedComposition', () => {
       ],
     });
 
-    const composition: ManagedComposition = await readManagedComposition(
+    const { composition }: { composition: ManagedComposition } = await readManagedComposition(
       () => Promise.resolve(observation),
       [],
     );
@@ -409,7 +461,7 @@ describe('readManagedComposition', () => {
   ])(
     'projects a requested %s bundle with its canonical patch unchanged',
     async (_label, observed, present) => {
-      const composition = await readManagedComposition(
+      const { composition } = await readManagedComposition(
         () => Promise.resolve(bundleObservation(observed)),
         ['office-agents'],
       );
@@ -420,7 +472,7 @@ describe('readManagedComposition', () => {
   );
 
   it('reports an empty canonical patch as absent', async () => {
-    const composition = await readManagedComposition(
+    const { composition } = await readManagedComposition(
       () => Promise.resolve(bundleObservation([], [])),
       ['office-agents'],
     );
@@ -450,7 +502,7 @@ describe('readManagedComposition', () => {
   });
 
   it('projects a partially present employee bundle with its canonical patch instead of rejecting it', async () => {
-    const composition = await readManagedComposition(
+    const { composition } = await readManagedComposition(
       () => Promise.resolve(bundleObservation([officePreset('office-general')])),
       [],
       ['office-agents'],
@@ -485,7 +537,7 @@ describe('readManagedComposition', () => {
       ],
     });
 
-    const composition = await readManagedComposition(
+    const { composition } = await readManagedComposition(
       (script) => {
         scripts.push(script);
         return Promise.resolve(observed);

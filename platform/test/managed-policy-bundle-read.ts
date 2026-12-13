@@ -70,7 +70,7 @@ function hasSkillDirExpression(entry: unknown): boolean {
 }
 
 async function proveOfficeRead(run: Run, prefix: string): Promise<void> {
-  const composition = await readManagedComposition(
+  const { composition } = await readManagedComposition(
     (script) => Promise.resolve(run(`${prefix}-bundle-read`, script)),
     [OFFICE_ID],
   );
@@ -102,7 +102,7 @@ async function proveOfficeRead(run: Run, prefix: string): Promise<void> {
  * as a loader expression. A forced state can therefore re-insert or disable it at boot.
  */
 async function proveSidebarRead(run: Run, prefix: string): Promise<void> {
-  const composition = await readManagedComposition(
+  const { composition } = await readManagedComposition(
     (script) => Promise.resolve(run(`${prefix}-sidebar-read`, script)),
     [SIDEBAR_ID],
   );

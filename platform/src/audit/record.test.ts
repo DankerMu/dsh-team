@@ -34,7 +34,13 @@ const CLOSED_EVENT_TYPES = [
   'instance.ready',
   'instance.stopped',
   'instance.start-failed',
+  'instance.agent-default-cleared',
 ] as const;
+// Events whose closed detail field is required, with one valid value each.
+const REQUIRED_DETAILS: Partial<Record<string, Record<string, string>>> = {
+  'instance.stopped': { reason: 'idle' },
+  'instance.agent-default-cleared': { agent: 'office-slides' },
+};
 
 const UNKNOWN_EVENT_TYPES = ['session.message', 'toString', 'constructor', '__proto__'] as const;
 const STOP_REASONS = ['idle', 'admin', 'disabled', 'error'] as const;
@@ -73,6 +79,12 @@ const INHERITED_REASON_DETAILS = Object.create({ reason: 'idle' }) as Record<str
 // Object.create is typed as returning any; this object has no own "code".
 const INHERITED_CODE_DETAILS = Object.create({ code: 'other' }) as Record<string, unknown>;
 const INVALID_CODE_SENTINEL = 'profile-incompatible-SENTINEL';
+// Object.create is typed as returning any; this object has no own "agent".
+const INHERITED_AGENT_DETAILS = Object.create({ agent: 'office-slides' }) as Record<
+  string,
+  unknown
+>;
+const INVALID_AGENT_SENTINEL = 'office-retired-SENTINEL';
 
 const THROWING_TOJSON_EXTRA = {
   content: {
@@ -185,13 +197,14 @@ describe('recordAuditEvent', () => {
   it.each(CLOSED_EVENT_TYPES)(
     'persists %s metadata, NULL omissions, and projected details',
     (type) => {
-      const projected = type === 'instance.stopped' ? '{"reason":"idle"}' : '{}';
-      const details = type === 'instance.stopped' ? { reason: 'idle', ...SECRETS } : SECRETS;
+      const required = REQUIRED_DETAILS[type];
+      const projected = JSON.stringify(required ?? {});
+      const details = { ...required, ...SECRETS };
       recordAuditEvent(db, { type, createdAt: 1_700_000_001_000, ...METADATA, details });
       recordAuditEvent(db, {
         type,
         createdAt: 1_700_000_002_000,
-        ...(type === 'instance.stopped' ? { details: { reason: 'idle' } } : {}),
+        ...(required === undefined ? {} : { details: required }),
       });
       expect(db.prepare(SELECT_AUDIT).all()).toEqual([
         expectedRow(type, 1_700_000_001_000, projected, METADATA),
@@ -324,6 +337,48 @@ describe('recordAuditEvent', () => {
     };
     expect(rejectedMessage(db, event, ['profile-incompatible'])).toContain('reason');
   });
+
+  it('keeps only the agent of instance.agent-default-cleared and drops every extra field', () => {
+    recordAuditEvent(db, {
+      type: 'instance.agent-default-cleared',
+      createdAt: 1_700_000_016_000,
+      ...METADATA,
+      details: { agent: 'office-data', reason: 'idle', code: 'profile-incompatible', ...SECRETS },
+    });
+    expect(db.prepare(SELECT_AUDIT).all()).toEqual([
+      expectedRow(
+        'instance.agent-default-cleared',
+        1_700_000_016_000,
+        '{"agent":"office-data"}',
+        METADATA,
+      ),
+    ]);
+  });
+
+  it.each([
+    ['omitted details', undefined],
+    ['empty object', {}],
+    ['inherited agent', INHERITED_AGENT_DETAILS],
+    ['agent outside the manifest', { agent: INVALID_AGENT_SENTINEL }],
+    ['non-disableable office-general', { agent: 'office-general' }],
+    ['null agent', { agent: null }],
+    ['number agent', { agent: 7 }],
+    ['array agent', { agent: ['office-slides'] }],
+    ['toJSON agent', { agent: { toJSON: () => 'office-slides' } }],
+  ])(
+    'rejects instance.agent-default-cleared with %s without a row or echoing input',
+    (_label, details) => {
+      const event: AuditInput = {
+        type: 'instance.agent-default-cleared',
+        createdAt: 1_700_000_017_000,
+        ...METADATA,
+        ...(details === undefined ? {} : { details }),
+      };
+      expect(
+        rejectedMessage(db, event, [INVALID_AGENT_SENTINEL, 'office-general', 'office-slides']),
+      ).toBe('Invalid audit details field "agent"');
+    },
+  );
 
   it('propagates a database write failure and inserts no row', () => {
     db.exec(

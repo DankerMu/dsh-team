@@ -57,6 +57,7 @@ const WITH_OFFICE_BUNDLE = JSON.stringify({
       ],
     },
   ],
+  clearedDefault: null,
 });
 const SLIDES_DISABLED = { id: 'preset-office-slides', disabled: true };
 

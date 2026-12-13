@@ -7,6 +7,7 @@ import {
 } from '../audit/index.ts';
 import type { InstanceStopReason } from '../audit/index.ts';
 import type { DatabaseHandle } from '../db/index.ts';
+import { KEBAB_ID } from '../plugin-catalog/index.ts';
 import { ERROR_SCHEMA } from './config-route.ts';
 
 type AuditQuery = Parameters<typeof queryAuditEvents>[1];
@@ -44,6 +45,7 @@ const ITEM_SCHEMA = {
       properties: {
         reason: { type: 'string', enum: ['idle', 'admin', 'disabled', 'error'] },
         code: { type: 'string', enum: [PROFILE_INCOMPATIBLE] },
+        agent: { type: 'string' },
       },
     },
   },
@@ -51,7 +53,11 @@ const ITEM_SCHEMA = {
 const TIME_SCHEMA = { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER } as const;
 
 function projectDetails(value: unknown) {
-  const projected: { reason?: InstanceStopReason; code?: typeof PROFILE_INCOMPATIBLE } = {};
+  const projected: {
+    reason?: InstanceStopReason;
+    code?: typeof PROFILE_INCOMPATIBLE;
+    agent?: string;
+  } = {};
   if (typeof value !== 'object' || value === null) return projected;
   if ('reason' in value) {
     validateStopReason(value.reason);
@@ -60,6 +66,12 @@ function projectDetails(value: unknown) {
   if ('code' in value) {
     validateFailureCode(value.code);
     projected.code = value.code;
+  }
+  // Shape only: an agent written under an earlier manifest stays readable after an image upgrade.
+  if ('agent' in value) {
+    if (typeof value.agent !== 'string' || !KEBAB_ID.test(value.agent))
+      throw new Error('Invalid stored audit agent');
+    projected.agent = value.agent;
   }
   return projected;
 }

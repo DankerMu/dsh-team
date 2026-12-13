@@ -174,6 +174,60 @@ it('returns a safe storage failure over TCP without changing malformed audits or
   });
 });
 
+it('returns the personal default clearing detail over TCP and rejects a malformed stored agent safely', async () => {
+  await withListeningApp(async (base, app, database, lines) => {
+    const { cookie } = await administrator(app, database);
+    const target = 'cleared@example.com';
+    recordAuditEvent(database, {
+      type: 'instance.agent-default-cleared',
+      createdAt: 5000,
+      targetEmail: target,
+      target: 'user-c',
+      details: { agent: 'office-slides' },
+    });
+    // A historical id the current manifest no longer lists, as after an image upgrade.
+    database
+      .prepare(
+        "INSERT INTO audit_events (created_at, event_type, details, target_email, target) VALUES (6000, 'instance.agent-default-cleared', ?, ?, 'user-c')",
+      )
+      .run('{"agent":"office-retired"}', target);
+    const query = `${base}${PATH}?eventType=instance.agent-default-cleared`;
+    const item = { type: 'instance.agent-default-cleared', actorEmail: null, targetEmail: target };
+    const listed = await fetch(query, { headers: { cookie } });
+    expect(listed.status).toBe(200);
+    const body = (await listed.json()) as { items: Record<string, unknown>[] };
+    expect(body).toMatchObject({
+      items: [
+        { ...item, createdAt: 6000, target: 'user-c' },
+        { ...item, createdAt: 5000, target: 'user-c' },
+      ],
+    });
+    expect(body.items.map(({ details }) => details)).toEqual([
+      { agent: 'office-retired' },
+      { agent: 'office-slides' },
+    ]);
+
+    for (const stored of ['{"agent":"Private Slides SENTINEL"}', '{"agent":7}']) {
+      database
+        .prepare(
+          "UPDATE audit_events SET details=? WHERE event_type='instance.agent-default-cleared'",
+        )
+        .run(stored);
+      const before = snapshotAuthState(database).audits;
+      const response = await fetch(query, { headers: { cookie } });
+      expect(response.status).toBe(500);
+      const text = await response.text();
+      expect(JSON.parse(text)).toEqual({
+        statusCode: 500,
+        error: 'Internal Server Error',
+        message: 'Internal Server Error',
+      });
+      expect(`${text}${lines.join('')}`).not.toContain('SENTINEL');
+      expect(snapshotAuthState(database).audits).toEqual(before);
+    }
+  });
+});
+
 function responseFields(value: unknown): string[] {
   if (typeof value !== 'object' || value === null) return [];
   const entries: [string, unknown][] = Object.entries(value);
