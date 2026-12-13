@@ -218,7 +218,7 @@ export function disabledFilesReview(input: DisabledRound) {
   const code = 'office-general-disabled-files';
   assert(input.tier === YOLO, `${code}-tier`);
   const core = routeCore(input, code, [noticeOf(nameOf('office-files'))]);
-  const sha256 = seeded(input.before);
+  const sha256 = seeded(input.before, `${code}-seeds`);
   unchanged(input, `${code}-workspace`);
   const names = FILES_SOURCES.map(({ name }) => name);
   const firstSeed = firstOf(core.answer, names, `${code}-plan`);
