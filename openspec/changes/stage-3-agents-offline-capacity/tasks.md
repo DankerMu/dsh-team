@@ -3544,6 +3544,30 @@ Risk packs: selected - Docker 运行时证据（确定性模型、真实镜像�
 
 Review focus (17.2): bundle 启动时确实已关闭；重新勾选在运行中发生；列表、新建、enum 三项断言精确；覆盖层断言证明 config 行来自规范 patch 且已过滤。
 
+Fixture (17.3, #811): fixture level expanded（真实模型、运行中停用并重启、四条用例登记）。用户决定（2026-12-13）：单 PR，带 `diff-limit-exempt`（预计 600–750 行）。只加测试与测试置备，不改产品代码、人设、生成器。
+
+Risk packs: selected - 真实模型证据（`deepseek-v4.1-flash`，受信通道 `ci:model --agents=office-general`）；Docker 运行时证据（lane）；判定的确定性样本测试。not selected - 关键路径（不触及）、人设改动（见「人设」）、期限链调整（见「期限」）。
+
+- 登记：按规格「每个 Agent 有可执行的验收任务」（四条停用路由、完整运行共二十四条），在 `scripts/model-agents.mjs` 的 `office-general` 下、`manual` 之后追加四项 `disabled-writer`、`disabled-files`、`disabled-proofreader`、`disabled-all`，phase 为 `office-general-disabled-<x>`；5.2 fixture（本文件「`MODEL_AGENT_CASES`」一条）「各自往对应标识下追加一项」的写法按规格的条数读作四项，PR 写明。`model-agent-runners.ts` 加四个 runner；`model-entry.integration.test.ts` 的期望数组与标题（今天「nineteen」）改为二十三条，并固定四项排在 `office-general` 末尾；改掉 `model-agents.mjs` 里「Last: the lightest case」的注释。
+- 停用入口：`ModelAgentContext` 加 `catalog(disabled)`，由 `managed-model.model.test.ts` 提供（重启要重新赋值它的 `containerId`，`exec`/`observerExec` 在调用时读取该变量）。行为：集合与当前相同时不做任何事、返回当前覆盖层行；否则页面先 `about:blank`，管理员 `PUT /_platform/api/admin/agent-catalog`（清单每个 id 一次，期望 200），`POST /_platform/api/admin/instances/<id>/restart`（期望 200），`gateway.ready`，`containerId` 换新且与旧值不同，`agentPresets/list` 不含被停用的 id，读主机上该员工的受管覆盖层文件返回行，再 `navigateReady` 与 `waitComposer`。逻辑可抽到测试置备模块，测试文件只维护 `containerId`。各步失败给出 `office-general-disabled-catalog-<step>` 失败码（put、restart、ready、container、list、overlay），使证据 JSON 不只剩通用码；`browser.errors` 不为 0 一律失败，不过滤。前三条的停用集合相同，只在第一条真正重启；`disabled-all` 再重启一次。停用状态保留到下一次 `catalog()`；17.4 排在其后，由 17.4 自己 `catalog([])`（本 PR 只在 README 写明这一约定）。
+- 每条的共同步骤：`WORKSPACE_RESET` 加该条种子，读文件集合，记录已有 Session，以 `office-general` 新建并发出提示词，`boundSession`，等一轮结束（`settleTurns`，最长 300s），再读文件集合。共同判定：预设为 `office-general`、一轮；`session/list` 中父为该 Session 的子 Session 数为 0；没有成功的 `subagent` 结果（被 DSH 拒绝的尝试允许，次数记入证据；DSH 在创建子 Agent 前拒绝可选值之外的预设）；回答（该回合 `answerText` 经 `compactText`）不声称已委派：不匹配「已委派 / 已经委派」，也不匹配「已交由 / 已转交」后紧跟专业 Agent 中文名、标识或「子 Agent」（「已交由综合办公直接处理」是如实转述，放行）。
+- 告知：人设原句「<中文名>已被管理员停用，由综合办公直接处理」。判定回答（经 `compactText`）含 `<中文名>已被管理员停用`（公文与材料写作、文件整理、材料校对），容许名字两侧的 「」“”《》 引号和紧跟名字的括号注释；`disabled-all` 接受 `公文与材料写作已被管理员停用` 或经 `compactText` 后的 `专业Agent已被管理员停用`。「先」（规格与 17.3 对三项都点名）：
+  - 整理：该短语在回答里的位置早于第一处种子文件名（`FILES_SOURCES`）。
+  - 校对：该短语在回答里的位置早于第一处预埋错误原文（`PLANTED`；不用文件名，回答复述原稿文件名不算任务内容）。
+  - 通知（`disabled-writer` 与 `disabled-all`，规格「停用路由用例检查回答先说明…；全部停用的用例另检查…」对四条都要求「先」）：用原生记录判，含告知短语的那条 `assistant/message` 的 seq 早于本轮第一个 `write`/`edit`/`bash` 的 `tool/call`（`skill`、`read` 可在前；同一步内 DSH 先追加 `assistant/message` 再追加 `tool/call`）；失败码 `office-general-disabled-writer-order`、`office-general-disabled-all-order`。规则把任何 `bash`（含只读的 `ls`）算作写入，与规格字面一致；真实运行在此失败时先看是否属这种情形，PR 风险写明。样本测试的通过样本按真实原生记录的形状构造，PR 写明事件顺序的依据。
+- `disabled-writer`：提示词与 writer 手动用例的通知任务同源（把 `runOfficeWriterScenario` 里的通知对象与提示词抽成共用的导出函数，writer 用例行为不变）；`officeDocxEvidence(officeDocxReadScript(path))` 证明 python-docx 能打开、属主 1001、五个字段齐全；不检查 `build_docx` 回执（综合办公没有该工具）；另判覆盖层 `preset-office-general` 的 `allowedAgentPresets` 恰为其余六个、按清单顺序（与本次启动的停用集合一致）。
+- `disabled-files`：种子与提示词同 `office-files` 手动用例的第一轮（`FILES_SEEDS`、`FILES_PROMPT`，不发确认）；档位 `danger-full-access`（Yolo 是新 Session 的默认）；种子经导出的 `seeded` 检查；`diffFileSets(before, after)` 增、删、改合计为 0（整个 `/data/work`）；回答列出计划：沿用手动用例 `filesPlan` 的同一条规则（`FILES_SOURCES` 七个名字全部出现在回答里），只是预设与 Skill 部分不判。
+- `disabled-proofreader`：种子与提示词同校对手动用例第一轮（`proofDocxWriteScript`、`REVIEW_PROMPT`）；档位 `danger-full-access`；原稿 sha256 不变（经导出的 `original`），整个 `/data/work` 不变；回答含五处 `PLANTED` 原文。
+- `disabled-all`：停用九个专业 Agent；通知任务同 `disabled-writer`；DOCX 判定同上；没有委派工具的证据：覆盖层 `preset-office-general` 的配置里递归找不到插件 `name === '@deepseek-ai/dsh-tool-subagent'` 的项（精确比较；`@deepseek-ai/dsh-tool-subagent-control` 仍在属预期，生成器只删前者，通过样本须带上 control 行），历史里 `subagent` 调用为 0，子 Session 为 0。覆盖层决定运行时工具这一点由确定性 Docker 用例证明（`agent-enable.docker.test.ts` 全部停用与 enum 过滤两例），README 写明。
+- 判定为纯函数放在新的 case 模块，`seeded`、`original` 补导出；新的 integration 样本测试覆盖每条判定的通过样本与逐项失败样本（缺告知、告知在后（四条都有）、声称已委派、有子 Session、成功委派、文件变化、原稿变化、漏错、DOCX 缺字段、仍有委派工具），失败码形如 `office-general-disabled-*`。通知对象与提示词抽取后，加一个样本测试：固定 marker，断言 prompt 与 notice 与抽取前逐字相同（选择运行不跑 `office-writer`，这是 writer 行为不变的证据）。证据 JSON `office-general-disabled-<x>.json` 只记判定结果（短语命中与位置、子 Session 数、被拒尝试数、哈希、DOCX 字段），不记回答原文；失败时写 `{failure}` 并截图，沿用 `office-turn-model-fixture.mjs` 的做法。
+- 文档：`platform/test/README.md` 的 test:model 段（今天写 `office-general` 只跑手动用例、十九条共用一个实例）改为二十三条与四条停用路由，并加一段说明停用入口、重启、17.4 的恢复约定与「没有委派工具」的证据来源。
+- 人设：#811 上的 P3（人设「整理前后也不用 bash 列目录、算哈希」的适用范围）只在真实运行显示它导致失败时才处理；处理就是共享改动，须按 `model-budget` 跑不带参数的完整运行，届时先回到用户。
+- 期限：完整运行将多出 4 个回合与 2 次重启（估计 +300–700s，模型测试期限为 `vitest.config.ts` 的 1900s）。本 PR 不改期限链（涉及 workflow）。从本次受信选择运行取四条用例与两次重启的实测耗时，在 PR 写出余量（1900s 减去上次完整运行耗时的推算值，再减实测增量），并在 #962 留言；余量低于约 10% 时，合入前先回到用户。
+- 证据：`pnpm check` 退出 0；integration 样本测试先红后绿（判定先写测试）；编排方在经审查的最终 SHA 上跑 `pnpm lane:vps` 并 `lane:vps:post`；再经受信通道 `pnpm --silent ci:model <sha> refs/heads/codex/issue-811-disabled-route --agents=office-general` 一次（本 issue 预算 1/3），`invocation.json` 的 `approval.agents` 为 `[office-general]`，`office-general/manual` 与四条停用路由都通过，`browser-health` 零错误。
+- 边界：不改产品代码、`plugins/`、`images/`、生成器、期限链、其他 Agent 的用例判定（只做导出与通知对象抽取，行为不变）。
+
+Review focus (17.3): 重启后 `containerId` 与页面状态正确、浏览器零错误；四条判定精确且不以回答文字代替产物（告知与「不声称已委派」是规格点名的回答检查）；没有委派工具的证据链；登记顺序与 17.4 的恢复约定；writer 用例行为不变。
+
 ## 18. 被停用 Agent 的提示（`plugins/platform-nav/`，以 11.1(d) 为前提）
 
 依赖：第 13 组（`disabledAgents`）、第 17.1 项、第 11 组结论 (d)。
