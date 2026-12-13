@@ -3472,6 +3472,27 @@ Risk packs: selected - Docker 运行时证据（确定性模型、真实镜像�
 
 Review focus (17.1): 三次启动共用家目录且每次重新生成覆盖层；被拒后确实没有新回合、没有改选、适配器没被调用；重新启用后同一 Session 继续；断言精确且能区分「被拒」与「静默继续」；11.1 探针行为不变。
 
+Fixture (17.2, #810): fixture level expanded（运行中重新勾选员工自选 bundle 时的组合；只加测试，不改产品代码）。11.1(e) 的暂停条件已由用户决定解除（2026-12-11：覆盖层始终整行替换 `preset-office-general` 的 `config`，第 13 组已实现），本用例按新做法断言。
+
+Risk packs: selected - Docker 运行时证据（确定性模型、真实镜像、合入后的生成器与存储投影、真实读取器）。not selected - 中文提示（第 18 组）、真实模型、关键路径。
+
+- 位置：`platform/test/agent-enable.docker.test.ts` 新增一个 `it`，沿用 #806 用例 (c) 的做法：启动前用其关 bundle 的做法把 `@dsh-team/office-agents` 从 profile 的 `dsh.profile.bundles` 去掉（员工已关闭），存储里停用 `office-slides`，组合读取器按员工自选读出 office 规范 patch，覆盖层由 `generateManagedConfig` 生成。
+- 断言（一次启动，宿主 `session` 步骤：`bundle` 运行中重新勾选、`list`、以 `office-general` 新建、`turn`）：
+  - 生成的覆盖层含 `{ id: 'preset-office-slides', disabled: true }` 和只替换 config 的 `preset-office-general` 行（其 `tool-subagent` 的 `allowedAgentPresets` 恰为其余八个专业 Agent、按清单顺序、无 `agentPreset`）；启动时的组合里没有 `preset-office-*`（bundle 已关闭）。
+  - `pluginManager/setBundleEnabled` 成功：断言 envelope `ok: true`；`applied` 只作记录（宿主在 ECONNRESET 后会重发，第二次返回值不一定还是 `applied`，`agent-disable-probe-host.mjs:159-163`）。
+  - 重新勾选后 `agentPresets/list` 不含 `office-slides`（「演示文稿」），含 `office-general` 与其余八个专业 Agent。
+  - 以 `office-general` 新建 Session 成功，绑定 `office-general`（11.1(e) 中失败的正是这一步：bundle 自己的行带未过滤的名单；覆盖层的 config 行排在 bundle 行之后生效，见规格「Agent 启用状态经覆盖层下发」）。
+  - 一轮对话完成：宿主 `session` 步骤现在丢弃 `turn()` 的 `ended`、也不写页面（`:363-366`），以加法补写 `ended`（及 `fullPage` 的 `page`），断言 `ended === true` 且页内回答为 `SETTLED`；适配器日志中该 Session 的 `subagent` 工具 `agent_preset` 的可选值恰为其余八个专业 Agent、按清单顺序（证明运行中生效的是过滤后的整行配置）。
+  - 规范 patch 来源：`composition.bundles` 为 `[{ id: 'office-agents', present: false, … }]` 且 patch 非空（同用例 (c)）；config 行除委派名单外与规范 patch 中 general 条目的 config 经联网工具规则后的结果相同。
+  - 说明：规格场景「运行中重新勾选 bundle」承接上一场景用 `office-data`/「表格与数据分析」，任务 17.2 与 issue 用 `office-slides`/「演示文稿」，是同一条规则，本用例按任务；`agentPresets/list` 代表「预设选择器」。
+  - 证据 JSON 写到 `.run/issue810/`（`round()` 的 `issue` 参数）。
+- 这同时证明了第 13 组留给 17.2 的一点：目标不存在时被跳过的只替换 config 的行，在运行中重新勾选后生效。
+- custody 计数改为 45 个文件、160 个测试（已有文件加一个用例）。
+- 证据：`pnpm check` 退出 0；编排方在经审查的最终 SHA 上跑 `pnpm lane:vps` 并 `lane:vps:post`，新用例通过。只加测试，没有可先红的产品改动；区分力：若覆盖层的 config 行没在重新勾选后生效，新建 Session 会像 11.1(e) 一样以 `agent-preset/not-found` 失败、或 enum 含 `office-slides`，用例失败。
+- 边界：不改产品代码、生成器、宿主已有步骤的默认行为（必要时只做加法）、11.1 探针与 #806、#809 的用例。
+
+Review focus (17.2): bundle 启动时确实已关闭；重新勾选在运行中发生；列表、新建、enum 三项断言精确；覆盖层断言证明 config 行来自规范 patch 且已过滤。
+
 ## 18. 被停用 Agent 的提示（`plugins/platform-nav/`，以 11.1(d) 为前提）
 
 依赖：第 13 组（`disabledAgents`）、第 17.1 项、第 11 组结论 (d)。
