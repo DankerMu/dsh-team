@@ -13,6 +13,7 @@ import { generateManagedConfig } from '../src/managed-config/index.ts';
 import type { ManagedComposition } from '../src/managed-config/index.ts';
 import { agentStates, readAgentManifest } from '../src/plugin-catalog/index.ts';
 import { record } from './docker-cleanup.ts';
+import { answerText } from './native-history.ts';
 import {
   collectComposition,
   execScript,
@@ -47,10 +48,15 @@ const OFFICE = [
   'office-files',
   'office-knowledge',
 ];
+// The step and boot evidence files, and the adapter log's lines (every model request on this home).
+const ADAPTER_LOG = 'agent-disable-probe-adapter.jsonl';
 const READ_BACK = `import { readdirSync, readFileSync } from 'node:fs';
 const names = readdirSync('${HOME}').filter((name) => /^agent-disable-probe-(step|boot)-.+\\.json$/.test(name)).sort();
-const read = (name) => { try { return JSON.parse(readFileSync('${HOME}/' + name, 'utf8')); } catch (error) { return { unreadable: String(error) }; } };
-process.stdout.write(JSON.stringify(Object.fromEntries(names.map((name) => [name, read(name)]))).replace(/[\\u0080-\\uffff]/g, (unit) => '\\\\u' + unit.charCodeAt(0).toString(16).padStart(4, '0')));`;
+const parse = (text) => { try { return JSON.parse(text); } catch (error) { return { unreadable: String(error) }; } };
+const read = (name) => { try { return parse(readFileSync('${HOME}/' + name, 'utf8')); } catch (error) { return { unreadable: String(error) }; } };
+const adapter = () => { try { return readFileSync('${HOME}/${ADAPTER_LOG}', 'utf8').split('\\n').filter(Boolean).map(parse); } catch (error) { return error.code === 'ENOENT' ? [] : [{ unreadable: String(error) }]; } };
+const files = { ...Object.fromEntries(names.map((name) => [name, read(name)])), '${ADAPTER_LOG}': adapter() };
+process.stdout.write(JSON.stringify(files).replace(/[\\u0080-\\uffff]/g, (unit) => '\\\\u' + unit.charCodeAt(0).toString(16).padStart(4, '0')));`;
 const CLOSE_BUNDLE = `import { readFileSync, writeFileSync } from 'node:fs';
 const path = '${HOME}/profiles/web/package.json';
 const manifest = JSON.parse(readFileSync(path, 'utf8'));
@@ -112,16 +118,23 @@ const MODEL_BOUNDARY: readonly Row[] = [
 ];
 
 /**
- * One DSH boot on this run's home with the generated overlay and one `round` step; returns that
- * step's fields. The adapter's composition is read with the office bundle requested as the
- * employee's, as the orchestrator does while an agent is disabled and the bundle is `employee`.
+ * One DSH boot on this run's home with the overlay generated from `disabled` and one step (`round`
+ * unless `step.kind` names another); returns that step's fields and every read-back file. As the
+ * orchestrator does (`start-catalog.ts`), the composition reads the office bundle as the employee's
+ * only while an agent is disabled.
  */
 async function round(
   lifecycle: UserImageLifecycle,
   label: string,
   disabled: readonly string[],
   step: Row,
-): Promise<{ rows: Row[]; composition: ManagedComposition; fields: Record<string, unknown> }> {
+  issue = 'issue806',
+): Promise<{
+  rows: Row[];
+  composition: ManagedComposition;
+  fields: Record<string, unknown>;
+  files: Record<string, unknown>;
+}> {
   const prefix = `dsh-team-test-${lifecycle.runId}-ae-${label}`;
   const host = readFileSync(new URL(HOST_SOURCE, import.meta.url), 'utf8');
   execScript(
@@ -133,7 +146,7 @@ async function round(
     lifecycle,
     `${prefix}-compose`,
     [],
-    ['office-agents'],
+    disabled.length > 0 ? ['office-agents'] : [],
   );
   const network = lifecycleWebNetwork(lifecycle, `ae-${label}`);
   const rows = generatedRows(composition, webAddress(network), await storedStates(disabled));
@@ -157,7 +170,7 @@ async function round(
     failure = error instanceof Error ? error : new Error(String(error));
   }
   const files = parseJsonRecord(execScript(lifecycle, `${prefix}-read`, READ_BACK));
-  const evidence = join(process.cwd(), '.run', 'issue806');
+  const evidence = join(process.cwd(), '.run', issue);
   mkdirSync(evidence, { recursive: true });
   const report = { runId: lifecycle.runId, label, disabled, composition, files };
   writeFileSync(
@@ -166,7 +179,7 @@ async function round(
   );
   if (failure !== undefined) throw failure;
   const fields = record(record(files[`agent-disable-probe-step-${label}.json`]).fields);
-  return { rows, composition, fields };
+  return { rows, composition, fields, files };
 }
 
 /** A step field's measured value; a failed or not-applicable field fails the case with its reason. */
@@ -176,10 +189,34 @@ function measured(field: unknown): unknown {
   return value.measured;
 }
 const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
-const pageRecords = (fields: Record<string, unknown>) =>
-  list(record(measured(fields.page)).records).map(record);
+const recordsOf = (page: unknown) => list(record(measured(page)).records).map(record);
+const pageRecords = (fields: Record<string, unknown>) => recordsOf(fields.page);
 const adapterTools = (fields: Record<string, unknown>) =>
   list(record(measured(fields.adapter)).tools);
+
+// 17.1 (#809) readings of a1-a3's pages, projections, the adapter log and the generated overlay.
+const typed = (records: readonly Row[], type: string) => records.filter((row) => row.type === type);
+const kept = (records: readonly Row[]) =>
+  records.filter((row) => row.type === 'user/message' || row.type === 'turn/end');
+const kindOf = (value: unknown) =>
+  typeof value === 'object' && value !== null && 'kind' in value ? value.kind : undefined;
+const userTurns = (records: readonly Row[]) =>
+  typed(records, 'user/message').filter((row) => kindOf(record(row.data).source) === 'user');
+const answers = (records: readonly Row[]) =>
+  typed(records, 'turn/end').map((end) => answerText(records, record(end.data).turn));
+const presetOf = (field: unknown) =>
+  record(record(record(measured(field)).projections).values).agentPreset;
+const requests = (files: Record<string, unknown>, sessionId: unknown) =>
+  list(files[ADAPTER_LOG])
+    .map(record)
+    .filter((row) => row.sessionId === sessionId);
+const disabledPresets = (rows: readonly Row[]) =>
+  rows.filter((row) => typeof row.id === 'string' && row.id.startsWith('preset-') && row.disabled);
+const disabledAgents = (rows: readonly Row[]) =>
+  rows
+    .flatMap((row) => list(row.insert).map(record))
+    .filter((entry) => entry.id === 'platform-nav')
+    .map((entry) => record(entry.config).disabledAgents);
 
 function inUserImage(label: string, use: (lifecycle: UserImageLifecycle) => Promise<void>) {
   if (platform() !== 'linux' || arch() !== 'x64')
@@ -268,5 +305,63 @@ it('reads the canonical office patch for a bundle the employee closed and still 
     expect(measured(fields.created)).toMatchObject({ ok: true });
     expect(measured(fields.ended)).toBe(true);
     expect(JSON.stringify(pageRecords(fields))).toContain(SETTLED);
+  });
+});
+
+// The send path is RPC `session/prompt`, refused natively by DSH; the composer block and its
+// Chinese notice (group 18) are not part of this case.
+it('keeps a disabled office-event Session readable, refuses its RPC prompt and resumes it once re-enabled', async () => {
+  await inUserImage('disabled-session', async (lifecycle) => {
+    // Three containers on one home, each overlay generated from that boot's stored states.
+    const first = await round(lifecycle, 'a1', [], { kind: 'a1', full: true }, 'issue809');
+    const sessionId = record(measured(first.fields.created)).sessionId;
+    expect(sessionId).toEqual(expect.any(String));
+    expect(disabledPresets(first.rows)).toEqual([]);
+    expect(disabledAgents(first.rows)).toEqual([[]]);
+    const opened = recordsOf(first.fields.page);
+    expect(userTurns(opened)).toHaveLength(2);
+    expect(answers(opened)).toEqual([SETTLED, SETTLED]);
+    expect(presetOf(first.fields.projections)).toBe('office-event');
+    const selected = typed(opened, 'agent-preset/selected').length;
+    const served = requests(first.files, sessionId);
+    expect(served.map((row) => row.preset)).toEqual(['office-event', 'office-event']);
+
+    const second = await round(
+      lifecycle,
+      'a2',
+      ['office-event'],
+      { kind: 'a2', full: true },
+      'issue809',
+    );
+    expect(disabledPresets(second.rows)).toEqual([{ id: 'preset-office-event', disabled: true }]);
+    expect(disabledAgents(second.rows)).toEqual([['office-event']]);
+    const before = recordsOf(second.fields.pageBefore);
+    expect(kept(before)).toEqual(kept(opened));
+    expect(answers(before)).toEqual([SETTLED, SETTLED]);
+    const refusal = record(measured(second.fields.prompt));
+    expect(refusal.ok).toBe(false);
+    const message: unknown = expect.stringContaining('Unknown agent preset: office-event');
+    expect(record(refusal.error)).toMatchObject({ code: 'gateway/internal', message });
+    expect(measured(second.fields.pageAfter)).toEqual(measured(second.fields.pageBefore));
+    expect(typed(before, 'agent-preset/selected')).toHaveLength(selected);
+    expect(presetOf(second.fields.projections)).toBe('office-event');
+    expect(requests(second.files, sessionId)).toEqual(served);
+
+    const third = await round(lifecycle, 'a3', [], { kind: 'a3', full: true }, 'issue809');
+    expect(disabledPresets(third.rows)).toEqual([]);
+    expect(disabledAgents(third.rows)).toEqual([[]]);
+    expect(measured(third.fields.prompt)).toMatchObject({ ok: true });
+    const resumed = recordsOf(third.fields.page);
+    expect(kept(resumed).slice(0, kept(opened).length)).toEqual(kept(opened));
+    expect(userTurns(resumed)).toHaveLength(3);
+    expect(answers(resumed)).toEqual([SETTLED, SETTLED, SETTLED]);
+    expect(typed(resumed, 'agent-preset/selected')).toHaveLength(selected);
+    expect(presetOf(third.fields.projections)).toBe('office-event');
+    expect(measured(third.fields.adapter)).toMatchObject({ sessionId, preset: 'office-event' });
+    expect(requests(third.files, sessionId).map((row) => row.preset)).toEqual([
+      'office-event',
+      'office-event',
+      'office-event',
+    ]);
   });
 });

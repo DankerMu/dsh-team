@@ -3453,6 +3453,25 @@ Review focus (16.1–16.2): 四态完整、整份提交、`office-general` 锁�
 Suggested fixture level: expanded - 涉及已有 Session 的兼容行为、运行中重新勾选的组合和员工可见的失败表现
 Minimal mergeable slice: 17.1 单独合入（只证明原生行为，不改产品代码）；17.2、17.3、17.4 各自独立
 
+Fixture (17.1, #809): fixture level expanded（已有 Session 在停用、重启、重新启用之间的兼容行为；只加测试，不改产品代码）。
+
+Risk packs: selected - Docker 运行时证据（确定性模型、真实镜像、合入后的生成器与存储投影）；已有 Session 的兼容行为。not selected - 中文提示「该 Agent 已被管理员停用」（第 18 组 platform-nav 客户端，本 PR 不断言提示文字）、运行中重新勾选（17.2）、真实模型（17.3、17.4）、关键路径（不触及）。
+
+- 位置：在 `platform/test/agent-enable.docker.test.ts`（#806 建立的 B 类做法：状态来自真实 SQLite 经 `writeAgentSettings`/`readAgentSettings` 与 `agentStates` 投影，组合来自真实镜像里的 `collectComposition`，覆盖层来自 `generateManagedConfig`，确定性模型为 `agent-disable-probe-host.mjs` 的适配器）新增一个 `it`；文件超过 `max-lines` 800 时另建同类文件。三次 DSH 启动共用同一个员工家目录（同一个 `runUserImage` lifecycle），每次启动前按当次存储状态重新生成覆盖层，即「管理员改存储 → 重启实例」。`runPlan` 的所有启动共用一个 base（`agent-disable-probe-host.mjs:442-446`），所以做成三个容器、各一次 `runPlan`、各写自己的 base 文件（泛化测试文件里的 `round()`，宿主不用为此改动；Session 标识经家目录里的 `agent-disable-probe-step-a1.json` 跨容器保留，`sessionOf()`，`:96-98`）：
+  - 启动 1（全部启用）：以 `office-event` 新建 Session，完成两轮（复用 11.1 探针的 `a1` 步骤或等价读法）。
+  - 启动 2（存储里 `office-event` 停用）：`session/page` 能读到两轮：`user/message` 与 `turn/end` 记录与启动 1 结束时逐条相同；回答文字可读——宿主以加法参数换用 `fullPage` 读取并断言两轮回答在页内（否则在断言与 PR 描述里写明不检查回答文字）；全量记录逐条相同若要断言，在 PR 写明这比 11.1(a) 只比计数更严。向该 Session `session/prompt` 被拒：断言 `ok === false`、错误码 `gateway/internal`、消息包含 `Unknown agent preset: office-event`（依据 design.md 11.1(a)；`a2` 的 `outcome()` 保留完整 envelope，`agent-disable-probe-host.mjs:118,300`）；等待后再读 `session/page`，没有新记录；`session/projections` 中该 Session 的 `agentPreset` 仍为 `office-event`；`agent-preset/selected` 记录数在三次启动之间不变（预期为 0；启动 1 实测为 0 时才写死为 0）。复用 `a2` 步骤或等价读法。
+  - 启动 3（存储里重新启用）：同一 Session 发消息完成第三轮，`agentPreset` 仍为 `office-event`，历史为三轮完整，适配器日志有该 Session 的新请求且绑定 `office-event`。复用 `a3` 步骤或等价读法。
+  - 适配器日志：每个容器结束后由测试侧读取 `agent-disable-probe-adapter.jsonl`（`READ_BACK` 现在不读它，`agent-enable.docker.test.ts:51`，需扩展），断言该 Session 的请求条数依次为 2 → 2 → 3；启动 1 与 3 是阳性对照，证明这项观测本身有效，启动 2 若静默继续条数会变成 3。
+  - 每次启动的覆盖层：启动 2 含 `{ id: 'preset-office-event', disabled: true }`、`disabledAgents: ["office-event"]`；启动 1 与 3 不含停用行、`disabledAgents: []`（断言生成结果，证明「停用/重新启用」确实经生成器下发）。
+  - 证据 JSON 写到 `.run/issue809/`（同 #806 的做法）。
+- 探针宿主若需改动（例如以加法参数让 `a1`/`a2` 读 `fullPage`），只做加法；不带新参数时行为与现在逐字节相同，11.1 探针（`agent-disable-probe.docker.test.ts`）和 #806 的三个用例不改。
+- custody 计数改为 45 个文件、159 个测试（在已有文件里加一个用例）；另建文件时为 46/159，PR 描述写明并据此核对 lane。
+- 证据：`pnpm check` 退出 0；Docker 用例只在受信 VPS 车道运行：编排方在经审查的最终 SHA 上跑 `pnpm lane:vps` 并 `lane:vps:post`，新用例通过。本 PR 只加测试，没有可先红的产品改动（#806 与 11.1 都是先例）；PR 描述具体说明区分力：三次启动只有存储状态不同，启动 1、3 是阳性对照（能成回合、适配器日志能观测到请求），启动 2 若静默继续，适配器条数变成 3、页面记录增加，用例失败。
+- 未测：中文提示文字（第 18 组）；由编排器启动的实例里完成回合（与 #806 相同的拆分，经编排器的停用与重启已由 `admin-config-activation` 用例证明）。
+- 边界：不改产品代码、生成器、编排器、`plugins/`、`images/`。
+
+Review focus (17.1): 三次启动共用家目录且每次重新生成覆盖层；被拒后确实没有新回合、没有改选、适配器没被调用；重新启用后同一 Session 继续；断言精确且能区分「被拒」与「静默继续」；11.1 探针行为不变。
+
 ## 18. 被停用 Agent 的提示（`plugins/platform-nav/`，以 11.1(d) 为前提）
 
 依赖：第 13 组（`disabledAgents`）、第 17.1 项、第 11 组结论 (d)。
