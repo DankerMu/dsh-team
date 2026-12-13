@@ -9,7 +9,8 @@ export function AdminNavigation({
     | 'runtime'
     | 'plugins'
     | 'knowledge-base'
-    | 'office';
+    | 'office'
+    | 'agents';
 }) {
   return (
     <div className="admin-sidebar">
@@ -45,6 +46,9 @@ export function AdminNavigation({
           </a>
           <a href="/_platform/admin/office" aria-current={page === 'office' ? 'page' : undefined}>
             Office
+          </a>
+          <a href="/_platform/admin/agents" aria-current={page === 'agents' ? 'page' : undefined}>
+            Agent 目录
           </a>
           <a href="/_platform/account">账号设置</a>
           <a href="/">返回工作台</a>

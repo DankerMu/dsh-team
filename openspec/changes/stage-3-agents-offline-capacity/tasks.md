@@ -3421,6 +3421,24 @@ Review focus (15.1–15.2): 只删一个字段、其余字节不变、原子替�
 Suggested fixture level: compact - 新页面沿用既有后台约定，接口已由第 12 组交付
 Minimal mergeable slice: atomic - 页面与其浏览器场景同一 PR，单独合入页面会缺少平台 UI 证据
 
+Fixture (16.1–16.2, #808): fixture level compact（新页面沿用既有后台约定，接口 `GET/PUT /_platform/api/admin/agent-catalog` 已由第 12 组交付，`platform/src/admin/agent-catalog.ts`）。
+
+Risk packs: selected - 平台 UI（DOM 单元测试 + `pnpm test:ui` 真实平台 HTTP/SQLite 场景）。not selected - 接口与存储（第 12 组）、实例生效（第 14 组）、关键路径（不触及）。
+
+PR 体量与范围：用户 2026-12-12 决定单 PR 加 `diff-limit-exempt`（估约 600–850 行），同一决定确认范围含下面的服务端静态路由一行（issue 的 PR Boundary 只写了 `platform/web/`；记录见 #808 评论）。PR 先以 fixture 提交打开并加标签，再推实现。
+
+- 范围：`platform/web/`、`platform/web/README.md`，以及页面离不开的服务端静态路由一行：`platform/src/web/routes.ts` 的页面列表加 `/_platform/admin/agents`（同 `/_platform/admin/office`），`routes.test.ts` 相应补上（列表、尾斜杠和子路径仍 404）。README 的静态页面清单同步。
+- ① 页面（新建 `platform/web/src/agents-page.tsx`，在 `account-page.tsx` 按路径分派处加一行，同 `OfficePage`）：`GET` 读取 `{entries:[{id,name,description,version,disableable,enabled}]}`，按返回顺序列出每项的中文名、标识、职责、版本（只读文本，不是输入）和启用开关；`disableable: false` 的项（目前只有 `office-general`；按该字段判断，不按 id 写死）开关显示为启用且禁用、旁注「不可停用」；每行开关的无障碍名称为「{中文名} 的启用状态」（同插件页 `plugins-page.tsx:438` 的做法）；生效说明沿用插件页与 Office 页的同一句「修改在每个实例下次启动时生效；保存不会重启正在运行的实例。」（`plugins-page.tsx:51`、`office-page.tsx:27`）。保存整份提交 `{entries:[{id,enabled}]}`（`PUT`），同一时刻只允许一个变更（保存进行中禁用控件）；成功时以 `PUT` 的 200 响应作为重读结果（服务端在事务内重读后投影，`config-route.ts:223-230`；与插件页、Office 页相同，不发第二次 GET），键集合封闭校验并允许 `runningInstances`，显示成功提示（是否显示保存时运行中的实例数与插件页一致）；失败显示错误、保留用户的未保存选择、原设置不变。加载中、加载失败（带重试按钮）、保存成功、保存失败四态都有明确文字。请求与鉴权沿用既有后台页面的做法（`admin-request.ts`、`request-owner.ts`、`origin-state.ts`，以 `plugins-page.tsx`/`office-page.tsx` 为参照）；401 时跳一次登录页（同 `plugins-page.tsx:296`），403 显示「无权限」且不显示数据和控件。与 `plugins-page.tsx` 重复的结构若触发 jscpd（3%），就地抽出共用部分（不复制）。
+- ② 导航：`admin-navigation.tsx` 加「Agent 目录」项（`/_platform/admin/agents`，`aria-current`），`admin-navigation.test.tsx` 覆盖。
+- ③ 审计页（#803 交接）：`platform/web/src/audit-page.tsx` 的 `EVENT_NAMES` 加 `'agent-catalog.updated': '修改 Agent 目录'`，DOM 测试覆盖（列表显示与事件筛选下拉框都出现该项）。本 PR 不加 `instance.agent-default-cleared` 的展示（#854）。
+- ④ DOM 单元测试（新建 `agents-page.test.tsx`，沿用 `plugins-page.test.tsx` 的做法）：加载中显示状态文字且无表单和控件；列表字段与顺序；`office-general` 开关禁用且不进入可变状态；切换后整份提交的请求体恰为每项 `{id,enabled}`；保存中控件禁用、不会并发提交；成功后页面取 PUT 响应并显示成功；失败（400/500/网络）显示错误且保留选择；加载失败重试；加载与保存时的 401（跳登录）和 403（无权限、无控件）。逐文件覆盖率 80%。
+- ⑤ 浏览器场景（新建 `platform/test/admin-agents.ui.test.ts`，沿用 `admin-plugins.ui.test.ts` 的真实平台 HTTP/SQLite 做法）：加载中：用 `holdAdminList` 卡住真实 GET，断言 `role=status` 显示加载文字、没有表单和控件，截图（同 `admin-plugins.ui.test.ts:270-280`）；管理员打开页面看到与镜像清单（`plugins/office-agents/agents.json`）一致的十项、全部启用；停用「演示文稿」保存后刷新页面仍为停用，数据库 `agent_settings` 与审计 `agent-catalog.updated`（操作者为该管理员）各有对应变化；用请求直接提交停用 `office-general` 得 400、设置和审计不变，页面上该开关不可操作；员工打开页面显示无权限、不显示数据和控件，未登录跳登录页（`expectPlatformLogin`）；加载失败重试：`failAdminList` 让 GET 返回一次 500，重试后正常；保存失败：页面加载完成后再装 `failAdminList`（它不区分请求方法，`admin-ui-fixture.ts:130-141`）让 PUT 返回一次 500，断言错误文案、选择保留、`agent_settings` 与审计不变，`expectHealthy` 只放行这一条 500（界面上无法发出真实 400：整份提交且 `office-general` 锁定）；保存时会话失效或被降级的浏览器用例不在本 PR，由 ④ 的 DOM 用例覆盖；零控制台错误、零意外请求失败、无外部请求；桌面/窄屏截图经 `expectViewportLayout` 留存在 `reports/platform-ui/`。
+- ⑥ README（`platform/web/README.md`）：静态页面清单加入新页；行为契约段写明 Agent 目录页；「Evidence required: Platform UI」若按页面列举则补上。
+- ⑦ 证据：`pnpm check` 退出 0（含逐文件覆盖率）；`pnpm test:ui` 全部通过（PR 描述写命令、exit code、新场景名和截图路径）；新 DOM 用例先红（PR 描述记红的输出）。web 构建进入平台镜像，不是文档改动：编排方在经审查的最终 SHA 上跑 `pnpm lane:vps` 并 `lane:vps:post`，custody 计数不变（45/158）。
+- 边界：不改接口、存储、审计写入、`plugins/`、`images/`、`platform/src/orchestrator/`。
+
+Review focus (16.1–16.2): 四态完整、整份提交、`office-general` 锁定、并发保存被阻止、失败保留选择且不改原设置、成功后重读；鉴权与既有页面一致；没有复制插件页的大段代码；UI 场景走真实 HTTP/SQLite 且检查审计与表；截图与零控制台错误。
+
 ## 17. 停用后的 Session 与路由证据（`platform/test/`）
 
 依赖：第 7.4、10、14 组。

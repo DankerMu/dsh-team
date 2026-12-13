@@ -67,6 +67,7 @@ export const webRoutes: FastifyPluginAsync<WebOptions> = async (app, { root = WE
     '/_platform/admin/plugins',
     '/_platform/admin/knowledge-base',
     '/_platform/admin/office',
+    '/_platform/admin/agents',
   ]) {
     app.route({
       method: ['GET', 'HEAD'],

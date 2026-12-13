@@ -94,6 +94,7 @@ describe('declared platform static routes', () => {
     '/_platform/admin/plugins',
     '/_platform/admin/knowledge-base',
     '/_platform/admin/office',
+    '/_platform/admin/agents',
   ])('serves %s through the confined HTML owner', async (url) => {
     const response = await app.inject(url);
 
@@ -115,6 +116,7 @@ describe('declared platform static routes', () => {
       ['/_platform/admin/plugins', HTML],
       ['/_platform/admin/knowledge-base', HTML],
       ['/_platform/admin/office', HTML],
+      ['/_platform/admin/agents', HTML],
       ['/_platform/assets/entry.js', SCRIPT],
     ];
     for (const [url, bytes] of cases) {
@@ -174,6 +176,10 @@ describe('declared platform static routes', () => {
     '/_platform/admin/office/settings',
     '/_platform/admin/office%00',
     '/_platform/admin/office%2fsettings',
+    '/_platform/admin/agents/',
+    '/_platform/admin/agents/settings',
+    '/_platform/admin/agents%00',
+    '/_platform/admin/agents%2fsettings',
     '/_platform/api/unknown',
     '/_platform/assets/missing.js',
     '/_platform/assets/',
