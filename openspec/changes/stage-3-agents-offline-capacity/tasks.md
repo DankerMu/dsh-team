@@ -3380,6 +3380,37 @@ Review focus (14.1): 每次启动读（不是构造或入队时）；投影唯�
 Suggested fixture level: expanded - 关键路径，启动前改写员工 profile 的一个字段，新增审计事件和 HTTP 细节
 Minimal mergeable slice: atomic - 审计事件、HTTP 投影和写入方同一 PR，否则查询遇到未知细节会安全 500
 
+Fixture (15.1–15.2, #807): fixture level expanded（关键路径：启动前改写员工 profile 的一个字段；新增审计事件和 HTTP 细节）。
+
+Risk packs: selected - 关键路径（`platform/src/orchestrator/` 接线行逐行列进 PR 描述，人工白盒审查按用户决定推迟到 Epic #780 汇总）；员工数据改写（只删一个字段，其余字节级不变，原子替换）；审计契约（封闭细节、写入边界、HTTP 投影、openapi）；Docker 运行时证据（经真实编排器）。not selected - 审计页展示（#854，24.1）、预装包同步（第 19–20 组）、真实模型。
+
+PR 体量：用户 2026-12-12 决定单 PR 加 `diff-limit-exempt`（估约 650–900 行）。PR 先以 fixture 提交打开并加标签，再推实现。
+
+- ① 15.1 审计写入（`platform/src/audit/record.ts`）：`EVENT_DETAIL_FIELDS` 加 `'instance.agent-default-cleared': [AGENT]`，`AGENT` 为必需字段，值必须是 Agent 清单中 `disableable: true` 的标识（即专业 Agent；`office-general` 不可停用，不会被清除），清单经 `plugin-catalog` 的 `readAgentManifest()` 读取（经 `index.ts`；依赖方向 audit → plugin-catalog → db 无环，以 `pnpm lint:deps` 为准），错误信息固定、不回显输入，与 `STOP_REASON` 同型。单元测试（`record.test.ts`）：合法细节只持久化 `agent`、混入额外字段被丢弃；缺 `agent`、非字符串、清单外的标识、`office-general` 各写入失败且行数不变、错误不含输入；事件列表测试加入新事件。
+- ② 15.1 HTTP 投影（`platform/src/admin/audit-events.ts`）：响应 schema 的 `details` 加 `agent`（字符串，`additionalProperties: false` 不变）。投影只校验形状（kebab-case，复用 `plugin-catalog` 导出的 `KEBAB_ID`），不按当前清单校验：审计保存多年，镜像升级后移除或改名的 Agent 的历史记录必须仍可查询；清单校验只在 ① 写入时做。投影沿用现有的全局做法（与 `reason`、`code` 一样按键处理，`audit-events.ts:52-64`），非法存储值走现有的安全 500、不回显原文；`pnpm contract:write` 重新生成 `schemas/openapi.json`。真实 TCP 集成测试（`platform/test/admin-audit-events.integration.test.ts`）「个人默认清除细节经 HTTP 如实返回」：按 `eventType=instance.agent-default-cleared` 查询，`details` 恰为 `{ agent }`；直接写入数据库的非 kebab-case 或非字符串 `agent` 导致 500 且响应不含原文；清单外但形状合法的历史标识照常返回。审计页的中文展示不在本 PR（#854）。
+- ③ 15.2 清除（家目录助手脚本，`platform/src/managed-config/read.ts` 的 `managedCompositionCommand`）：脚本接收本次被停用的专业 Agent 标识列表（与 `BUNDLE_IDS` 一样 JSON 嵌入）。顺序：`loadProfileDirectory` → 判定 profile 不兼容（不兼容时照旧输出 `profileIncompatible`，不改写文件）→ 组合（`composeEntries`、bundle 与 locale 读取）→ 清除并原子写回 `/data/home/profiles/web/cordis.patch.yml` → 输出。组合结果不依赖注册表行的 `config`（`collectHost` 只取 id 与预设条目，`read.ts:122-141`；`projectBundles` 只看 insert id），所以清除放在组合之后不改变输出，也不必再加载一次：
+  - 文件不存在、为空、不是 YAML 序列，或没有非 `insert` 的 `agent-preset-registry` 行时什么都不改（交给 DSH 自己判定，不在 DSH 能接受的情况下先失败）。
+  - 有效个人默认 = 最后一个非 `insert`、带 `config` 的 `agent-preset-registry` 行中的 `config.selectedDefault`（DSH 按行整份替换 `config`：`cordis-plugin-include@1.0.10` `lib:99-101`，config-editor 0.2.1-rc.2 取最后一个带 `config` 的行）。它不存在或不在被停用列表中时什么都不改（文件字节不变、mtime 不变）。
+  - 它在被停用列表中时，从每个非 `insert` 的 `agent-preset-registry` 行删除 `selectedDefault` 这一个键（更早的行即使不生效也一并删除，避免删掉最后一行后旧值重新生效）；删除后 `config` 为空则删去 `config`；行只剩 `id`（及 `name`）时删去该行（与 DSH config-editor 写回「等于继承值」时的做法一致）。文件其余内容（其他行、其他键、注释、顺序）保持不变。
+  - 解析和写回用 DSH 写入方自己的 `yaml` 包的 Document API（保留注释）：先经 `createRequire(INSTALL_ANCHOR)` 解析 `@deepseek-ai/dsh-config-editor/package.json`，再从该位置 `createRequire` 解析 `yaml`（仓库里已在 Docker 中验证的做法：`platform/test/managed-policy-profile.ts:8-9`、`platform/test/better-sidebar.docker.test.ts:328`），拿到的就是 DSH 写入方用的那一份；解析参数与写入方一致（含 `!!js` 的 `customTags`，release config-editor `lib/index.js:91`）。解析不到或 YAML 无法解析时脚本失败（启动在 `managed composition` 阶段失败，与 profile 损坏时今天的行为相同），不退回到正则改写。「其余内容不变」以写入方格式的输入为准（`managed-policy-profile.ts:3-5`）：测试输入先经该格式写出。
+  - 写回：同目录临时文件写入后 `renameSync` 替换，权限 0o600（DSH 写 profile patch 的权限），助手以 uid 1001 运行，属主不变。助手运行时该员工的 DSH 不在运行：运行中或启动中的实例走复用路径提前返回、不跑助手（`start-identity.ts:154-179`），其余情况在组合之前有容器不存在的检查（`start.ts` container conflict check、`home-helper.ts:7-15`）。
+  - 脚本输出在现有对象上加一个字段，例如 `clearedDefault: <标识> | null`；`readManagedComposition` 校验它（`null` 或被停用列表中的一个标识，否则 invalid），作为 `ManagedComposition` 之外的返回值交给调用方（不进入生成器输入类型）。`clearedDefault` 为必需字段：现有伪造的助手输出（`start.test.ts:829`、`start-identity.test.ts:139`、`start-catalog.test.ts:48`、`read.test.ts` 多处）补上 `null`，`read.test.ts:243-247` 的脚本布局断言随之更新。`profileIncompatible` 的输出路径不变，不兼容时不清除（测试覆盖）。
+  - 残留窗口（写进 README 与 PR Risk）：文件写回之后，主机侧 `projectComposition` 判为 invalid、助手容器清理失败（`home-helper.ts:126-150` 丢弃结果）、④ 的账号复核失败或审计写库失败时，个人默认已被清除而没有审计，下次启动也无从补写；启动在这些情况下都失败（不静默继续）。
+  - 范围只限 profile 文件；`/data/home/cordis.patch.yml`（家目录 patch）中的 `selectedDefault` 不处理，作为残留写进 README 和 PR Risk（DSH 的 `settings/update` 只写 profile 文件，11.1(b)）。
+- ④ 15.2 审计写入方（`platform/src/orchestrator/`）：组合成功、返回 `clearedDefault` 非空时，在创建网络之前写一条 `instance.agent-default-cleared`，细节 `{ agent }`，目标为该员工（`targetEmail`、`target`），事务内先核对账号仍为同一活跃账号（同 `start-failure.ts:25-46` 的核对）；核对失败或审计写库抛错时启动失败（新的封闭 stage 名，不写其他行），属于 ③ 的残留窗口。被停用列表来自 `catalogInput` 已算出的 `agentStates`（`start-catalog.ts`），不另读存储。`start.ts` 有效 786 行、`startUserContainer` 在 200 行上限：新逻辑放进新的同级模块（例如 `start-default.ts` + 同名测试）或 `start-catalog.ts`，`startUserContainer` 不加行（必要时把 `composition()` 的返回改为带 `clearedDefault` 的对象，由新模块处理审计）。编排器级测试（新测试文件，`start.test.ts` 有效 798 行不加用例）：组合脚本输出 `clearedDefault: "office-slides"` 时有一条审计、细节恰为 `{agent:"office-slides"}`；输出 `null` 时没有审计；脚本收到的被停用列表恰为本次被停用的专业 Agent；全部启用时列表为空。
+- ⑤ 脚本级集成测试（`platform/test/managed-composition.integration.test.ts` 的真实脚本 + 假 app-boot 做法）：脚本中的 profile 路径（`read.ts:12` 的 `PROFILE_DIR` 及其下的 patch 文件）与 anchor 一样由场地替换到临时目录，绝不读写测试主机的 `/data/home`；假安装树里放一个 `@deepseek-ai/dsh-config-editor` 包目录，从它能解析到仓库依赖 `yaml@2.9.1`。真实 YAML 文件上覆盖 ③ 的每条规则——指向被停用者时删除且其余内容（含注释、其他行、同一行的其他键如 `default`、含 `!!js` 标量的行）不变；指向启用者时文件字节和 mtime 不变；多行时按最后一个带 `config` 的行判定并全部删除；`config` 变空、行变空时的删除；文件不存在、为空、不是序列；YAML 损坏时脚本失败；profile 不兼容时文件不变；输出的 `clearedDefault`。
+- ⑥ Docker 用例（新建 `platform/test/agent-default-clear.docker.test.ts`，经真实平台和编排器，沿用 `admin-config-activation.docker.test.ts` 的 `startBrowserPlatform`、管理员注册、`PUT /_platform/api/admin/agent-catalog`、管理员重启和 `gateway.rpc` 做法）。全部启用、bundle 为员工自选时覆盖层不带注册表行，员工可用 `settings/update`（`agent-preset-registry`，`{selectedDefault}`）设个人默认（#807 评论：覆盖层带注册表行时会被拒）。两个用例：
+  - (a) 员工设个人默认 `office-slides`，管理员停用 `office-slides` 并重启：审计恰有一条 `instance.agent-default-cleared` `{"agent":"office-slides"}`（经 HTTP 查询）；profile 文件中不再有 `selectedDefault`，其余行保持；不带 `agentPreset` 新建 Session 绑定 `office-general`（部署默认来自 bundle 自带的注册表行），没有 `agent-preset/not-found`。
+  - (b) 员工设个人默认 `office-data`，管理员停用 `office-slides` 并重启：profile 文件字节不变，没有该审计，不带 `agentPreset` 新建 Session 绑定 `office-data`。
+  - 读 profile 文件与 Session 绑定的预设用已有做法（`execScript` 读卷内文件、`session/projections` 或 probe 的 `bound` 读法），实现方写明出处。
+  - custody 计数改为 45 个文件、158 个测试（新文件两个用例）；用例数不同时 PR 描述写明并据此核对 lane。`max-lines` 800 适用于测试。
+- ⑦ 文档：`platform/src/managed-config/README.md` 加一句清除规则与家目录 patch 残留；`platform/src/orchestrator/README.md` 若描述 managed composition 阶段则同步；`read.ts` 文档注释同步。
+- ⑧ 证据：`pnpm check` 退出 0；①②④⑤ 的新用例先红（PR 描述记红的输出）；`pnpm contract:check` 通过；`openspec validate stage-3-agents-offline-capacity --strict --no-interactive` 通过；编排方在经审查的最终 SHA 上跑 `pnpm lane:vps` 并 `lane:vps:post`，custody 45/158，新用例两项通过。
+- 未测：家目录 patch 中的 `selectedDefault`（残留，不处理）。DSH 的 `settings/update` 写出的注册表行同时带 `default`（`dsh-settings` 0.2.1-rc.2 `lib:534` 的 `mergeLayers(strip(raw), next)`），清除只删 `selectedDefault`，所以员工用过 `settings/update` 后行里留下的 `default: office-general` 继续生效，即使 bundle 后来被关闭；从未用过时，bundle 关闭后的部署默认是 DSH 发行默认 `standard`。规格「新 Session 使用部署默认 `office-general`」在 bundle 启用时成立；PR Risk 照实写明。
+- 边界：不改生成器规则（第 13 组）、Agent 状态读取（第 14 组）、审计页（#854）、`plugins/`、`images/`、db 表结构。
+
+Review focus (15.1–15.2): 只删一个字段、其余字节不变、原子替换、不改不需要改的文件；清除在组合之后、输出之前，profile 不兼容时不改写；有效值按最后一个带 `config` 的行判定；`yaml` 经 config-editor 解析、解析失败时失败而不是降级；残留窗口都导致启动失败并写明；审计细节封闭、写入时清单校验、投影只校验形状、HTTP 安全 500；审计在创建网络之前写、目标正确；编排器改动行全部列出；Docker 用例经真实编排器、(b) 证明不改动不写审计。
+
 ## 16. Agent 目录页（`platform/web/`）
 
 依赖：第 12 组。
