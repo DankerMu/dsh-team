@@ -71,7 +71,7 @@ interface FilesRound {
 }
 
 /** Every seed read beforehand with its text, and `资料/` exactly the seven; returns each sha256. */
-function seeded(before: unknown) {
+export function seeded(before: unknown) {
   const code = 'office-files-seeds';
   const sha256 = new Map(
     FILES_SOURCES.map(({ name, text }) => [name, seededText(before, `资料/${name}`, text, code)]),

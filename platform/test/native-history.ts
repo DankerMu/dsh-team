@@ -56,7 +56,7 @@ function skillName(raw: unknown) {
 
 // DSH does not keep call IDs unique within a Session (a provider without IDs gets `call-<n>`), so
 // a result answers a call only in the call's own turn and step, by both IDs, after the call.
-function answerOf(events: readonly HistoryEvent[], call: HistoryEvent) {
+export function answerOf(events: readonly HistoryEvent[], call: HistoryEvent) {
   const { callId, turn, step } = dataOf(call);
   return events.find((event) => {
     const data = dataOf(event);

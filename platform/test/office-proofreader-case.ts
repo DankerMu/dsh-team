@@ -48,7 +48,7 @@ interface ProofRound {
   after: unknown;
 }
 
-function original(before: unknown, code: string) {
+export function original(before: unknown, code: string) {
   const entry = fileSetEvidence(before).entries.find((found) => found.path === ORIGINAL);
   assert(entry?.kind === 'file' && entry.sha256 !== undefined, code);
   return entry.sha256;
