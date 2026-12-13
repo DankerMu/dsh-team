@@ -228,6 +228,12 @@ it.each([
     },
     0,
   ],
+  [
+    'an enable-only row of a forced bundle beside the observed preset',
+    NOTICE_STEPS,
+    { overlay: [{ id: 'preset-office-general', disabled: false }, ...THREE_OVERLAY] },
+    0,
+  ],
 ] as const)('accepts the disabled writer route with %s', (_, steps, extra, rejected) => {
   const verdict = disabledWriterReview(noticeRound(steps, extra), notice);
   expect(verdict).toEqual({

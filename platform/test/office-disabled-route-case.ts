@@ -118,14 +118,19 @@ function noticeFirst(events: Events, turn: unknown, patterns: readonly RegExp[],
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-/** The one config of `preset-office-general` in the overlay: a top-level row or an inserted entry. */
+/**
+ * The one config of `preset-office-general` in the overlay: a top-level row or an inserted entry
+ * carrying `config`; a forced bundle's enable-only `{ id, disabled }` row carries none.
+ */
 function generalConfig(overlay: readonly unknown[], code: string) {
   const rows = overlay.filter(isObject);
   const inserted = rows.flatMap((row) => {
     const entries: unknown = row.insert;
     return Array.isArray(entries) ? entries.filter(isObject) : [];
   });
-  const found = [...rows, ...inserted].filter((row) => row.id === `preset-${GENERAL}`);
+  const found = [...rows, ...inserted].filter(
+    (row) => row.id === `preset-${GENERAL}` && Object.hasOwn(row, 'config'),
+  );
   const config = found[0]?.config;
   assert(found.length === 1 && isObject(config) && Array.isArray(config.plugins), code);
   return config;
