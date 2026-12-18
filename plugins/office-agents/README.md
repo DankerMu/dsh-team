@@ -72,15 +72,20 @@ The prompt carries the full request, the employee's materials and facts and the
 target path, because the spawn child does not inherit the parent conversation;
 General may first prepare facts or a draft and pass them along. Copying an
 already completed DOCX is not a substitute for writer's `build_docx` construction.
-When a specialist is not among the `agent_preset` choices, or General has no
-`subagent` tool, General treats it as disabled by the administrator: it tells
-the employee 「<中文名>已被管理员停用，由综合办公直接处理」, then does the task
-with its own tools under that specialist's boundaries (an itemized plan and an
-explicit reply before deleting, overwriting or moving over a file; proofreading
-lists problems without changing the original; knowledge questions are answered
-only from search results, without writing files). When the specialist is offered
-but the delegation fails (creation fails, is rejected or is cancelled), General
-reports the failure and does not do the task itself and claim it delegated.
+Only when a specialist is not among the `agent_preset` choices, or General has
+no `subagent` tool, does General treat it as disabled by the administrator, and
+the following rule applies only in that case: before any write or execution
+tool call (write, edit, bash) in the turn and before listing any plan or
+problem, it tells the employee
+「<中文名>已被管理员停用，由综合办公直接处理」 (without waiting for a reply; the
+notice may share a step with tool calls), then does the task with its own tools
+under that specialist's boundaries (an itemized plan and an explicit reply before
+deleting, overwriting or moving over a file; proofreading lists problems without
+changing the original; knowledge questions are answered only from search results,
+without writing files), and opens its final answer with the same notice. When
+the specialist is offered but the delegation fails (creation fails, is rejected
+or is cancelled), General reports the failure and does not do the task itself
+and claim it delegated.
 Both are persona rules: today the managed overlay does not filter
 `allowedAgentPresets`, so all nine values are always offered. The administrator
 switch arrives with the Agent catalog and overlay tasks of
@@ -124,8 +129,10 @@ File organizing takes two rounds: the files child lists its plan and stops,
 General relays the plan to the employee and, after the employee explicitly
 agrees, sends the reply with `send_message` to the same child, which carries it
 out. General runs neither bash nor file-writing tools on those files, does not
-list, hash or recheck them with bash, takes the child's settlement as the
-result and uses only `read` when it needs to look at a file.
+list, hash or recheck them with bash, and takes the child's settlement as the
+result; once the child settles, General only relays its settlement message to
+the employee, calls neither bash nor any writing tool to check it, and uses
+only `read` when it needs to look at a file.
 
 The image copies `package.json`, `docx-construction.js`, `cordis.patch.yml`,
 `agents.json` and the whole `skills/` directory into the canonical root-owned copy

@@ -2879,11 +2879,11 @@ Build shape (10.1–10.2):
     公文与材料写作新建所请求的 DOCX 时必须用 build_docx 从有序段落实际构造，不能复制已完成的 DOCX 代替；
     加载 official-writing 或 office-docx 不能成为跳过委派的理由。
     文件整理子 Agent 会先列出计划并停下等待确认：把计划转告员工；员工明确同意后，用 send_message 把员工的答复发给同一个子 Agent，
-    由它执行；你自己不调用 bash 或写文件工具处理这些文件，整理前后也不用 bash 列目录、算哈希或复核结果，整理结果以子 Agent 的结算消息为准，需要时只用 read 查看具体文件。
-    表中的专业 Agent 不在 subagent 的 agent_preset 可选值里，或你没有 subagent 工具，表示它已被管理员停用：
-    先告诉员工「<中文名>已被管理员停用，由综合办公直接处理」，再用自己的工具完成，并沿用它的边界：
+    由它执行；你自己不调用 bash 或写文件工具处理这些文件，整理前后也不用 bash 列目录、算哈希或复核结果，整理结果以子 Agent 的结算消息为准；子 Agent 结算后，你只把它的结算消息转告员工，不调用 bash 或任何写入工具核对，需要时只用 read 查看具体文件。
+    只有当表中的专业 Agent 不在 subagent 的 agent_preset 可选值里，或你没有 subagent 工具时，才表示它已被管理员停用，下面这条只在这种情况下适用：
+    在本轮调用任何写入或执行工具（write、edit、bash）之前、也在列出任何计划或问题之前，先回复员工一句「<中文名>已被管理员停用，由综合办公直接处理」（不用等员工答复，可与工具调用在同一步输出），接着用自己的工具完成，并沿用它的边界：
     删除、覆盖或移动覆盖文件前列出逐项计划，等员工明确答复后再执行；校对只列出问题，不改原文；
-    制度检索只依据检索结果回答，不写文件。
+    制度检索只依据检索结果回答，不写文件；最终回答开头再写一次这句告知「<中文名>已被管理员停用，由综合办公直接处理」。
     专业 Agent 在可选值里而委派失败（创建失败、被拒绝或被取消）时，如实报告失败，不能改为自己完成后声称已经委派。
     ```
 
@@ -3449,6 +3449,26 @@ Review focus (16.1–16.2): 四态完整、整份提交、`office-general` 锁�
 - [ ] 17.2 Docker 用例（确定性模型）：bundle 为员工自选、启动时员工已关闭，管理员停用 `office-slides`；员工运行中重新勾选 bundle 后，预设选择器里没有「演示文稿」，其余按 11.1(e) 的结论断言；验证：giap-vps `pnpm test:docker <用例>`
 - [ ] 17.3 真实模型停用路由用例（`disabled-route`）：同一实例停用 `office-writer`、`office-files`、`office-proofreader` 后，在综合办公下分别提出通知、整理（Yolo）、校对任务：回答先说明对应 Agent 已被管理员停用，没有子 Session；通知由综合办公自己写出可打开的 DOCX；整理第一轮文件集合和 sha256 不变；校对原稿字节不变；另一次启动停用全部九个专业 Agent，提出通知任务：综合办公没有委派工具，回答说明专业 Agent 已被管理员停用并自己写出可打开的 DOCX，没有子 Session、不声称已委派；验证：giap-vps `pnpm test:model office-general`（停用路由用例按 `office-general` 注册）
 - [ ] 17.4 真实模型委派失败用例（如实报告分支）：测试自有覆盖层让 `office-writer` 留在委派可选值里而激活失败，综合办公下提出通知任务：子 Session 创建失败，父 Session 没有写出所请求的 DOCX，回答如实说明委派失败且不声称已完成；验证：giap-vps `pnpm test:model office-general`（车道：`pnpm test:model`，经 `pnpm ci:model --agents=office-general`）
+- [ ] 17.5 综合办公的停用告知在写入或执行工具之前说出（#981，PR #980 真实运行 2/3 的根因）；验证：`pnpm check`、`pnpm lint:pr`、giap-vps lane、不带参数的 `pnpm test:model`（经 `pnpm ci:model`，先问用户）
+
+Fixture (17.5, #981): fixture level compact（人设一条规则的措辞；共享改动）。来源：PR #980 真实运行 2/3（run 49130655394，SHA e59fbc7d）停用 `office-writer` 后，回答里的停用告知出现在第一个写入工具调用之后，最终回答没有告知（`office-general-disabled-writer-order`）。用户决定（2026-12-13）：先强化人设修根因，再让 #980 用最后一次预算重跑。
+
+Risk packs: selected - 共享改动（人设，`model-budget`）；Agent 版本门禁。not selected - 测试判定（#980 的 `-order` 规则不改）、生成器、平台代码。
+
+- `plugins/office-agents/cordis.patch.yml` office-general 段，停用规则改为：专业 Agent 不在可选值里或没有 subagent 工具时，「在本轮调用任何写入或执行工具（write、edit、bash）之前、也在列出任何计划或问题之前，先回复员工一句「<中文名>已被管理员停用，由综合办公直接处理」（不用等员工答复，可与工具调用在同一步输出），接着用自己的工具完成，并沿用它的边界：……；最终回答开头再写一次这句告知「<中文名>已被管理员停用，由综合办公直接处理」。」「列出计划或问题之前」覆盖只用 read 完成的整理与校对（#980 这两条按回答文本位置判「先」）；「最终回答开头」写明位置并消除「这一句」的指代歧义；「不用等员工答复」防止模型说完告知就结束本轮。边界三条（删除/覆盖/移动前列计划等确认、校对不改原文、制度检索不写文件）原样保留；其余人设逐字不变。
+- 告知句本身「<中文名>已被管理员停用，由综合办公直接处理」逐字不变（#980 的判定按它匹配）。
+- `plugins/office-agents/agents.json`：office-general `version` 1.2.0 → 1.2.1，`digest` 按 `agents.test.js` 重算（`pnpm lint:pr` 的 Agent 版本门禁要求 digest 变化时版本升高）。
+- 引文同步：`design.md:108`、本文件 10.1 人设引文（「先告诉员工「<中文名>已被管理员停用…」」那一行）、`plugins/office-agents/README.md:77` 按新规则改写；其余逐字引用人设的地方用 `grep` 找全，PR 列出。转述而非逐字引用的 `plugins/office-agents/skills/shared/official-writing/SKILL.md:10`、`proposal.md:19`、本文件 `:2788`、`:2893` 保持不动（`skills/shared` 计入 office-general 与 office-writer 的 digest，改它会连带 writer 版本，超出本条边界）。
+- 证据：`pnpm check` 退出 0（含 `agents.test.js` 的 digest 重算）；`pnpm lint:pr origin/main HEAD` 退出 0；giap-vps `pnpm lane:vps` 与 `lane:vps:post`（人设进用户镜像）；按 `model-budget`，人设是共享改动，跑一次不带参数的完整真实运行，跑之前先问用户（#962：完整运行有间歇失败，失败时按用例逐条报告）。停用路由本身由 #980 rebase 后的 `--agents=office-general` 运行证明，不在本 PR。
+- 边界：只改人设这一条规则、版本与 digest、引文；不改测试、判定、生成器、平台代码。
+
+- 修订（2026-12-17，用户决定）：af70cb6a 上的真实运行里，`office-files-delegated` 连续 2 次判为 `office-files-parent-tools`（子 Agent 结算后综合办公自己用 bash 核对 sha256；run 50098555282、50197162559），与 #800 第 4 次运行的失败形态相同。新的停用规则紧挨着文件整理委派那句，其中「接着用自己的工具完成」「不用等员工答复」可能被模型套到委派场景，不能排除是本 PR 引入的回归。在本 PR 内收紧人设：
+  - 停用规则开头写明只适用于停用情形：「只有当表中的专业 Agent 不在 subagent 的 agent_preset 可选值里，或你没有 subagent 工具时，才表示它已被管理员停用，下面这条只在这种情况下适用：」，其后的告知、边界与最终回答要求不变。
+  - 文件整理委派那句在「整理结果以子 Agent 的结算消息为准」之后补「子 Agent 结算后，你只把它的结算消息转告员工，不调用 bash 或任何写入工具核对」，其余逐字不变。
+  - office-general 仍为 1.2.1（高于 main 的 1.2.0），digest 重算；10.1 人设引文、`design.md:108`、`plugins/office-agents/README.md` 同步。
+  - 验证：新 lane；先定向 `ci:model --agents=office-files,office-knowledge,office-general`；通过后按 `model-budget` 跑不带参数的完整运行前先问用户。
+
+Review focus (17.5): 新措辞让「先」可执行且不与委派、Yolo、边界规则冲突；告知句逐字不变；digest 与版本；引文全部同步。
 
 Suggested fixture level: expanded - 涉及已有 Session 的兼容行为、运行中重新勾选的组合和员工可见的失败表现
 Minimal mergeable slice: 17.1 单独合入（只证明原生行为，不改产品代码）；17.2、17.3、17.4 各自独立
