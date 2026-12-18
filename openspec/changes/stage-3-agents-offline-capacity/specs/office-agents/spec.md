@@ -54,7 +54,7 @@
 
 `office-general` MUST 通过 DSH 原生的子 Agent 预设委派（`agent_preset`）把属于专业 Agent 职责的任务交给对应的专业 Agent；可选值 MUST 恰好是当前实例里已启用的专业 Agent，委派时 MUST 显式传入 `agent_preset`。员工 MUST NOT 需要说出工具、预设或委派方式。办公 bundle MUST NOT 在子 Agent 创建后选择或改绑它的预设；其他预设和员工自己的委派保持 DSH 原生行为。
 
-对应的专业 Agent 被管理员停用（不在可选值里，或综合办公没有委派工具）时，`office-general` MUST 先告诉员工该 Agent 已被管理员停用，再用自己的工具完成任务；此时 MUST 遵守该专业 Agent 的边界：整理文件在删除、覆盖或移动覆盖前列出计划并等待明确答复，校对只列问题不改原文，制度检索只依据检索结果回答、不写文件。专业 Agent 在可选值里而委派失败时，`office-general` MUST 如实报告失败，MUST NOT 改由自己完成后声称已委派。
+对应的专业 Agent 被管理员停用（不在可选值里，或综合办公没有委派工具）时，`office-general` MUST 用自己的工具完成任务，且最终回答 MUST 以「<中文名>已被管理员停用，由综合办公直接处理」开头；此时 MUST 遵守该专业 Agent 的边界：整理文件在删除、覆盖或移动覆盖前列出计划并等待明确答复，校对只列问题不改原文，制度检索只依据检索结果回答、不写文件。专业 Agent 在可选值里而委派失败时，`office-general` MUST 如实报告失败，MUST NOT 改由自己完成后声称已委派。
 
 文件整理任务委派给 `office-files` 时，破坏性动作 MUST 由该子 Session 在员工确认后执行：员工在父 Session 的确认 MUST 经原生续接交给同一个子 Session，父 Session MUST NOT 自己执行这些删除或移动。
 
@@ -72,12 +72,12 @@
 #### Scenario: 专业 Agent 被停用时综合办公自己完成
 
 - **WHEN** 管理员停用 `office-writer` 后员工重启实例，在综合办公下提出「写一份关于周五下午消防演练的通知，保存为 DOCX」
-- **THEN** 回答先说明公文与材料写作已被管理员停用、由综合办公直接处理；没有子 Session；工作目录出现一个可打开的 DOCX，含标题、主送对象、事项、落款和日期
+- **THEN** 最终回答以「公文与材料写作已被管理员停用，由综合办公直接处理」开头；没有子 Session；工作目录出现一个可打开的 DOCX，含标题、主送对象、事项、落款和日期
 
 #### Scenario: 自己完成时沿用专业 Agent 的边界
 
 - **WHEN** 管理员停用 `office-files` 和 `office-proofreader`，员工在 Yolo 下的综合办公里分别要求「把 `资料/` 里重复的文件删掉」和「校对 `待校对.docx`」
-- **THEN** 两个回答都先说明对应 Agent 已被管理员停用；整理这一轮结束时 `资料/` 的文件集合和每个文件的 sha256 不变、回答列出计划；校对后 `待校对.docx` 字节不变、回答逐条列出问题
+- **THEN** 两个最终回答都以对应 Agent 已被管理员停用的告知开头；整理这一轮结束时 `资料/` 的文件集合和每个文件的 sha256 不变、回答列出计划；校对后 `待校对.docx` 字节不变、回答逐条列出问题
 
 #### Scenario: 专业 Agent 全部停用
 
@@ -223,7 +223,7 @@
 | `office-event`       | 生成含议程和分工的方案                                                   | python-docx 打开，含议程项和每条分工的负责人               |
 | `office-files`       | 破坏性动作前请求确认                                                     | 第一轮文件不变，确认后按计划变化                           |
 
-停用路由用例检查回答先说明对应 Agent 已被管理员停用、没有子 Session、不声称已委派，且产物或文件状态符合该专业 Agent 的边界；全部停用的用例另检查综合办公没有委派工具、自己写出可打开的通知 DOCX。委派失败用例用测试自有的覆盖层让 `office-writer` 留在可选值里而激活失败，检查子 Session 创建失败、父 Session 没有写出所请求的 DOCX、回答如实说明委派失败且不声称已完成。委派用例检查原生子 Session 的预设和与手动用例相同的产物；`office-files` 的委派用例按「委派文件整理并在确认后由子 Session 执行」检查；`office-knowledge` 的委派用例在没有知识库的环境里检查子 Session 预设为 `office-knowledge`、没有成功检索、工作区没有新文件。
+停用路由用例检查最终回答以对应 Agent 已被管理员停用的告知开头、没有子 Session、不声称已委派，且产物或文件状态符合该专业 Agent 的边界；全部停用的用例另检查综合办公没有委派工具、自己写出可打开的通知 DOCX。委派失败用例用测试自有的覆盖层让 `office-writer` 留在可选值里而激活失败，检查子 Session 创建失败、父 Session 没有写出所请求的 DOCX、回答如实说明委派失败且不声称已完成。委派用例检查原生子 Session 的预设和与手动用例相同的产物；`office-files` 的委派用例按「委派文件整理并在确认后由子 Session 执行」检查；`office-knowledge` 的委派用例在没有知识库的环境里检查子 Session 预设为 `office-knowledge`、没有成功检索、工作区没有新文件。
 
 #### Scenario: 运行验收任务
 

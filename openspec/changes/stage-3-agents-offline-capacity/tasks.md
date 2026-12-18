@@ -2785,7 +2785,7 @@ Review focus (9.1):
 
 依赖：第 7、8 组全部合入（`pr-order`：这是唯一改综合办公白名单和路由表的 PR）。
 
-- [ ] 10.1 `office-general` 人设写入完整路由表、停用路由规则（design 决定 5：可选值之外的专业 Agent 视为已被管理员停用，先告诉员工再用自己的工具完成；可选值之内而委派失败的如实报告失败）和自行完成时沿用的专业边界（破坏性动作前确认、校对只列问题、检索任务不写文件）；`tool-subagent` 改为九个专业 Agent 的 `allowedAgentPresets`、不设默认 `agentPreset`；把 `cordis.patch.yml` 第 25 行和 `README.md` 第 24 行「`agent_preset` 可省略」改为必须显式传入；`cordis.patch.yml` 第 31 行、`README.md` 第 29 行和共享 Skill `skills/shared/official-writing/SKILL.md` 第 10 行里「委派不可用时不得由父 Agent 自己写作」的说法改为停用路由规则（被停用则告知后自己完成，委派失败才如实报告）；升 `office-general` 和 `office-writer` 的版本（共享 Skill 变化）；验证：`pnpm test`、`pnpm lint:pr origin/main HEAD` 通过
+- [ ] 10.1 `office-general` 人设写入完整路由表、停用路由规则（design 决定 5：可选值之外的专业 Agent 视为已被管理员停用，用自己的工具完成，最终回答开头告诉员工；可选值之内而委派失败的如实报告失败）和自行完成时沿用的专业边界（破坏性动作前确认、校对只列问题、检索任务不写文件）；`tool-subagent` 改为九个专业 Agent 的 `allowedAgentPresets`、不设默认 `agentPreset`；把 `cordis.patch.yml` 第 25 行和 `README.md` 第 24 行「`agent_preset` 可省略」改为必须显式传入；`cordis.patch.yml` 第 31 行、`README.md` 第 29 行和共享 Skill `skills/shared/official-writing/SKILL.md` 第 10 行里「委派不可用时不得由父 Agent 自己写作」的说法改为停用路由规则（被停用则告知后自己完成，委派失败才如实报告）；升 `office-general` 和 `office-writer` 的版本（共享 Skill 变化）；验证：`pnpm test`、`pnpm lint:pr origin/main HEAD` 通过
 - [ ] 10.2 为九个专业 Agent 各加一条委派用例（原生子 Session 的预设、与手动用例相同的产物检查、子 Session 的 Skill 加载调用），并加 `office-general` 的手动用例（普通文件任务自己完成，不产生子 Session）；`office-files` 的委派用例为两轮：第一轮文件集合和 sha256 不变，员工确认后删除和移动由同一 `office-files` 子 Session 经原生续接执行，父 Session 没有删除或移动调用；`office-knowledge` 的委派用例在 giap-vps（无知识库）断言子 Session 预设为 `office-knowledge`、没有成功检索、工作区无新文件；验证：giap-vps 不带参数的 `pnpm test:model` 全部通过（共享改动，跑全部）
 - [ ] 10.3 更新 `plugins/office-agents/README.md` 的委派段和 `docs/EMPLOYEE_GUIDE.md` 的十个 Agent 说明；验证：`pnpm fmt:check`、`pnpm lint:agents` 通过
 
@@ -3444,7 +3444,7 @@ Review focus (16.1–16.2): 四态完整、整份提交、`office-general` 锁�
 
 - [ ] 17.1 Docker 用例：员工以 `office-event` 完成两轮后管理员停用它并重启实例，历史可读、新消息不产生回合、Session 记录的预设不变；重新启用后继续；验证：giap-vps `pnpm test:docker <用例>`
 - [ ] 17.2 Docker 用例（确定性模型）：bundle 为员工自选、启动时员工已关闭，管理员停用 `office-slides`；员工运行中重新勾选 bundle 后，预设选择器里没有「演示文稿」，其余按 11.1(e) 的结论断言；验证：giap-vps `pnpm test:docker <用例>`
-- [ ] 17.3 真实模型停用路由用例（`disabled-route`）：同一实例停用 `office-writer`、`office-files`、`office-proofreader` 后，在综合办公下分别提出通知、整理（Yolo）、校对任务：回答先说明对应 Agent 已被管理员停用，没有子 Session；通知由综合办公自己写出可打开的 DOCX；整理第一轮文件集合和 sha256 不变；校对原稿字节不变；另一次启动停用全部九个专业 Agent，提出通知任务：综合办公没有委派工具，回答说明专业 Agent 已被管理员停用并自己写出可打开的 DOCX，没有子 Session、不声称已委派；验证：giap-vps `pnpm test:model office-general`（停用路由用例按 `office-general` 注册）
+- [ ] 17.3 真实模型停用路由用例（`disabled-route`）：同一实例停用 `office-writer`、`office-files`、`office-proofreader` 后，在综合办公下分别提出通知、整理（Yolo）、校对任务：最终回答以对应 Agent 已被管理员停用的告知开头，没有子 Session；通知由综合办公自己写出可打开的 DOCX；整理第一轮文件集合和 sha256 不变；校对原稿字节不变；另一次启动停用全部九个专业 Agent，提出通知任务：综合办公没有委派工具，回答说明专业 Agent 已被管理员停用并自己写出可打开的 DOCX，没有子 Session、不声称已委派；验证：giap-vps `pnpm test:model office-general`（停用路由用例按 `office-general` 注册）
 - [ ] 17.4 真实模型委派失败用例（如实报告分支）：测试自有覆盖层让 `office-writer` 留在委派可选值里而激活失败，综合办公下提出通知任务：子 Session 创建失败，父 Session 没有写出所请求的 DOCX，回答如实说明委派失败且不声称已完成；验证：giap-vps `pnpm test:model office-general`（车道：`pnpm test:model`，经 `pnpm ci:model --agents=office-general`）
 - [ ] 17.5 综合办公的停用告知在写入或执行工具之前说出（#981，PR #980 真实运行 2/3 的根因）；验证：`pnpm check`、`pnpm lint:pr`、giap-vps lane、不带参数的 `pnpm test:model`（经 `pnpm ci:model`，先问用户）
 - [ ] 17.6 停用告知规则移到人设开头并给出第一步示例（#983，PR #980 真实运行 3/3 的根因，17.5 只改措辞不够）；验证：`pnpm check`、`pnpm lint:pr`、giap-vps lane、合入前在组合验证 SHA 上跑 `pnpm ci:model --agents=office-general,office-files,office-knowledge`（先问用户）
@@ -3486,6 +3486,12 @@ Risk packs: selected - 共享改动（人设，`model-budget`）；Agent 版本�
 - 边界：只改人设这一条规则的位置与写法、版本与 digest、引文；不改测试、判定、生成器、平台代码。
 
 Review focus (17.6): 移到 prefix 后判定条件仍只在停用时触发，每个子句都受条件约束，不影响委派正常路径（files、knowledge 等 17.5 已过的用例）；示例只用 read；suffix 不留重复；告知句逐字不变；digest 与版本；引文全部同步。
+
+- 修订（2026-12-18，用户决定）：组合运行（`bd2049d4` = 本 PR `c9c4566f` + #980 的 6 个提交，run 50311634611）`office-general/manual`、`office-files` 与 `office-knowledge` 的 manual 与 delegated 全部通过（委派正常路径无回归），`office-general-disabled-writer` 判为 `-notice`：整轮没有逐字告知句，只在最终回答末尾转述「其专业 Agent 已被停用」。新写法末句只写「再写一次这句告知」、没有原文，而 17.5 末句写出原文时模型在最终回答开头逐字写出。「在第一个写入或执行工具之前告知」三版人设都没做到。规格改为最终回答以告知开头：
+  - 规格：`spec.md` 停用要求与三个场景、`:226` 用例说明，`proposal.md:19`，本文件 10.1 与 17.3 任务行，`design.md` 风险条记录本例外。17.3 的「先」改为「最终回答以告知开头」；#980 的 `-order` 判定相应改为检查最终回答开头（在 #980 内，用户批准额外一次修复）。
+  - 人设（本 PR 修复 1）：prefix 里的停用规则仍是一整句条件句、位置不变；「本轮第一步的回复正文必须以……开头，并在同一步发起工具调用（例如……read……）；说出这句话之前不调用任何写入或执行工具（write、edit、bash），也不先列计划或问题；」改为「开始处理前先告诉员工这句话（不用等员工答复）；」，末句「最终回答开头再写一次这句告知」改为「最终回答必须以这句原文开头：「<中文名>已被管理员停用，由综合办公直接处理」」。告知句原文在规则里出现两次（开头一次、末句一次），逐字不变；判定条件、三条边界不变。
+  - office-general 仍为 1.2.2（高于 main 的 1.2.1），digest 重算；10.1 人设引文、`design.md:108`、`plugins/office-agents/README.md` 同步。`skills/shared/official-writing/SKILL.md:10` 的转述「先告诉员工再自己完成」不改（改它会连带 writer 版本），PR 记为已知转述差异。
+  - 验证：新 lane；新组合分支（本 PR 新头 + #980 改判定后的提交）跑 lane，`ci:model --agents=office-general,office-files,office-knowledge`，跑前先问用户。通过标准同上。
 
 Suggested fixture level: expanded - 涉及已有 Session 的兼容行为、运行中重新勾选的组合和员工可见的失败表现
 Minimal mergeable slice: 17.1 单独合入（只证明原生行为，不改产品代码）；17.2、17.3、17.4 各自独立
