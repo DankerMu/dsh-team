@@ -6,7 +6,7 @@ import { ACTION_ITEMS, MINUTES_PROMPT, MINUTES_RECORD } from './office-minutes-c
 
 export type Event = Record<string, unknown>;
 const text = (value: string) => [{ type: 'text', text: value }];
-const rows = (events: readonly Event[]) => ({
+export const rows = (events: readonly Event[]) => ({
   records: events.map((event, seq) => ({ event: { seq, ...event } })),
   cursor: events.length - 1,
   hasMore: false,

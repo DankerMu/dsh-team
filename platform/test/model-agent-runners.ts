@@ -3,6 +3,8 @@ import type { ModelObserver } from './model-observer-fixture.ts';
 import { DATA_TURN } from './office-data-case.ts';
 import { runOfficeDelegatedScenario } from './office-delegated-model-fixture.mjs';
 import { FILES_DELEGATED, GENERAL_TURN, PROOFREADER_DELEGATED } from './office-delegation-case.ts';
+import { DISABLED_ROUTES } from './office-disabled-route-case.ts';
+import { runDisabledRouteScenario } from './office-disabled-route-model-fixture.mjs';
 import { EVENT_TURN } from './office-event-case.ts';
 import { runOfficeFilesScenario } from './office-files-model-fixture.mjs';
 import { KNOWLEDGE_TURN } from './office-knowledge-case.ts';
@@ -20,6 +22,14 @@ interface ModelAgentContext {
   readonly exec: (script: string) => Promise<string>;
   readonly evidence: string;
   readonly officeObserver: ModelObserver;
+  /**
+   * Switches the Agent catalog to exactly `disabled`, restarting the instance and opening a new
+   * browser only when the set changes; returns the employee's managed overlay rows and the page in
+   * use, which replaces `page` for the rest of the case. The state lasts until the next call.
+   */
+  readonly catalog: (
+    disabled: readonly string[],
+  ) => Promise<{ readonly rows: readonly unknown[]; readonly page: CdpPage }>;
 }
 
 type Runner = (context: ModelAgentContext) => Promise<void>;
@@ -47,6 +57,12 @@ const by =
   (delegated: Parameters<typeof runOfficeDelegatedScenario>[1]): Runner =>
   (io) =>
     runOfficeDelegatedScenario(io, delegated);
+/** An office-general disabled route of `DISABLED_ROUTES`; a missing name fails at registration. */
+const disabled = (name: string): Runner => {
+  const build = DISABLED_ROUTES[name];
+  if (!build) throw new Error(`Missing disabled route ${name}`);
+  return (io) => runDisabledRouteScenario(io, build);
+};
 
 /**
  * One runner per `<id>/<case>` of `MODEL_AGENT_CASES` (`scripts/model-agents.mjs`); the
@@ -72,4 +88,8 @@ export const RUNNERS: Readonly<Record<string, Runner>> = {
   'office-knowledge/manual': knowledge,
   'office-knowledge/delegated': by(KNOWLEDGE_TURN),
   'office-general/manual': general,
+  'office-general/disabled-writer': disabled('writer'),
+  'office-general/disabled-files': disabled('files'),
+  'office-general/disabled-proofreader': disabled('proofreader'),
+  'office-general/disabled-all': disabled('all'),
 };
