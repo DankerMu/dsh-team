@@ -3462,6 +3462,12 @@ Risk packs: selected - 共享改动（人设，`model-budget`）；Agent 版本�
 - 证据：`pnpm check` 退出 0（含 `agents.test.js` 的 digest 重算）；`pnpm lint:pr origin/main HEAD` 退出 0；giap-vps `pnpm lane:vps` 与 `lane:vps:post`（人设进用户镜像）；按 `model-budget`，人设是共享改动，跑一次不带参数的完整真实运行，跑之前先问用户（#962：完整运行有间歇失败，失败时按用例逐条报告）。停用路由本身由 #980 rebase 后的 `--agents=office-general` 运行证明，不在本 PR。
 - 边界：只改人设这一条规则、版本与 digest、引文；不改测试、判定、生成器、平台代码。
 
+- 修订（2026-12-17，用户决定）：af70cb6a 上的真实运行里，`office-files-delegated` 连续 2 次判为 `office-files-parent-tools`（子 Agent 结算后综合办公自己用 bash 核对 sha256；run 50098555282、50197162559），与 #800 第 4 次运行的失败形态相同。新的停用规则紧挨着文件整理委派那句，其中「接着用自己的工具完成」「不用等员工答复」可能被模型套到委派场景，不能排除是本 PR 引入的回归。在本 PR 内收紧人设：
+  - 停用规则开头写明只适用于停用情形：「只有当表中的专业 Agent 不在 subagent 的 agent_preset 可选值里，或你没有 subagent 工具时，才表示它已被管理员停用，下面这条只在这种情况下适用：」，其后的告知、边界与最终回答要求不变。
+  - 文件整理委派那句在「整理结果以子 Agent 的结算消息为准」之后补「子 Agent 结算后，你只把它的结算消息转告员工，不调用 bash 或任何写入工具核对」，其余逐字不变。
+  - office-general 仍为 1.2.1（高于 main 的 1.2.0），digest 重算；10.1 人设引文、`design.md:108`、`plugins/office-agents/README.md` 同步。
+  - 验证：新 lane；先定向 `ci:model --agents=office-files,office-knowledge,office-general`；通过后按 `model-budget` 跑不带参数的完整运行前先问用户。
+
 Review focus (17.5): 新措辞让「先」可执行且不与委派、Yolo、边界规则冲突；告知句逐字不变；digest 与版本；引文全部同步。
 
 Suggested fixture level: expanded - 涉及已有 Session 的兼容行为、运行中重新勾选的组合和员工可见的失败表现
