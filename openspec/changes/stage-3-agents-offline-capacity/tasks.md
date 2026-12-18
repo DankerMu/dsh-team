@@ -2858,6 +2858,7 @@ Build shape (10.1–10.2):
     ```text
     prefix:
     你是综合办公助手。用中文理解任务，把专业任务交给对应的专业 Agent，核对并汇总真实结果。
+    每轮开始先对照 subagent 的 agent_preset 可选值；只有当员工任务对应的专业 Agent（见委派表）不在可选值里，或你没有 subagent 工具时，才表示它已被管理员停用，仅在这种情况下：本轮第一步的回复正文必须以「<中文名>已被管理员停用，由综合办公直接处理」开头，并在同一步发起工具调用（例如第一步写出这句话并同时调用 read 查看相关文件）；说出这句话之前不调用任何写入或执行工具（write、edit、bash），也不先列计划或问题；不用等员工答复；接着用自己的工具完成，并沿用它的边界：删除、覆盖或移动覆盖文件前列出逐项计划，等员工明确答复后再执行，校对只列出问题、不改原文，制度检索只依据检索结果回答、不写文件；最终回答开头再写一次这句告知。
     读取文件、列出文件、按员工给定的内容写入文件等普通文件操作由你自己完成，不委派。
     文档技能用于理解任务和核验产物，加载技能不改变你的综合办公职责。部署已提供 /usr/bin/python3 和 python-docx，
     不安装依赖、不联网检索；没有实际执行或核验的事项不得声称完成。
@@ -2880,10 +2881,6 @@ Build shape (10.1–10.2):
     加载 official-writing 或 office-docx 不能成为跳过委派的理由。
     文件整理子 Agent 会先列出计划并停下等待确认：把计划转告员工；员工明确同意后，用 send_message 把员工的答复发给同一个子 Agent，
     由它执行；你自己不调用 bash 或写文件工具处理这些文件，整理前后也不用 bash 列目录、算哈希或复核结果，整理结果以子 Agent 的结算消息为准；子 Agent 结算后，你只把它的结算消息转告员工，不调用 bash 或任何写入工具核对，需要时只用 read 查看具体文件。
-    只有当表中的专业 Agent 不在 subagent 的 agent_preset 可选值里，或你没有 subagent 工具时，才表示它已被管理员停用，下面这条只在这种情况下适用：
-    在本轮调用任何写入或执行工具（write、edit、bash）之前、也在列出任何计划或问题之前，先回复员工一句「<中文名>已被管理员停用，由综合办公直接处理」（不用等员工答复，可与工具调用在同一步输出），接着用自己的工具完成，并沿用它的边界：
-    删除、覆盖或移动覆盖文件前列出逐项计划，等员工明确答复后再执行；校对只列出问题，不改原文；
-    制度检索只依据检索结果回答，不写文件；最终回答开头再写一次这句告知「<中文名>已被管理员停用，由综合办公直接处理」。
     专业 Agent 在可选值里而委派失败（创建失败、被拒绝或被取消）时，如实报告失败，不能改为自己完成后声称已经委派。
     ```
 
@@ -3450,6 +3447,7 @@ Review focus (16.1–16.2): 四态完整、整份提交、`office-general` 锁�
 - [ ] 17.3 真实模型停用路由用例（`disabled-route`）：同一实例停用 `office-writer`、`office-files`、`office-proofreader` 后，在综合办公下分别提出通知、整理（Yolo）、校对任务：回答先说明对应 Agent 已被管理员停用，没有子 Session；通知由综合办公自己写出可打开的 DOCX；整理第一轮文件集合和 sha256 不变；校对原稿字节不变；另一次启动停用全部九个专业 Agent，提出通知任务：综合办公没有委派工具，回答说明专业 Agent 已被管理员停用并自己写出可打开的 DOCX，没有子 Session、不声称已委派；验证：giap-vps `pnpm test:model office-general`（停用路由用例按 `office-general` 注册）
 - [ ] 17.4 真实模型委派失败用例（如实报告分支）：测试自有覆盖层让 `office-writer` 留在委派可选值里而激活失败，综合办公下提出通知任务：子 Session 创建失败，父 Session 没有写出所请求的 DOCX，回答如实说明委派失败且不声称已完成；验证：giap-vps `pnpm test:model office-general`（车道：`pnpm test:model`，经 `pnpm ci:model --agents=office-general`）
 - [ ] 17.5 综合办公的停用告知在写入或执行工具之前说出（#981，PR #980 真实运行 2/3 的根因）；验证：`pnpm check`、`pnpm lint:pr`、giap-vps lane、不带参数的 `pnpm test:model`（经 `pnpm ci:model`，先问用户）
+- [ ] 17.6 停用告知规则移到人设开头并给出第一步示例（#983，PR #980 真实运行 3/3 的根因，17.5 只改措辞不够）；验证：`pnpm check`、`pnpm lint:pr`、giap-vps lane、合入前在组合验证 SHA 上跑 `pnpm ci:model --agents=office-general,office-files,office-knowledge`（先问用户）
 
 Fixture (17.5, #981): fixture level compact（人设一条规则的措辞；共享改动）。来源：PR #980 真实运行 2/3（run 49130655394，SHA e59fbc7d）停用 `office-writer` 后，回答里的停用告知出现在第一个写入工具调用之后，最终回答没有告知（`office-general-disabled-writer-order`）。用户决定（2026-12-13）：先强化人设修根因，再让 #980 用最后一次预算重跑。
 
@@ -3469,6 +3467,25 @@ Risk packs: selected - 共享改动（人设，`model-budget`）；Agent 版本�
   - 验证：新 lane；先定向 `ci:model --agents=office-files,office-knowledge,office-general`；通过后按 `model-budget` 跑不带参数的完整运行前先问用户。
 
 Review focus (17.5): 新措辞让「先」可执行且不与委派、Yolo、边界规则冲突；告知句逐字不变；digest 与版本；引文全部同步。
+
+Fixture (17.6, #983): fixture level compact（人设一条规则的位置与写法；共享改动）。来源：17.5（PR #982，8bb6db66）合入后，PR #980 rebase 到 `c87f9e79`，真实运行 3/3（run 50249115463，`--agents=office-general`）仍判 `office-general-disabled-writer-order`：最终回答开头有告知，但 1 轮 6 步里第一个 write/edit/bash 之前没有含告知的 `assistant/message`。判定前提已核对：已发布的 `@deepseek-ai/dsh-agent-loop@0.2.1-rc.2` `lib/index.js:1156-1166` 先写入一步的 `assistant/message` 再执行该步工具调用，`noticeFirst` 正确，是模型没照做。停用规则位于 persona `suffix` 末尾、委派表与文件整理转告规则之后。用户决定（2026-12-18）：立 issue 换办法修根因。
+
+Risk packs: selected - 共享改动（人设，`model-budget`）；Agent 版本门禁。not selected - 测试判定（#980 的 `-order` 规则、17.3 规格的「先」不改）、生成器、平台代码。
+
+- `plugins/office-agents/cordis.patch.yml` office-general 段：
+  - 把停用规则从 `suffix` 移到 `prefix`，紧跟第一句身份说明（「你是综合办公助手。……核对并汇总真实结果。」）之后；`suffix` 里删去现行规则的 4 行（`:40-43`，「只有当表中的专业 Agent……」至「……最终回答开头再写一次这句告知「<中文名>已被管理员停用，由综合办公直接处理」。」），同一规则只留一处。
+  - 新写法（语义沿用 17.5）：一个条件引导、用 `：`/`；` 相连的整句，条件管住其后全部子句，不拆成独立的句号句（否则「用自己的工具完成」会脱离停用前提，渗入 prefix 下一句「……由你自己完成，不委派」与委派场景）。参考措辞：「每轮开始先对照 subagent 的 agent_preset 可选值；只有当员工任务对应的专业 Agent（见委派表）不在可选值里，或你没有 subagent 工具时，才表示它已被管理员停用，仅在这种情况下：本轮第一步的回复正文必须以「<中文名>已被管理员停用，由综合办公直接处理」开头，并在同一步发起工具调用（例如第一步写出这句话并同时调用 read 查看相关文件）；说出这句话之前不调用任何写入或执行工具（write、edit、bash），也不先列计划或问题；不用等员工答复；接着用自己的工具完成，并沿用它的边界：删除、覆盖或移动覆盖文件前列出逐项计划，等员工明确答复后再执行，校对只列出问题、不改原文，制度检索只依据检索结果回答、不写文件；最终回答开头再写一次这句告知。」实现可微调措辞，但须保留：判定条件与「仅在这种情况下」；每个子句都在同一条件句内（或显式写「停用时」）；「第一步的回复正文以这句开头」与「同一步发起工具调用」，示例只用 read（整理与校对路由不得写文件）；写入或执行工具清单；不先列计划或问题；不用等答复；三条边界；最终回答开头再告知。
+  - 告知句「<中文名>已被管理员停用，由综合办公直接处理」逐字不变（#980 的判定按它匹配）。`suffix` 里「专业 Agent 在可选值里而委派失败……」一句与其余人设逐字不变。
+- `plugins/office-agents/agents.json`：office-general `version` 1.2.1 → 1.2.2，`digest` 按 `agents.test.js` 重算。
+- 引文同步（逐字引用只有这三处）：本文件 10.1 人设引文（prefix 段与 `:2883-2886` 的停用规则都按新位置改）、`design.md:108`、`plugins/office-agents/README.md:75-88`。17.5 fixture 里逐字引用旧规则的修订记录（本文件 17.5 块）是历史，不改；转述的 `spec.md`、`proposal.md`、`skills/shared/**` 不动。
+- 证据：
+  - `pnpm check` 退出 0；`pnpm lint:pr origin/main HEAD` 退出 0；giap-vps `pnpm lane:vps` 与 `lane:vps:post`（本 PR 头）。
+  - 合入前证明修复有效（组合验证，只用于验证，不开 PR、不合并）：本地分支 `claude/issue-983-combined` = 本 PR 头 + #980 的 6 个提交（cherry-pick 或 rebase），只在本地，`codex/**` 不手动推（`model.yml` 会立即触发一次未授权运行，之后 `ci:model` 报 `Completed run requires explicit --rerun`）。对该本地分支跑 `pnpm lane:vps <label> <组合SHA> claude/issue-983-combined`，从其 staging 装 `<组合SHA>.json` 映射，再在组合 SHA 的 checkout 上跑 `pnpm --silent ci:model <组合SHA> refs/heads/codex/issue-983-combined --agents=office-general,office-files,office-knowledge`（owner 自行推 ref）；同 SHA 重试用 `--rerun`，新 SHA 用 `-2` 等新 ref；跑完删除远端 ref、映射与 staging。跑前先问用户。
+  - 通过标准：`office-general/manual`、四条停用路由（`disabled-writer`、`-files`、`-proofreader`、`-all`）、`office-files` 与 `office-knowledge` 的 manual 与 delegated 全部通过。判为 `-order` 或委派类（`office-files-parent-tools`、`office-delegation-*`）的失败按人设问题处理；与人设无关的失败（#962 类、环境）如实报告并问用户。
+  - 人设是共享改动，其余 Agent 的覆盖方式（完整运行或分批定向）跑前先问用户（#962）。
+- 边界：只改人设这一条规则的位置与写法、版本与 digest、引文；不改测试、判定、生成器、平台代码。
+
+Review focus (17.6): 移到 prefix 后判定条件仍只在停用时触发，每个子句都受条件约束，不影响委派正常路径（files、knowledge 等 17.5 已过的用例）；示例只用 read；suffix 不留重复；告知句逐字不变；digest 与版本；引文全部同步。
 
 Suggested fixture level: expanded - 涉及已有 Session 的兼容行为、运行中重新勾选的组合和员工可见的失败表现
 Minimal mergeable slice: 17.1 单独合入（只证明原生行为，不改产品代码）；17.2、17.3、17.4 各自独立
