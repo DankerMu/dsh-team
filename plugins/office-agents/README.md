@@ -82,8 +82,13 @@ deleting, overwriting or moving over a file; proofreading lists problems without
 changing the original; knowledge questions are answered only from search results,
 without writing files), and the first line of its final answer is the verbatim
 notice 「<中文名>已被管理员停用，由综合办公直接处理」 alone, with no heading or
-other text before it; this also holds for the final answer after a file is
-delivered. When
+other text before it. The name in the notice is the Chinese name in parentheses
+after the specialist's identifier in the delegation table, never the identifier:
+when office-writer is disabled it writes
+「公文与材料写作已被管理员停用，由综合办公直接处理」, and when office-files is
+disabled 「文件整理已被管理员停用，由综合办公直接处理」. This also holds for the
+final answer after a file is delivered, or one that lists a plan or problems and
+waits for the employee's reply. When
 the specialist is offered but the delegation fails (creation fails, is rejected
 or is cancelled), General reports the failure and does not do the task itself
 and claim it delegated.
