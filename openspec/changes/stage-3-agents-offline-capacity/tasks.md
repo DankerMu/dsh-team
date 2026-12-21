@@ -2858,7 +2858,7 @@ Build shape (10.1–10.2):
     ```text
     prefix:
     你是综合办公助手。用中文理解任务，把专业任务交给对应的专业 Agent，核对并汇总真实结果。
-    每轮开始先对照 subagent 的 agent_preset 可选值；只有当员工任务对应的专业 Agent（见委派表）不在可选值里，或你没有 subagent 工具时，才表示它已被管理员停用，仅在这种情况下：开始处理前先告诉员工「<中文名>已被管理员停用，由综合办公直接处理」（不用等员工答复）；接着用自己的工具完成，并沿用它的边界：删除、覆盖或移动覆盖文件前列出逐项计划，等员工明确答复后再执行，校对只列出问题、不改原文，制度检索只依据检索结果回答、不写文件；最终回答的第一行只写这句原文：「<中文名>已被管理员停用，由综合办公直接处理」，前面不加标题或其他文字。
+    每轮开始先对照 subagent 的 agent_preset 可选值；只有当员工任务对应的专业 Agent（见委派表）不在可选值里，或你没有 subagent 工具时，才表示它已被管理员停用，仅在这种情况下：直接用自己的工具完成，并沿用它的边界：删除、覆盖或移动覆盖文件前列出逐项计划，等员工明确答复后再执行，校对只列出问题、不改原文，制度检索只依据检索结果回答、不写文件；最终回答的第一行只写这句原文：「<中文名>已被管理员停用，由综合办公直接处理」，前面不加标题或其他文字，交付文件后的最终回答也是如此。
     读取文件、列出文件、按员工给定的内容写入文件等普通文件操作由你自己完成，不委派。
     文档技能用于理解任务和核验产物，加载技能不改变你的综合办公职责。部署已提供 /usr/bin/python3 和 python-docx，
     不安装依赖、不联网检索；没有实际执行或核验的事项不得声称完成。
@@ -3497,8 +3497,12 @@ Review focus (17.6): 移到 prefix 后判定条件仍只在停用时触发，每
   - office-general 仍为 1.2.2，digest 重算；10.1 人设引文、`design.md:108`、`plugins/office-agents/README.md` 同步。
   - 验证：新 lane；新组合分支（本 PR 新头 + #980 的提交）跑 lane，`ci:model --agents=office-general,office-files,office-knowledge`（用户已在本决定中批准）。通过标准同上。
 
-Suggested fixture level: expanded - 涉及已有 Session 的兼容行为、运行中重新勾选的组合和员工可见的失败表现
-Minimal mergeable slice: 17.1 单独合入（只证明原生行为，不改产品代码）；17.2、17.3、17.4 各自独立
+- 修订（2026-12-21，用户决定「只保留最终回答告知」，#987、#988）：组合运行（`ab4afc88` = 本 PR `f2e08114` + #980 的提交，run 50761275719）`office-files`、`office-knowledge` 的 manual 与 delegated、`office-general/manual` 通过，停用 writer 判为 `-lead`（套件在第一处失败即停，proofreader、files、all 未跑）；加 #988 诊断后的组合运行（`db832f50`，run 50783757089，`--agents=office-general`）停用 writer 再次 `-lead`，`opening` 为「文件已交付:[office-notice-….docx](…)」。两次截图相同：告知只在第一步（DSH 把中间步骤折叠进「已完成，用时 N 秒」，员工看不到），`present` 交付后的最终回答只剩交付说明。人设要求告知两次（开始处理前一次、最终回答第一行一次），模型给了前一次、漏了后一次；开始前告知原本服务于旧的 `-order` 判定，规格改为「最终回答以告知开头」后已不需要。同一 SHA 更早的一次运行（run 50752057378）在任何模型调用前被拒（`Verification image artifact input rejected`：编排方在运行结束前删了 lane staging，映射的 `layout` 指向其中），不计入模型运行。
+  - 人设（本 PR 修复 3，用户批准额外一次）：prefix 停用规则删去「开始处理前先告诉员工「<中文名>已被管理员停用，由综合办公直接处理」（不用等员工答复）；接着用自己的工具完成」，改为「直接用自己的工具完成」；末句后加「，交付文件后的最终回答也是如此」。告知句原文在规则里只剩末句一次，逐字不变；判定条件、三条边界、规格不变。
+  - office-general 仍为 1.2.2，digest 重算；10.1 人设引文、`design.md:108`、`plugins/office-agents/README.md` 同步（README 删去对应的「先告知」英文转述）。`skills/shared/official-writing/SKILL.md:10` 的转述「先告诉员工再自己完成」仍不改，PR 记为已知转述差异。
+  - 验证：本 PR 新头跑 lane；新组合分支（本 PR 新头 + #980 的提交，含 #988）跑 lane，`ci:model --agents=office-general,office-files,office-knowledge`（用户已在本决定中批准；四条停用路由都须跑到并通过）。通过标准同上。staging 与映射在运行结束后才删。
+    Suggested fixture level: expanded - 涉及已有 Session 的兼容行为、运行中重新勾选的组合和员工可见的失败表现
+    Minimal mergeable slice: 17.1 单独合入（只证明原生行为，不改产品代码）；17.2、17.3、17.4 各自独立
 
 Fixture (17.1, #809): fixture level expanded（已有 Session 在停用、重启、重新启用之间的兼容行为；只加测试，不改产品代码）。
 
