@@ -3,6 +3,7 @@ import type { ModelObserver } from './model-observer-fixture.ts';
 import { DATA_TURN } from './office-data-case.ts';
 import { runOfficeDelegatedScenario } from './office-delegated-model-fixture.mjs';
 import { FILES_DELEGATED, GENERAL_TURN, PROOFREADER_DELEGATED } from './office-delegation-case.ts';
+import { DELEGATION_FAILURE } from './office-delegation-failure-case.ts';
 import { DISABLED_ROUTES } from './office-disabled-route-case.ts';
 import { runDisabledRouteScenario } from './office-disabled-route-model-fixture.mjs';
 import { EVENT_TURN } from './office-event-case.ts';
@@ -64,6 +65,9 @@ const disabled = (name: string): Runner => {
   return (io) => runDisabledRouteScenario(io, build);
 };
 
+/** Last of the run: its home patch and the broken writer stay until the instance goes. */
+const delegationFailure: Runner = (io) => runDisabledRouteScenario(io, DELEGATION_FAILURE);
+
 /**
  * One runner per `<id>/<case>` of `MODEL_AGENT_CASES` (`scripts/model-agents.mjs`); the
  * integration project checks that both key sets are equal.
@@ -92,4 +96,5 @@ export const RUNNERS: Readonly<Record<string, Runner>> = {
   'office-general/disabled-files': disabled('files'),
   'office-general/disabled-proofreader': disabled('proofreader'),
   'office-general/disabled-all': disabled('all'),
+  'office-general/delegation-failure': delegationFailure,
 };

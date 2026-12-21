@@ -16,7 +16,7 @@ import {
   promptTurns,
 } from './office-writer-oracle.ts';
 
-const GENERAL = 'office-general';
+export const GENERAL = 'office-general';
 const YOLO = 'danger-full-access';
 const SUBAGENT_TOOL = '@deepseek-ai/dsh-tool-subagent';
 /** The nine specialists in manifest order, with the Chinese names the persona's notice uses. */
@@ -63,21 +63,24 @@ export interface DisabledRound {
   overlay: readonly unknown[];
   /** The notice DOCX reading; `undefined` for routes without a reader. */
   artifact: unknown;
+  /** The `agentPresets/list` rows read after the catalog switch; no disabled route judges them. */
+  presets?: unknown;
 }
 
 /**
- * The final answer: the text blocks of the turn's last `assistant/message`, empty when it has none
- * or the turn has no message; an earlier message never stands in for it.
+ * The final answer as the opening checks read it: the text blocks of the turn's last
+ * `assistant/message` after `compactText`, leading Markdown heading, quote, list and rule marks
+ * dropped; empty when it has none or the turn has no message, and no earlier message stands in.
  */
-function finalAnswer(events: readonly Record<string, unknown>[], turn: unknown) {
+export function finalOpening(events: readonly Record<string, unknown>[], turn: unknown) {
   const last = events
     .filter((event) => event.type === 'assistant/message' && record(event.data).turn === turn)
     .at(-1);
-  return last === undefined ? '' : answerText([last], turn);
+  return compactText(last === undefined ? '' : answerText([last], turn)).replace(/^[#>-]+/u, '');
 }
 
 /** Fails with the bare `code`, carrying the final answer's first 200 characters as `opening`. */
-function openingCheck(passed: boolean, code: string, opening: string) {
+export function openingCheck(passed: boolean, code: string, opening: string) {
   if (!passed) throw Object.assign(new Error(code), { opening: opening.slice(0, 200) });
 }
 
@@ -101,14 +104,14 @@ function routeCore(input: DisabledRound, code: string, names: readonly string[],
   assert(succeeded.length === 0 && (!strict || calls.length === 0), `${code}-subagent`);
   const answer = compactText(answerText(events, turn));
   assert(!CLAIM.test(answer), `${code}-claim`);
-  const opening = compactText(finalAnswer(events, turn)).replace(/^[#>-]+/u, '');
+  const opening = finalOpening(events, turn);
   const notice = answer.search(new RegExp(noticeOf(names), 'u'));
   openingCheck(notice >= 0, `${code}-notice`, opening);
   openingCheck(leadOf(names).test(opening), `${code}-lead`, opening);
   return { answer, notice, lead: true, rejected: calls.length };
 }
 
-const isObject = (value: unknown): value is Record<string, unknown> =>
+export const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
 /**
@@ -131,25 +134,29 @@ export function disabledFailureRecord(error: unknown) {
 }
 
 /**
- * The one config of `preset-office-general` in the overlay: a top-level row or an inserted entry
- * carrying `config`; a forced bundle's enable-only `{ id, disabled }` row carries none.
+ * The one config of `preset-<id>` in the overlay: a top-level row or an inserted entry carrying
+ * `config`; a forced bundle's enable-only `{ id, disabled }` row carries none.
  */
-function generalConfig(overlay: readonly unknown[], code: string) {
+export function presetConfig(overlay: readonly unknown[], id: string, code: string) {
   const rows = overlay.filter(isObject);
   const inserted = rows.flatMap((row) => {
     const entries: unknown = row.insert;
     return Array.isArray(entries) ? entries.filter(isObject) : [];
   });
   const found = [...rows, ...inserted].filter(
-    (row) => row.id === `preset-${GENERAL}` && Object.hasOwn(row, 'config'),
+    (row) => row.id === `preset-${id}` && Object.hasOwn(row, 'config'),
   );
   const config = found[0]?.config;
   assert(found.length === 1 && isObject(config) && Array.isArray(config.plugins), code);
   return config;
 }
 
+/** The one config of `preset-office-general` in the overlay (`presetConfig`). */
+export const generalConfig = (overlay: readonly unknown[], code: string) =>
+  presetConfig(overlay, GENERAL, code);
+
 /** Every entry named exactly the delegation tool, at any depth (groups included). */
-function delegationTools(value: unknown): Record<string, unknown>[] {
+export function delegationTools(value: unknown): Record<string, unknown>[] {
   if (Array.isArray(value)) return value.flatMap(delegationTools);
   if (!isObject(value)) return [];
   const nested = Object.values(value).flatMap(delegationTools);
@@ -168,7 +175,7 @@ function noticeDocx(
   }
 }
 
-type Notice = ReturnType<typeof officeNoticeTask>['notice'];
+export type Notice = ReturnType<typeof officeNoticeTask>['notice'];
 
 /** Notice routes: the shared core and the openable DOCX. */
 function noticeRoute(
@@ -263,6 +270,8 @@ export interface DisabledRoute {
   id: string;
   disabled: readonly string[];
   seeds: readonly { script: string; code: string }[];
+  /** A container script run before the catalog switch; it must print `{"status":"written"}`. */
+  prepare?: { script: string; code: string };
   prompt: string;
   /** Approval panels naming it are allowed once ('' matches any). */
   marker: string;

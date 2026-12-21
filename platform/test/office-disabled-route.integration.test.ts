@@ -554,7 +554,8 @@ async function drive(
     const failure = await run({
       // The browser seam is mocked, so no CDP method is ever called on either page.
       page: OLD_PAGE,
-      rpc: () => Promise.resolve({ items: lists.shift() }),
+      rpc: (method: string) =>
+        Promise.resolve(method === 'session/list' ? { items: lists.shift() } : { presets: [] }),
       exec: (script: string) => {
         scripts.push(script);
         return Promise.resolve(JSON.stringify(replies.shift()));
