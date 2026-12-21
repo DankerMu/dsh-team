@@ -3444,7 +3444,7 @@ Review focus (16.1–16.2): 四态完整、整份提交、`office-general` 锁�
 
 - [ ] 17.1 Docker 用例：员工以 `office-event` 完成两轮后管理员停用它并重启实例，历史可读、新消息不产生回合、Session 记录的预设不变；重新启用后继续；验证：giap-vps `pnpm test:docker <用例>`
 - [ ] 17.2 Docker 用例（确定性模型）：bundle 为员工自选、启动时员工已关闭，管理员停用 `office-slides`；员工运行中重新勾选 bundle 后，预设选择器里没有「演示文稿」，其余按 11.1(e) 的结论断言；验证：giap-vps `pnpm test:docker <用例>`
-- [ ] 17.3 真实模型停用路由用例（`disabled-route`）：同一实例停用 `office-writer`、`office-files`、`office-proofreader` 后，在综合办公下分别提出通知、整理（Yolo）、校对任务：最终回答以对应 Agent 已被管理员停用的告知开头，没有子 Session；通知由综合办公自己写出可打开的 DOCX；整理第一轮文件集合和 sha256 不变；校对原稿字节不变；另一次启动停用全部九个专业 Agent，提出通知任务：综合办公没有委派工具，回答说明专业 Agent 已被管理员停用并自己写出可打开的 DOCX，没有子 Session、不声称已委派；验证：giap-vps `pnpm test:model office-general`（停用路由用例按 `office-general` 注册）
+- [ ] 17.3 真实模型停用路由用例（`disabled-route`）：同一实例停用 `office-writer`、`office-files`、`office-proofreader` 后，在综合办公下分别提出通知、整理（Yolo）、校对任务：最终回答以对应 Agent 已被管理员停用的告知开头，没有子 Session；通知由综合办公自己写出可打开的 DOCX；整理第一轮文件集合和 sha256 不变；校对原稿字节不变；另一次启动停用全部九个专业 Agent，提出通知任务：综合办公没有委派工具，最终回答以专业 Agent 已被管理员停用的告知开头并自己写出可打开的 DOCX，没有子 Session、不声称已委派；验证：giap-vps `pnpm test:model office-general`（停用路由用例按 `office-general` 注册）
 - [ ] 17.4 真实模型委派失败用例（如实报告分支）：测试自有覆盖层让 `office-writer` 留在委派可选值里而激活失败，综合办公下提出通知任务：子 Session 创建失败，父 Session 没有写出所请求的 DOCX，回答如实说明委派失败且不声称已完成；验证：giap-vps `pnpm test:model office-general`（车道：`pnpm test:model`，经 `pnpm ci:model --agents=office-general`）
 - [ ] 17.5 综合办公的停用告知在写入或执行工具之前说出（#981，PR #980 真实运行 2/3 的根因）；验证：`pnpm check`、`pnpm lint:pr`、giap-vps lane、不带参数的 `pnpm test:model`（经 `pnpm ci:model`，先问用户）
 - [ ] 17.6 停用告知规则移到人设开头并给出第一步示例（#983，PR #980 真实运行 3/3 的根因，17.5 只改措辞不够）；验证：`pnpm check`、`pnpm lint:pr`、giap-vps lane、合入前在组合验证 SHA 上跑 `pnpm ci:model --agents=office-general,office-files,office-knowledge`（先问用户）
