@@ -3492,6 +3492,10 @@ Review focus (17.6): 移到 prefix 后判定条件仍只在停用时触发，每
   - 人设（本 PR 修复 1）：prefix 里的停用规则仍是一整句条件句、位置不变；「本轮第一步的回复正文必须以……开头，并在同一步发起工具调用（例如……read……）；说出这句话之前不调用任何写入或执行工具（write、edit、bash），也不先列计划或问题；」改为「开始处理前先告诉员工这句话（不用等员工答复）；」，末句「最终回答开头再写一次这句告知」改为「最终回答必须以这句原文开头：「<中文名>已被管理员停用，由综合办公直接处理」」。告知句原文在规则里出现两次（开头一次、末句一次），逐字不变；判定条件、三条边界不变。
   - office-general 仍为 1.2.2（高于 main 的 1.2.1），digest 重算；10.1 人设引文、`design.md:108`、`plugins/office-agents/README.md` 同步。`skills/shared/official-writing/SKILL.md:10` 的转述「先告诉员工再自己完成」不改（改它会连带 writer 版本），PR 记为已知转述差异。
   - 验证：新 lane；新组合分支（本 PR 新头 + #980 改判定后的提交）跑 lane，`ci:model --agents=office-general,office-files,office-knowledge`，跑前先问用户。通过标准同上。
+- 修订（2026-12-21，用户决定，#987）：组合运行（`6b69241b` = 本 PR `a145fd7c` + #980 改判定后的提交与全部停用场景措辞，run 50740950690）`office-files`、`office-knowledge` 的 manual 与 delegated、`office-general/manual`、停用 writer 与停用 files 全部通过（两条 `-lead` 成立、告知位置 0），停用 proofreader 判为 `-lead`：整轮含告知，但最后一条回答（多级标题的长篇校对报告）不以整句告知开头。同一 SHA 的上一次运行（run 50739660893）失败在 `office-files-parent-tools`（#962 类间歇，已记录）。
+  - 人设（本 PR 修复 2，用户批准额外一次）：prefix 停用规则末句「最终回答必须以这句原文开头：「<中文名>已被管理员停用，由综合办公直接处理」」改为「最终回答的第一行只写这句原文：「<中文名>已被管理员停用，由综合办公直接处理」，前面不加标题或其他文字」。其余措辞、条件、三条边界、告知句原文不变；规格「以……开头」不变（第一行是它的可执行写法）。
+  - office-general 仍为 1.2.2，digest 重算；10.1 人设引文、`design.md:108`、`plugins/office-agents/README.md` 同步。
+  - 验证：新 lane；新组合分支（本 PR 新头 + #980 的提交）跑 lane，`ci:model --agents=office-general,office-files,office-knowledge`（用户已在本决定中批准）。通过标准同上。
 
 Suggested fixture level: expanded - 涉及已有 Session 的兼容行为、运行中重新勾选的组合和员工可见的失败表现
 Minimal mergeable slice: 17.1 单独合入（只证明原生行为，不改产品代码）；17.2、17.3、17.4 各自独立
