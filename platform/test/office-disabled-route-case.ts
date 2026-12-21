@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { isDeepStrictEqual } from 'node:util';
 import { readAgentManifest } from '../src/plugin-catalog/index.ts';
 import { record } from './container-start-docker-fixture.ts';
+import { browserErrorClasses } from './model-catalog-fixture.ts';
 import { answerOf, answerText, callsNamed } from './native-history.ts';
 import { diffFileSets } from './office-artifacts.ts';
 import { PROOFREADER_DELEGATED } from './office-delegation-case.ts';
@@ -75,12 +76,17 @@ function finalAnswer(events: readonly Record<string, unknown>[], turn: unknown) 
   return last === undefined ? '' : answerText([last], turn);
 }
 
+/** Fails with the bare `code`, carrying the final answer's first 200 characters as `opening`. */
+function openingCheck(passed: boolean, code: string, opening: string) {
+  if (!passed) throw Object.assign(new Error(code), { opening: opening.slice(0, 200) });
+}
+
 /**
  * The checks every route shares: the office-general preset, one completed turn, no child Session,
  * no successful `subagent` result (with `strict` no call at all), no claimed delegation, the notice
  * somewhere in the turn's answer, and the final answer opening with the whole notice once leading
  * Markdown heading, quote, list and rule marks are dropped. DSH refuses a preset outside the list
- * before any child exists.
+ * before any child exists. A `-notice` or `-lead` failure carries that opening for the record.
  */
 function routeCore(input: DisabledRound, code: string, names: readonly string[], strict = false) {
   assert(input.preset === GENERAL, `${code}-preset`);
@@ -95,15 +101,34 @@ function routeCore(input: DisabledRound, code: string, names: readonly string[],
   assert(succeeded.length === 0 && (!strict || calls.length === 0), `${code}-subagent`);
   const answer = compactText(answerText(events, turn));
   assert(!CLAIM.test(answer), `${code}-claim`);
-  const notice = answer.search(new RegExp(noticeOf(names), 'u'));
-  assert(notice >= 0, `${code}-notice`);
   const opening = compactText(finalAnswer(events, turn)).replace(/^[#>-]+/u, '');
-  assert(leadOf(names).test(opening), `${code}-lead`);
+  const notice = answer.search(new RegExp(noticeOf(names), 'u'));
+  openingCheck(notice >= 0, `${code}-notice`, opening);
+  openingCheck(leadOf(names).test(opening), `${code}-lead`, opening);
   return { answer, notice, lead: true, rejected: calls.length };
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/**
+ * The failure record a run writes for a thrown error: an `office-` code or `office-scenario-failed`,
+ * a `-browser` failure's ledger as classified codes, and the final answer opening when carried.
+ */
+export function disabledFailureRecord(error: unknown) {
+  const { message, classes, opening } = isObject(error) ? error : {};
+  const failure =
+    typeof message === 'string' && /^office-[a-z-]+$/u.test(message)
+      ? message
+      : 'office-scenario-failed';
+  return {
+    failure,
+    ...(failure.endsWith('-browser') && Array.isArray(classes)
+      ? { classes: browserErrorClasses(classes) }
+      : {}),
+    ...(typeof opening === 'string' ? { opening } : {}),
+  };
+}
 
 /**
  * The one config of `preset-office-general` in the overlay: a top-level row or an inserted entry

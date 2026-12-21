@@ -18,6 +18,7 @@ import { READ_FILE_SET } from './office-artifacts.ts';
 import {
   DISABLED_ROUTES,
   disabledAllReview,
+  disabledFailureRecord,
   disabledFilesReview,
   disabledProofreaderReview,
   disabledWriterReview,
@@ -478,6 +479,45 @@ it.each([
   );
 });
 
+/** The error the writer review throws; a `-notice` or `-lead` failure carries `opening`. */
+function writerFailure(steps: readonly Event[], extra: object = {}) {
+  try {
+    disabledWriterReview(noticeRound(steps, extra), notice);
+  } catch (error) {
+    return error as Error & { opening?: unknown };
+  }
+  throw new Error('no failure');
+}
+const WRITER_CODE = 'office-general-disabled-writer';
+// The notice after compactText; the first 200 characters of LONG end exactly at 乙.
+const TOLD = '公文与材料写作已被管理员停用,由综合办公直接处理。';
+const LONG = `${'甲'.repeat(199)}乙${'丙'.repeat(50)}${WRITER}`;
+it.each([
+  ['a final answer past 200 characters', finalAnswer(LONG), {}, 'lead', `${'甲'.repeat(199)}乙`],
+  [
+    'the notice only in an earlier message',
+    [...stepOf(0, WRITER, ['bash', 'w']), ...stepOf(1, '通知已保存为 DOCX。')],
+    {},
+    'lead',
+    '通知已保存为DOCX。',
+  ],
+  ['a heading first', finalAnswer(`## 已保存。\n\n${WRITER}`), {}, 'lead', `已保存。${TOLD}`],
+  ['a quote first', finalAnswer(`> 好的。${WRITER}`), {}, 'lead', `好的。${TOLD}`],
+  [
+    'a final message without a text block',
+    [...stepOf(0, WRITER, ['read', 'r']), ...stepOf(1, undefined, ['bash', 'w'])],
+    {},
+    'lead',
+    '',
+  ],
+  ['no notice', finalAnswer('好的，通知已保存。'), {}, 'notice', '好的,通知已保存。'],
+  ['a child Session', NOTICE_STEPS, { children: 1 }, 'child', undefined],
+  ['a claimed delegation', [...NOTICE_STEPS, ...stepOf(3, '已委派完成。')], {}, 'claim', undefined],
+] as const)('fails the writer route on %s, opening attached', (_, steps, extra, code, opening) => {
+  const error = writerFailure(steps, extra);
+  expect([error.message, error.opening]).toStrictEqual([`${WRITER_CODE}-${code}`, opening]);
+});
+
 const FILE_SET = officeReadScript(READ_FILE_SET, '/data/work', 'office-files-observer');
 const WRITTEN = { status: 'written' };
 // The mocked .mjs exports are untyped (allowJs without checkJs); each is a vi.fn() above.
@@ -556,11 +596,11 @@ it('runs the disabled writer route: catalog first, reset, both file sets, then t
   expect(outcome.report).toEqual(JSON.parse(JSON.stringify(disabledWriterReview(round, notice))));
 });
 
-const driveFiles = (listed: readonly unknown[]) =>
+const driveFiles = (listed: readonly unknown[], text = FILES_TEXT) =>
   drive(
     'files',
     [WRITTEN, ...FILES_SEEDS.map(() => WRITTEN), reading(SEEDED), reading(SEEDED)],
-    history(FILES_PROMPT, filesSteps(FILES_TEXT)),
+    history(FILES_PROMPT, filesSteps(text)),
     () => Promise.resolve(THREE_OVERLAY),
     listed,
   );
@@ -615,6 +655,32 @@ it('records the classified browser ledger beside the catalog browser code, never
   expect(outcome.report).toEqual({ failure, classes: ['TypeError', 'other'] });
   // The switch failed, so the only page the runner holds is the one it was given.
   expect(nthArguments(captureSettledScreenshot, 0)).toEqual([OLD_PAGE]);
+});
+
+it('records the final answer opening beside a -lead failure', async () => {
+  const outcome = await driveFiles([], `好的。${FILES_TOLD}`);
+  const failure = 'office-general-disabled-files-lead';
+  expect(outcome.failure).toBe(failure);
+  expect(outcome.report).toStrictEqual({
+    failure,
+    opening: '好的。文件整理已被管理员停用,由综合办公直接处理。',
+  });
+});
+
+const LEAD = `${WRITER_CODE}-lead`;
+const lead = (opening: string) => Object.assign(new Error(LEAD), { opening });
+const BROWSER = 'office-general-disabled-catalog-browser';
+it.each([
+  ['a -lead error', lead('好的。'), { failure: LEAD, opening: '好的。' }],
+  ['a -lead error with an empty opening', lead(''), { failure: LEAD, opening: '' }],
+  [
+    'a -browser error',
+    Object.assign(new Error(BROWSER), { classes: ['TypeError', 'Uncaught secret'] }),
+    { failure: BROWSER, classes: ['TypeError', 'other'] },
+  ],
+  ['a non-office message', new Error('ECONNREFUSED'), { failure: 'office-scenario-failed' }],
+])('maps %s to its failure record', (_, error, expected) => {
+  expect(disabledFailureRecord(error)).toStrictEqual(expected);
 });
 
 interface Switch {

@@ -9,8 +9,8 @@ import {
   typeComposer,
 } from '../../scripts/probe-dsh-api-ui.mjs';
 import { boundSession, startOfficeTask } from './office-agent-model-fixture.mjs';
-import { browserErrorClasses } from './model-catalog-fixture.ts';
 import { READ_FILE_SET } from './office-artifacts.ts';
+import { disabledFailureRecord } from './office-disabled-route-case.ts';
 import { WORKSPACE_RESET } from './office-delegation-case.ts';
 import { officeReadScript } from './office-docx-fixture.ts';
 import { settleTurns } from './office-round-fixture.mjs';
@@ -19,8 +19,7 @@ import { settleTurns } from './office-round-fixture.mjs';
  * A disabled-route case on the default 综合办公 seat: the catalog switched to the route's disabled
  * set first (restarting, on a new browser, only when the set changes), `/data/work` reset and
  * seeded, one turn on the page the switch returned, then the route's verdict over the history, both
- * file-set reads, the child count, overlay and artifact. A `-browser` failure also records the
- * ledger's classified codes.
+ * file-set reads, the child count, overlay and artifact. A failure writes `disabledFailureRecord`.
  */
 export async function runDisabledRouteScenario(io, build) {
   const { rpc, exec, evidence, catalog } = io;
@@ -56,14 +55,7 @@ export async function runDisabledRouteScenario(io, build) {
     await captureSettledScreenshot(page, join(evidence, `${ID}-completed.png`));
     await writeFile(join(evidence, `${ID}.json`), JSON.stringify(verdict));
   } catch (error) {
-    const failure = /^office-[a-z-]+$/.test(error.message)
-      ? error.message
-      : 'office-scenario-failed';
-    const ledger =
-      failure.endsWith('-browser') && Array.isArray(error.classes)
-        ? { classes: browserErrorClasses(error.classes) }
-        : {};
-    await writeFile(join(evidence, `${ID}.json`), JSON.stringify({ failure, ...ledger }));
+    await writeFile(join(evidence, `${ID}.json`), JSON.stringify(disabledFailureRecord(error)));
     await captureSettledScreenshot(page, join(evidence, `${ID}-failure.png`));
     throw error;
   }
