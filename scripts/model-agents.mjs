@@ -43,9 +43,13 @@ export const MODEL_AGENT_CASES = Object.freeze({
     Object.freeze({ case: 'manual', phase: 'office-knowledge-manual' }),
     Object.freeze({ case: 'delegated', phase: 'office-knowledge-delegated' }),
   ]),
-  // Last: the lightest case, so a failure before it skips the least.
+  // Last: its manual case is the lightest; the disabled routes follow it, since each changes the
+  // Agent catalog for the rest of the run (two restarts) and leaves it disabled.
   'office-general': Object.freeze([
     Object.freeze({ case: 'manual', phase: 'office-general-manual' }),
+    ...['writer', 'files', 'proofreader', 'all'].map((name) =>
+      Object.freeze({ case: `disabled-${name}`, phase: `office-general-disabled-${name}` }),
+    ),
   ]),
 });
 
