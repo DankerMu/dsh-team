@@ -3516,7 +3516,7 @@ Risk packs: selected - 共享改动（人设，`model-budget`）；Agent 版本�
     - #989 的 `delegation-failure`；
     - `office-files` 与 `office-knowledge` 的 manual 与 delegated。
   - 失败时的处理：
-    - 停用路由判为 `-notice`、`-lead` 的，按人设问题处理，停下回到用户，并带上 `opening`；停用路由的 `-subagent`、`-claim`、`-child` 同样按人设问题处理。
+    - 停用路由判为 `-notice`、`-lead` 的，按人设问题处理，停下回到用户，并带上 `opening`；停用路由的 `-subagent`、`-claim`、`-child` 以及 files、proofreader 路由的 `-plan`、`-findings`、`-workspace`、`-original` 同样按人设问题处理。
     - `delegation-failure`（#989 的 `office-general-delegation-failure-*`）判为 `-attempt`、`-subagent`、`-child`、`-docx`、`-claim`、`-report` 的，都按人设问题处理，停下回到用户；`-claim`、`-report` 带上 `opening`。判为 `-inject`、`-overlay` 的是注入机制问题，如实报告并问用户。
     - 委派正常路径的回归（`office-files-parent-tools`、`office-files-relay`、`office-delegation-*`，以及 `office-files`、`office-knowledge` delegated 的其他判定码）按人设问题处理，停下回到用户（与 17.6 相同）。
     - 与人设无关的失败（#962 类、环境）如实报告，并问用户。
