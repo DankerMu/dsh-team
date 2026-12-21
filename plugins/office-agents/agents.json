@@ -5,10 +5,10 @@
       "id": "office-general",
       "name": "综合办公",
       "description": "理解办公任务、选择专业能力、核对并汇总结果",
-      "version": "1.2.1",
+      "version": "1.2.2",
       "disableable": false,
       "skillDirs": ["skills/shared"],
-      "digest": "c63443652cb1bb0a8ab846099bfd4c2b97fb4c37c89c209552b7e54057719e37"
+      "digest": "f52edbf72233344878dafa42657c1fc34ca475649dbab7b6cd758e23e1745e88"
     },
     {
       "id": "office-writer",

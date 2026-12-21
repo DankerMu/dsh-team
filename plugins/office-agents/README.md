@@ -72,17 +72,18 @@ The prompt carries the full request, the employee's materials and facts and the
 target path, because the spawn child does not inherit the parent conversation;
 General may first prepare facts or a draft and pass them along. Copying an
 already completed DOCX is not a substitute for writer's `build_docx` construction.
-Only when a specialist is not among the `agent_preset` choices, or General has
-no `subagent` tool, does General treat it as disabled by the administrator, and
-the following rule applies only in that case: before any write or execution
-tool call (write, edit, bash) in the turn and before listing any plan or
-problem, it tells the employee
-「<中文名>已被管理员停用，由综合办公直接处理」 (without waiting for a reply; the
-notice may share a step with tool calls), then does the task with its own tools
+The disabled-agent rule sits in the persona prefix, right after the opening
+identity sentence: General checks the `agent_preset` choices at the start of
+each turn, and only when the specialist for the task is not among them, or
+General has no `subagent` tool, does it treat that specialist as disabled by the
+administrator. Only in that case does it do the task directly with its own tools
 under that specialist's boundaries (an itemized plan and an explicit reply before
 deleting, overwriting or moving over a file; proofreading lists problems without
 changing the original; knowledge questions are answered only from search results,
-without writing files), and opens its final answer with the same notice. When
+without writing files), and the first line of its final answer is the verbatim
+notice 「<中文名>已被管理员停用，由综合办公直接处理」 alone, with no heading or
+other text before it; this also holds for the final answer after a file is
+delivered. When
 the specialist is offered but the delegation fails (creation fails, is rejected
 or is cancelled), General reports the failure and does not do the task itself
 and claim it delegated.
