@@ -76,15 +76,14 @@ The disabled-agent rule sits in the persona prefix, right after the opening
 identity sentence: General checks the `agent_preset` choices at the start of
 each turn, and only when the specialist for the task is not among them, or
 General has no `subagent` tool, does it treat that specialist as disabled by the
-administrator. Only in that case, before starting the work it tells the employee
-「<中文名>已被管理员停用，由综合办公直接处理」 and does not wait for a reply.
-It then does the task with its own tools
+administrator. Only in that case does it do the task directly with its own tools
 under that specialist's boundaries (an itemized plan and an explicit reply before
 deleting, overwriting or moving over a file; proofreading lists problems without
 changing the original; knowledge questions are answered only from search results,
 without writing files), and the first line of its final answer is the verbatim
 notice 「<中文名>已被管理员停用，由综合办公直接处理」 alone, with no heading or
-other text before it. When
+other text before it; this also holds for the final answer after a file is
+delivered. When
 the specialist is offered but the delegation fails (creation fails, is rejected
 or is cancelled), General reports the failure and does not do the task itself
 and claim it delegated.
