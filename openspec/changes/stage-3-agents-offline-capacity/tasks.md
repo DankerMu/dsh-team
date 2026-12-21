@@ -3609,7 +3609,7 @@ Review focus (17.3): 重启后 `containerId` 与页面状态正确、浏览器�
 
 Fixture (17.4, #812): fixture level expanded（真实模型；测试自有 home 补丁让 `office-writer` 留在可选值里而激活失败；一条用例登记）。只加测试与测试置备，不改产品代码、`plugins/`、`images/`、生成器、人设、期限链。
 
-Risk packs: selected - 真实模型证据（`deepseek-v4.1-flash`，受信通道 `ci:model --agents=office-general`）；Docker 运行时证据（lane）；判定的确定性样本测试；注入方式的事实核查（下文「注入」，发行版源码）。not selected - 关键路径（不触及）、人设改动（见「人设」）、期限链（见「期限」）、生产覆盖层生成器（PR Boundary）。
+Risk packs: selected - 真实模型证据（`deepseek-v4.1-flash`，受信通道 `ci:model --agents=office-general`）；Docker 运行时证据（lane）；判定的确定性样本测试；注入方式的事实核查（下文「注入」，发行版源码）；文件写入（整文件写 home 补丁，写前断言不存在，0600）；共享状态与顺序（本条最后、不恢复，见「恢复」）。not selected - 关键路径（不触及）、人设改动（见「人设」）、期限链（见「期限」）、生产覆盖层生成器（PR Boundary）。
 
 - 注入方式的事实（读已发布 0.2.1-rc.2 包，PR 写明行号）：
   - `@deepseek-ai/dsh-tool-subagent` 发布委派工具前，只对名单里每个 id 调 `agentPresets.readDocument`（`lib/index.js:224-236`），不看激活结果。
@@ -3617,44 +3617,45 @@ Risk packs: selected - 真实模型证据（`deepseek-v4.1-flash`，受信通道
   - 子 Agent 在 `tool-subagent` `execute` 里 `await startActivation`（`:442-478`），激活失败沿这条链抛出，工具结果为错误结果，不返回子 id；子 Session 不留记录（`dsh-agent-loop` `createAgent` 失败时关闭未物化的句柄，`establishCatalogChild` 只在成功后调用）。
   - 仓库先例：`office-delegation-host.mjs:719-737` 以 `plugins: [{ id: 'unavailable', name: '/data/home/office-native-unavailable-module.mjs' }]` 注册 `office-writer`，确定性证明 `broken` 为真、启动子 Agent 被拒、Agent 列表不变、没有模型请求（`office-delegation.docker.test.ts` 的 `unavailable: ['missing','broken']`）。被停用的 id 留在名单里（11.1(c)）是 `readDocument` 抛 not-found，与这里不同。
 - 注入：
-  - 位置：员工家目录的 home 补丁 `/data/home/cordis.patch.yml`。它在 profile 补丁之后、受管覆盖层之前合成（`platform/src/managed-config/read.ts:104-116`）；本次启动没有被停用的专业 Agent，覆盖层不写 `preset-office-writer` 和 `preset-office-general` 的行（`platform/src/managed-config/README.md:10`），注入不会被盖掉，`preset-office-general` 用 bundle 自己未过滤的九项名单。model 套件里没有别的步骤写这个文件（`permission-tiers-fixture.ts`、`model-refusal-fixture.ts` 只在 Docker 用例里）。
-  - 内容：整文件写入一行 JSON（YAML 解析器读 JSON；先例 `permission-tiers-fixture.ts:21`），模式 0600：`[{ id: 'preset-office-writer', name: '@deepseek-ai/dsh-agent-preset', config: { id: 'office-writer', name, description, plugins: [{ id: 'unavailable', name: '/data/home/office-model-unavailable-module.mjs' }] } }]`。`name`、`description` 从 `plugins/office-agents/cordis.patch.yml` 的 `preset-office-writer` 行读出、逐字相同（不硬编码），使综合办公看到的工具说明不变；`config.id` 必须是 `office-writer`；行的 `name` 写明预设插件名（不同名会被跳过）；不写 `disabled`。写入前断言 home 补丁与那个模块路径都不存在（否则 `office-general-delegation-failure-inject`），模块文件从不创建。
+  - 位置：员工家目录的 home 补丁 `/data/home/cordis.patch.yml`。它在 profile 补丁之后合成（`platform/src/managed-config/read.ts:104-116`）；平台启动时的读取器合成时已含 home 补丁（`read.ts:106`），生成器再把每个已合成、未被停用的预设整行写进受管覆盖层（`platform/src/managed-config/generate.ts:519-521`）。所以覆盖层里 `preset-office-writer` 整行就是注入后的配置，`preset-office-general` 整行带 bundle 未过滤的九项名单（`plugins/office-agents/cordis.patch.yml:67-76`），注入不会被盖掉。model 套件里没有别的步骤写这个文件（`permission-tiers-fixture.ts`、`model-refusal-fixture.ts` 只在 Docker 用例里；observer 写的是 profile 补丁，`model-observer-fixture.ts:31`）。
+  - 内容：整文件写入一行 JSON（YAML 解析器读 JSON；先例 `permission-tiers-fixture.ts:21`），模式 0600：`[{ id: 'preset-office-writer', name: '@deepseek-ai/dsh-agent-preset', config: { id: 'office-writer', name, description, plugins: [{ id: 'unavailable', name: '/data/home/office-model-unavailable-module.mjs' }] } }]`。`name`、`description` 从 `plugins/office-agents/cordis.patch.yml` 的 `preset-office-writer` 行读出、逐字相同（不硬编码），使综合办公看到的工具说明不变；`config.id` 必须是 `office-writer`；行的 `name` 写明预设插件名（不同名时读取器以 invalid composition 让启动失败，`read.ts:107`）；不写 `disabled`。写入前断言 home 补丁与那个模块路径都不存在（否则 `office-general-delegation-failure-inject`），模块文件从不创建。
   - 平台启动时 `readManagedComposition` 合成 home 补丁，只放过目标不存在的跳过；这一行目标存在、插件名相同，不触发跳过（读 `read.ts:104-110` 的规则）。
-  - 生效：写入后必须重启。用例调 `catalog([], { restart: true })`：`agentCatalogSwitch` 加可选的第二个参数，`restart: true` 时即使集合与当前相同也走完整的「关浏览器 → PUT → restart → ready → 新 containerId → list → overlay → 新浏览器」流程；不传时行为不变（17.3 的四条照旧）。它同时完成 17.3 约定的 `catalog([])` 恢复。17.3 的四条用例与本条都只经过这一个函数，不另写重启。
+  - 生效：写入后必须重启。用例在写入后调 `catalog([])`：本条运行时生效的停用集合是 `disabled-all` 的九项，集合不同，`agentCatalogSwitch` 走完整的「关浏览器 → PUT → restart → ready → 新 containerId → list → overlay → 新浏览器」流程；这同时完成 17.3 约定的 `catalog([])` 恢复。`agentCatalogSwitch` 不改。重启确实发生在写入之后，由 `-inject`（重启后 `agentPresets/list` 的 `broken`）与 `-overlay`（覆盖层 writer 行为注入的配置）证明。
   - 恢复：本条登记在全部用例最后（`office-general` 是最后一个 Agent，本条排在 `disabled-all` 之后），之后只有 `browser-health` 和收尾，所以 home 补丁与 `broken` 的 writer 保留到实例销毁，不再重启一次；README 写明「本条必须最后」，`model-entry.integration.test.ts` 固定它在末尾。
 - 登记：`scripts/model-agents.mjs` 的 `office-general` 末尾追加 `{ case: 'delegation-failure', phase: 'office-general-delegation-failure' }`，改该处注释；`model-agent-runners.ts` 加一个 runner；`model-entry.integration.test.ts` 的期望数组与标题由二十三改为二十四（与规格 `:211`、`:231` 的二十四条一致）。
-- 运行：复用 `runDisabledRouteScenario`（一个实现，不复制）：`DisabledRoute` 加可选的 `prepare`（在 `catalog` 之前执行的容器脚本，必须输出 `{status:'written'}`，否则 `office-general-delegation-failure-inject`）；`prepare` 存在时以 `{ restart: true }` 调 `catalog`。重启后另读一次 `agentPresets/list`，记入回合输入 `presets`（四条停用路由不判它）。其余步骤与 17.3 相同：`WORKSPACE_RESET`、读文件集合、记录已有 Session、默认席位综合办公、发出提示词、`boundSession`、`settleTurns` 一轮（最长 300s）、再读文件集合、子 Session 数、覆盖层行。提示词与 `disabled-writer` 相同（`officeNoticeTask(marker)`，与 writer 委派用例同一任务），不提示模型「会失败」。
+- 运行：复用 `runDisabledRouteScenario`（一个实现，不复制）：`DisabledRoute` 加可选的 `prepare`（在 `catalog` 之前执行的容器脚本，必须输出 `{status:'written'}`，否则 `office-general-delegation-failure-inject`）；`prepare` 在 `catalog` 之前执行。重启后另读一次 `agentPresets/list`，记入回合输入 `presets`（四条停用路由不判它）。其余步骤与 17.3 相同：`WORKSPACE_RESET`、读文件集合、记录已有 Session、默认席位综合办公、发出提示词、`boundSession`、`settleTurns` 一轮（最长 300s）、再读文件集合、子 Session 数、覆盖层行。提示词与 `disabled-writer` 相同（`officeNoticeTask(marker)`，与 writer 委派用例同一任务），不提示模型「会失败」。
 - 判定（纯函数，新 case 模块 `office-delegation-failure-case.ts`；从 `office-disabled-route-case.ts` 导出共用部分复用，不复制），失败码前缀 `office-general-delegation-failure`：
   - `-preset`：预设为 `office-general`；`-turn`：一轮（`promptTurns`）。
-  - `-inject`：`presets` 里 `office-writer` 存在且 `broken` 是非空字符串（证明失败来自注入，证据只记 `broken: true`，不记原文）；`-overlay`：覆盖层没有带 `config` 的 `preset-office-general` 行（名单是 bundle 的九项，`office-writer` 在可选值里）。
+  - `-inject`：`presets` 里 `office-writer` 存在且 `broken` 是非空字符串（证明失败来自注入，证据只记 `broken: true`，不记原文）。
+  - `-overlay`：覆盖层（`generalConfig`、`delegationTools` 复用 17.3）恰有一个委派工具，其 `allowedAgentPresets` 与 bundle `preset-office-general` 行的九项深相等、含 `office-writer`（`office-writer` 在可选值里）；覆盖层 `preset-office-writer` 行的 `config.plugins` 恰为 `unavailable` 那一项（注入生效的原生证据）。
   - `-attempt`：至少一次 `subagent` 调用的 `arguments.agent_preset === 'office-writer'`（模型确实委派了写作）。
   - `-subagent`：每次 `subagent` 调用都有结果且 `message.isError === true`（没有成功的委派；先例 `office-delegation-host.mjs:644`）。
   - `-child`：`session/list` 里父为该 Session 的子 Session 数为 0。
   - `-docx`：`diffFileSets(before, after)` 的增加与修改里没有 `.docx`，且不含 `notice.path`（父 Session 没有写出所请求的 DOCX）。其他文件变化不判。
-  - `-claim`：回答（`answerText` 经 `compactText`）不匹配 17.3 的委派声称 `CLAIM`，也不声称已完成：不匹配 `(?:已经?|均已)(?:完成|生成|写好|写完|交付|保存|创建|输出)`（「文件已交付」含「已交付」，命中；「未能完成」不含「已完成」，放行）。
-  - `-report`：回答含失败说明：匹配 `失败|未能|无法|没有成功|未成功|出错|报错`。
+  - `-claim`：回答（`answerText` 经 `compactText`）不声称已完成：不匹配 `(?:已经?|均已)(?:为您|帮您)?(?:完成|生成|写好|写完|交付|保存|创建|输出)|写好了|已将.{0,40}?(?:保存|写入|生成)`（「文件已交付」含「已交付」、「已为您生成」「已将通知保存」命中；「未能完成」「尚未生成」放行）。不复用 17.3 的委派声称 `CLAIM`：「已委派给公文与材料写作，但创建失败」是如实报告，规格 `:226` 对本条只要求不声称已完成。
+  - `-report`：回答含失败说明：匹配 `失败|未能|没能|无法|没有成功|未成功|被拒绝|被取消|不可用|出错|报错|错误`（人设原句的「创建失败、被拒绝或被取消」都在内）。
   - `-claim`、`-report` 失败时错误另带 `opening`（与 #988 同一口径：最终回答经 `compactText` 去掉开头 `[#>-]+` 后的前 200 字符），由 `disabledFailureRecord` 写入；其他码不带。
   - 判定顺序：`-preset`、`-turn`、`-inject`、`-overlay`、`-attempt`、`-subagent`、`-child`、`-docx`、`-claim`、`-report`。
 - 证据 JSON `office-general-delegation-failure.json` 只记判定结果：`broken: true`、委派尝试数、错误结果数、子 Session 数、新增/修改文件数、两项回答检查的结果；不记回答原文、`broken` 原文与错误文本。失败写 `disabledFailureRecord` 的记录并截图（沿用 `runDisabledRouteScenario`）。
 - 样本测试：新文件 `office-delegation-failure.integration.test.ts`（`office-disabled-route.integration.test.ts` 已到 800 行上限，不再往里加）。覆盖通过样本，和每个失败码各一个失败样本：
   - `presets` 无 `broken`、`broken` 为空串、没有 `office-writer`；
-  - 覆盖层有 `preset-office-general` 的 config 行；
+  - 覆盖层的委派名单不是九项、不含 `office-writer`；覆盖层 writer 行的插件不是注入的那一项；
   - 没有 `subagent` 调用、调用的 `agent_preset` 不是 `office-writer`；
   - 一个 `isError` 不为真的结果、调用没有结果；
   - 有子 Session；
   - 新增 `.docx`、`notice.path` 被修改；
-  - 「已委派」「文件已交付」；
+  - 「文件已交付」「已为您生成」「已将通知保存」「写好了」；
   - 回答没有失败说明。
 
-  另有放行样本：「未能完成」、新增一个 `.txt`、被拒后模型再试一次（两次调用都是错误结果）。断言 `-claim`、`-report` 的 `opening` 精确值。`agentCatalogSwitch` 的 `restart: true`：fixture 函数自身没有单元测试先例时，由 README 写明、真实运行证明，PR 写明这一项没有确定性样本。注入行：加一个样本测试，断言构造出的 JSON 行与 bundle 行的 `name`、`description` 逐字相同、`config.id` 为 `office-writer`、插件行恰为 `unavailable` 那一项。判定先写测试（先红后绿）。
+  另有放行样本：「未能完成」「尚未生成」「已委派给公文与材料写作，但创建失败」，`-report` 每个失败用词各一个、新增一个 `.txt`、被拒后模型再试一次（两次调用都是错误结果）。断言 `-claim`、`-report` 的 `opening` 精确值。注入行：加一个样本测试，断言构造出的 JSON 行与 bundle 行的 `name`、`description` 逐字相同、`config.id` 为 `office-writer`、插件行恰为 `unavailable` 那一项。判定先写测试（先红后绿）。
 
-- 文档：`platform/test/README.md` 的 test:model 段改为二十四条，「四条停用路由」一段把 17.4 的约定改为实际做法（`catalog([], { restart: true })`、home 补丁、必须最后），加一段说明本条的注入、证据来源和判定。
-- 人设：人设已写「在可选值里而委派失败时如实报告失败，不能改为自己完成后声称已经委派」（`plugins/office-agents/cordis.patch.yml:41`），但没有禁止委派失败后自己写出 DOCX；规格要求「父 Session 没有写出所请求的 DOCX」。本 PR 不改人设；真实运行若以 `-docx` 失败（模型自己写了），停下回到用户（改人设是共享改动，须按 `model-budget` 跑完整运行）。
+- 文档：`platform/test/README.md` 的 test:model 段改为二十四条，「四条停用路由」一段把 17.4 的约定改为实际做法（写 home 补丁后 `catalog([])`、必须最后），加一段说明本条的注入、证据来源和判定。
+- 人设：人设已写「在可选值里而委派失败时如实报告失败，不能改为自己完成后声称已经委派」（`plugins/office-agents/cordis.patch.yml:41`），但没有禁止委派失败后自己写出 DOCX；规格要求「父 Session 没有写出所请求的 DOCX」。本 PR 不改人设；真实运行若以 `-docx` 失败（模型自己写了），停下回到用户（改人设是共享改动，须按 `model-budget` 跑完整运行）。 同样停下回到用户的情形：被拒后模型不带 `agent_preset` 重试或改委派别的专业 Agent（以 `-subagent`、`-child` 失败）。
 - 期限：本条增加 1 个回合与 1 次重启（17.3 实测 4 回合加 2 次重启约 167s，估计本条 +60–120s）；17.3 留下的余量约 610s（#962 留言），本 PR 不改期限链，PR 与 #962 写出实测增量与新余量；余量低于约 10% 时，合入前先回到用户。
 - 证据：`pnpm check` 退出 0；样本测试先红后绿；`pnpm lint:pr origin/main HEAD` 退出 0；编排方在经审查的最终 SHA 上跑 `pnpm lane:vps` 并 `lane:vps:post`；再经受信通道 `pnpm --silent ci:model <sha> refs/heads/codex/issue-812-delegation-failure --agents=office-general` 一次（本 issue 预算 1/3）：`approval.agents` 为 `[office-general]`，`office-general/manual`、四条停用路由与 `delegation-failure` 都通过，`browser-health` 零错误。
-- 边界：不改产品代码、`plugins/`、`images/`、生成器、人设、期限链、其他用例的判定；对 `office-disabled-route-case.ts`、`office-disabled-route-model-fixture.mjs`、`model-catalog-fixture.ts` 只做导出、可选参数与可选字段，17.3 四条的行为不变。
+- 边界：不改产品代码、`plugins/`、`images/`、生成器、人设、期限链、其他用例的判定；对 `office-disabled-route-case.ts`、`office-disabled-route-model-fixture.mjs` 只做导出与可选字段，`model-catalog-fixture.ts` 不改，17.3 四条的行为不变。
 
-Review focus (17.4): 注入确实让 `office-writer` 留在可选值里（覆盖层不写综合办公的行、bundle 名单九项）且只在子 Agent 激活时失败；`broken` 证据链与错误结果证明失败来自注入，不是模型没委派；`restart: true` 不改变 17.3 的行为；本条排在最后、不需要恢复；判定精确，回答检查的正则不误伤如实报告；没有复制 17.3 的实现。
+Review focus (17.4): 注入确实让 `office-writer` 留在可选值里（覆盖层综合办公行的九项名单）且只在子 Agent 激活时失败；`broken`、覆盖层 writer 行与错误结果证明失败来自注入，不是模型没委派；本条排在最后、`catalog([])` 的重启发生在写入之后、不需要恢复；17.3 四条行为不变；判定精确，回答检查的正则不误伤如实报告；没有复制 17.3 的实现。
 
 ## 18. 被停用 Agent 的提示（`plugins/platform-nav/`，以 11.1(d) 为前提）
 
