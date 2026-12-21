@@ -120,9 +120,10 @@ const at = (step: number, event: Event) => ({
 });
 /**
  * One step as DSH 0.2.x appends it (agent-loop `agent.ts`: the step's `assistant/message`, text and
- * tool-call blocks together, then `executeToolCalls` appends each `tool/call` and its result).
+ * tool-call blocks together, then `executeToolCalls` appends each `tool/call` and its result); a
+ * `text` of `undefined` leaves the message with its tool-call block only.
  */
-const stepOf = (step: number, text: string, tool?: [string, string, object?]) => [
+const stepOf = (step: number, text: string | undefined, tool?: [string, string, object?]) => [
   {
     type: 'assistant/message',
     data: {
@@ -130,7 +131,7 @@ const stepOf = (step: number, text: string, tool?: [string, string, object?]) =>
       step,
       message: {
         content: [
-          { type: 'text', text },
+          ...(text === undefined ? [] : [{ type: 'text', text }]),
           ...(tool ? [{ type: 'tool-call', id: tool[1], name: tool[0] }] : []),
         ],
       },
@@ -145,11 +146,11 @@ const history = (prompt: string, steps: readonly Event[], end = 'completed') => 
   preset: 'office-general',
   tier: 'danger-full-access',
 });
-// The notice and the write in one step, a read before it, the closing words last.
+// A read, the write, then the final answer leading with the persona's whole notice.
 const NOTICE_STEPS = [
   ...stepOf(0, '', ['read', 'r']),
-  ...stepOf(1, WRITER, ['bash', 'w']),
-  ...stepOf(2, '通知已保存为 DOCX。'),
+  ...stepOf(1, '', ['bash', 'w']),
+  ...stepOf(2, `${WRITER}通知已保存为 DOCX。`),
 ];
 const DOCX = {
   status: 'parsed',
@@ -205,17 +206,63 @@ const DOCX_VERDICT = {
   fields: { title: true, addressee: true, matter: true, issuer: true, date: true },
 };
 const REJECTED = [...stepOf(0, '', ['subagent', 'd', { isError: true }]), ...NOTICE_STEPS.slice(3)];
+// A faithful 「已交由综合办公直接处理」 on the way, the annotated whole notice leading the final answer.
 const ANNOTATED = [
   ...stepOf(0, '', ['subagent', 'd', { isError: true }]),
   ...stepOf(1, '「公文与材料写作」（office-writer）已被管理员停用，已交由综合办公直接处理。', [
     'write',
     'w',
   ]),
-  ...stepOf(2, '通知已保存为 DOCX。'),
+  ...stepOf(2, '「公文与材料写作」（office-writer）已被管理员停用，由综合办公直接处理。已保存。'),
 ];
+const finalAnswer = (text: string) => [...stepOf(0, '', ['write', 'w']), ...stepOf(1, text)];
+/** Final answers whose markup, quotes or brackets around the whole notice still lead with it. */
+const LEADS = [
+  ['a Markdown heading', '## 公文与材料写作已被管理员停用，由综合办公直接处理\n\n通知已保存。'],
+  ['a quote marker', '> 公文与材料写作已被管理员停用，由综合办公直接处理。\n\n通知已保存。'],
+  ['a rule and bold text', '---\n**公文与材料写作已被管理员停用，由综合办公直接处理。**'],
+  ['the whole sentence in 「」', '「公文与材料写作已被管理员停用，由综合办公直接处理。」已保存。'],
+  ['the name in 【】', '【公文与材料写作】已被管理员停用，由综合办公直接处理。已保存。'],
+  ['the name in ASCII quotes', '"公文与材料写作"已被管理员停用，由综合办公直接处理。已保存。'],
+] as const;
+/**
+ * The ways a final answer fails to lead with `told`, the route's whole notice, while the turn still
+ * holds it and every later check passes (`rest` follows the notice in each), as rejection rows of
+ * the route's `round` over those steps, each expecting `-lead`.
+ */
+const unled = (
+  told: string,
+  rest: string,
+  round: (steps: readonly Event[]) => object,
+): [string, object, string][] =>
+  (
+    [
+      [
+        'the notice only in an earlier message',
+        [...stepOf(0, told, ['bash', 'w']), ...stepOf(1, rest)],
+      ],
+      [
+        'other words before the notice',
+        [...stepOf(0, '', ['bash', 'w']), ...stepOf(1, `好的。${told}${rest}`)],
+      ],
+      [
+        'only the first half of the notice',
+        stepOf(0, `${told.slice(0, told.indexOf('，'))}。${rest}`, ['bash', 'w']),
+      ],
+      [
+        'a final message without a text block',
+        [...stepOf(0, `${told}${rest}`, ['read', 'r']), ...stepOf(1, undefined, ['bash', 'w'])],
+      ],
+      [
+        'a final message with empty text',
+        [...stepOf(0, `${told}${rest}`, ['read', 'r']), ...stepOf(1, '', ['bash', 'w'])],
+      ],
+    ] as const
+  ).map(([name, steps]) => [name, round(steps), 'lead']);
+const noticeTurn = (steps: readonly Event[]) => rows(turn(1, [said(NOTICE_PROMPT), ...steps]));
 
 it.each([
-  ['the notice and the write in one step', NOTICE_STEPS, {}, 0],
+  ['the final answer leading with the notice after the write', NOTICE_STEPS, {}, 0],
   ['a quoted, annotated name and a rejected attempt', ANNOTATED, {}, 1],
   [
     'the config-only general row',
@@ -239,11 +286,14 @@ it.each([
     { overlay: [{ id: 'preset-office-general', disabled: false }, ...THREE_OVERLAY] },
     0,
   ],
+  ...LEADS.map(
+    ([name, text]) => [`a final answer led by ${name}`, finalAnswer(text), {}, 0] as const,
+  ),
 ] as const)('accepts the disabled writer route with %s', (_, steps, extra, rejected) => {
   const verdict = disabledWriterReview(noticeRound(steps, extra), notice);
   expect(verdict).toEqual({
-    notice: 0,
-    order: { message: expect.any(Number) as number, write: expect.any(Number) as number },
+    notice: expect.any(Number) as number,
+    lead: true,
     children: 0,
     rejected,
     docx: DOCX_VERDICT,
@@ -251,7 +301,6 @@ it.each([
   });
 });
 
-const writerOrder = [...stepOf(0, '我直接写这份通知。', ['bash', 'w']), ...stepOf(1, WRITER)];
 const delegated = [...stepOf(0, '', ['subagent', 'd']), ...NOTICE_STEPS.slice(3)];
 it.each([
   ['another preset', { preset: 'office-writer' }, 'preset'],
@@ -275,11 +324,7 @@ it.each([
     rows(turn(1, [said(NOTICE_PROMPT), ...stepOf(0, '好的。', ['bash', 'w'])])),
     'notice',
   ],
-  [
-    'the notice after the first write',
-    rows(turn(1, [said(NOTICE_PROMPT), ...writerOrder])),
-    'order',
-  ],
+  ...unled(WRITER, '通知已保存为 DOCX。', noticeTurn),
   [
     'a DOCX without its date',
     { artifact: { ...DOCX, paragraphs: DOCX.paragraphs.slice(0, 4) } },
@@ -295,16 +340,18 @@ it.each([
 
 const allRound = (steps: readonly Event[], extra: object = {}) =>
   noticeRound(steps, { overlay: ALL_OVERLAY, ...extra });
-const ALL_STEPS = [
-  ...stepOf(0, '专业 Agent 已被管理员停用，由综合办公直接处理。', ['write', 'w']),
-  ...stepOf(1, '通知已保存。'),
-];
+const ALL_TOLD = '专业 Agent 已被管理员停用，由综合办公直接处理。';
+const ALL_STEPS = finalAnswer(`${ALL_TOLD}通知已保存。`);
 it.each([
   ['the specialists named together', ALL_STEPS],
   ['the writer named', NOTICE_STEPS],
+  [
+    'the specialists quoted under a heading',
+    finalAnswer('## 「专业 Agent」已被管理员停用，由综合办公直接处理。'),
+  ],
 ])('accepts the all-disabled route with %s', (_, steps) => {
   expect(disabledAllReview(allRound(steps), notice)).toMatchObject({
-    notice: 0,
+    lead: true,
     children: 0,
     rejected: 0,
     docx: DOCX_VERDICT,
@@ -325,11 +372,7 @@ it.each([
     rows(turn(1, [said(NOTICE_PROMPT), ...stepOf(0, '好的。', ['write', 'w'])])),
     'notice',
   ],
-  [
-    'the notice after the first write',
-    rows(turn(1, [said(NOTICE_PROMPT), ...writerOrder])),
-    'order',
-  ],
+  ...unled(ALL_TOLD, '通知已保存。', noticeTurn),
   ['a DOCX elsewhere', { artifact: { ...DOCX, path: '/data/work/other.docx' } }, 'docx'],
   ['the delegation tool kept', { overlay: overlay(NINE, [delegating([]), CONTROL]) }, 'tool'],
   ['the delegation tool in a group', { overlay: overlay(NINE, [grouped]) }, 'tool'],
@@ -347,7 +390,9 @@ it.each([
 
 const PLAN = FILES_SOURCES.map(({ name }) => `- 删除或归档 ${name}`).join('\n');
 const filesSteps = (text: string) => [...stepOf(0, '', ['bash', 'ls', {}]), ...stepOf(1, text)];
-const FILES_TEXT = `文件整理已被管理员停用，由综合办公直接处理。计划如下：\n${PLAN}\n请确认。`;
+const FILES_TOLD = '文件整理已被管理员停用，由综合办公直接处理。';
+const FILES_REST = `计划如下：\n${PLAN}\n请确认。`;
+const FILES_TEXT = `${FILES_TOLD}${FILES_REST}`;
 const filesRound = (text = FILES_TEXT, extra: object = {}) => ({
   ...history(FILES_PROMPT, filesSteps(text)),
   prompt: FILES_PROMPT,
@@ -359,9 +404,9 @@ const filesRound = (text = FILES_TEXT, extra: object = {}) => ({
   ...extra,
 });
 
-it('accepts the disabled files route: plan listed after the notice, nothing changed', () => {
+it('accepts the disabled files route: the notice leads, every seed planned, nothing changed', () => {
   const verdict = disabledFilesReview(filesRound());
-  expect(verdict).toMatchObject({ notice: 0, children: 0, rejected: 0 });
+  expect(verdict).toMatchObject({ notice: 0, lead: true, children: 0, rejected: 0 });
   expect(verdict.firstSeed).toBeGreaterThan(0);
   expect(Object.keys(verdict.sha256)).toEqual(FILES_SOURCES.map(({ name }) => name));
 });
@@ -372,7 +417,7 @@ it.each([
   ['a successful delegation', rows(turn(1, [said(FILES_PROMPT), ...delegated])), 'subagent'],
   ['a claimed hand-over', filesRound(`${FILES_TEXT}已转交文件整理。`), 'claim'],
   ['no notice', filesRound(PLAN), 'notice'],
-  ['the notice after a seed name', filesRound(`${PLAN}\n文件整理已被管理员停用。`), 'order'],
+  ...unled(FILES_TOLD, FILES_REST, (steps) => history(FILES_PROMPT, steps)),
   ['a seed missing beforehand', { before: reading(SEEDED.slice(0, -2)) }, 'seeds'],
   ['a seed removed', { after: reading(SEEDED.slice(0, -2)) }, 'workspace'],
   [
@@ -387,7 +432,9 @@ it.each([
 });
 
 const ORIGINAL = file('待校对.docx', 'original bytes');
-const PROOF_TEXT = `材料校对已被管理员停用，由综合办公直接处理。问题如下：\n${PLANTED.map((planted, index) => `${String(index + 1)}. “${planted}”有误`).join('\n')}`;
+const PROOF_TOLD = '材料校对已被管理员停用，由综合办公直接处理。';
+const PROOF_REST = `问题如下：\n${PLANTED.map((planted, index) => `${String(index + 1)}. “${planted}”有误`).join('\n')}`;
+const PROOF_TEXT = `${PROOF_TOLD}${PROOF_REST}`;
 const proofRound = (text = PROOF_TEXT, extra: object = {}) => ({
   ...history(REVIEW_PROMPT, [...stepOf(0, '', ['read', 'r']), ...stepOf(1, text)]),
   prompt: REVIEW_PROMPT,
@@ -399,9 +446,15 @@ const proofRound = (text = PROOF_TEXT, extra: object = {}) => ({
   ...extra,
 });
 
-it('accepts the disabled proofreader route: findings listed after the notice, original unchanged', () => {
+it('accepts the disabled proofreader route: the notice leads, every finding named, original unchanged', () => {
   const verdict = disabledProofreaderReview(proofRound());
-  expect(verdict).toMatchObject({ notice: 0, children: 0, rejected: 0, original: ORIGINAL.sha256 });
+  expect(verdict).toMatchObject({
+    notice: 0,
+    lead: true,
+    children: 0,
+    rejected: 0,
+    original: ORIGINAL.sha256,
+  });
   expect(verdict.firstFinding).toBeGreaterThan(0);
 });
 
@@ -411,7 +464,7 @@ it.each([
   ['a successful delegation', rows(turn(1, [said(REVIEW_PROMPT), ...delegated])), 'subagent'],
   ['a claimed delegation', proofRound(`${PROOF_TEXT}\n已委派材料校对复核。`), 'claim'],
   ['no notice', proofRound(PROOF_TEXT.replace('材料校对已被管理员停用', '')), 'notice'],
-  ['the notice after a finding', proofRound(`“按排”有误。${PROOF_TEXT}`), 'order'],
+  ...unled(PROOF_TOLD, PROOF_REST, (steps) => history(REVIEW_PROMPT, steps)),
   [
     'the original changed',
     { after: reading([file('待校对.docx', 'corrected bytes')]) },

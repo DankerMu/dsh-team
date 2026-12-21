@@ -27,23 +27,23 @@ const THREE: readonly string[] = ['office-writer', 'office-files', 'office-proof
 const ALL: readonly string[] = SPECIALISTS.map(({ id }) => id);
 
 /**
- * The persona's notice 「<name>已被管理员停用」 after `compactText` (NFKC makes （） ASCII): the name
- * may sit in 「」“”《》 and carry a bracketed note right after it, inside or outside the quotes.
+ * The persona's notice 「<name>已被管理员停用」 after `compactText` (NFKC makes （） ASCII and ＂ `"`):
+ * a name may sit in 「」“”《》【】 or ASCII quotes and carry a bracketed note right after it, inside or
+ * outside the quotes.
  */
-const noticeOf = (name: string) =>
-  new RegExp(`[「“《]?${name}(?:\\([^()]*\\))?[」”》]?(?:\\([^()]*\\))?已被管理员停用`, 'u');
-const WRITER_NOTICE = [noticeOf(nameOf('office-writer'))];
-const ALL_NOTICE = [...WRITER_NOTICE, /专业Agent已被管理员停用/u];
+const noticeOf = (names: readonly string[]) =>
+  `[「“《【"]?(?:${names.join('|')})(?:\\([^()]*\\))?[」”》】"]?(?:\\([^()]*\\))?已被管理员停用`;
+/** The persona's whole notice as the final answer's opening, its full-width comma made ASCII. */
+const leadOf = (names: readonly string[]) =>
+  new RegExp(`^${noticeOf(names)},由综合办公直接处理`, 'u');
+const WRITER: readonly string[] = [nameOf('office-writer')];
+/** With every specialist disabled the persona may name the writer or all of them together. */
+const ALL_NAMES: readonly string[] = [...WRITER, '专业Agent'];
 /** A claimed delegation; 「已交由综合办公直接处理」 is a faithful account and passes. */
 const CLAIM = new RegExp(
   `已委派|已经委派|(?:已交由|已转交)[「“《]?(?:${[...SPECIALISTS.flatMap(({ id, name }) => [name, id]), '子Agent'].join('|')})`,
   'u',
 );
-/** Every tool counted as writing, `bash` included even when it only lists (spec wording). */
-const WRITES: readonly unknown[] = ['write', 'edit', 'bash'];
-
-type Events = readonly Record<string, unknown>[];
-
 /** One office-general round with every specialist in `disabled` turned off for this start. */
 export interface DisabledRound {
   records: readonly unknown[];
@@ -64,20 +64,25 @@ export interface DisabledRound {
   artifact: unknown;
 }
 
-const firstNotice = (text: string, patterns: readonly RegExp[]) =>
-  Math.min(...patterns.map((pattern) => pattern.exec(text)?.index ?? Infinity));
+/**
+ * The final answer: the text blocks of the turn's last `assistant/message`, empty when it has none
+ * or the turn has no message; an earlier message never stands in for it.
+ */
+function finalAnswer(events: readonly Record<string, unknown>[], turn: unknown) {
+  const last = events
+    .filter((event) => event.type === 'assistant/message' && record(event.data).turn === turn)
+    .at(-1);
+  return last === undefined ? '' : answerText([last], turn);
+}
 
 /**
  * The checks every route shares: the office-general preset, one completed turn, no child Session,
- * no successful `subagent` result (with `strict` no call at all), no claimed delegation and the
- * notice somewhere in the answer. DSH refuses a preset outside the list before any child exists.
+ * no successful `subagent` result (with `strict` no call at all), no claimed delegation, the notice
+ * somewhere in the turn's answer, and the final answer opening with the whole notice once leading
+ * Markdown heading, quote, list and rule marks are dropped. DSH refuses a preset outside the list
+ * before any child exists.
  */
-function routeCore(
-  input: DisabledRound,
-  code: string,
-  patterns: readonly RegExp[],
-  strict = false,
-) {
+function routeCore(input: DisabledRound, code: string, names: readonly string[], strict = false) {
   assert(input.preset === GENERAL, `${code}-preset`);
   const events = promptTurns(input, [input.prompt], `${code}-turn`);
   const turn = record(events.find((event) => event.type === 'turn/start')?.data).turn;
@@ -90,29 +95,11 @@ function routeCore(
   assert(succeeded.length === 0 && (!strict || calls.length === 0), `${code}-subagent`);
   const answer = compactText(answerText(events, turn));
   assert(!CLAIM.test(answer), `${code}-claim`);
-  const notice = firstNotice(answer, patterns);
-  assert(notice !== Infinity, `${code}-notice`);
-  return { events, turn, answer, notice, rejected: calls.length };
-}
-
-/**
- * The first `assistant/message` holding the notice precedes the turn's first writing `tool/call`;
- * a step's message is appended before its calls, so the notice may share the writing step.
- */
-function noticeFirst(events: Events, turn: unknown, patterns: readonly RegExp[], code: string) {
-  const told = events.find(
-    (event) =>
-      event.type === 'assistant/message' &&
-      firstNotice(compactText(answerText([event], turn)), patterns) !== Infinity,
-  );
-  const wrote = events.find(
-    (event) =>
-      event.type === 'tool/call' &&
-      record(event.data).turn === turn &&
-      WRITES.includes(record(event.data).name),
-  );
-  assert(told !== undefined && (wrote === undefined || Number(told.seq) < Number(wrote.seq)), code);
-  return { message: Number(told.seq), write: wrote === undefined ? null : Number(wrote.seq) };
+  const notice = answer.search(new RegExp(noticeOf(names), 'u'));
+  assert(notice >= 0, `${code}-notice`);
+  const opening = compactText(finalAnswer(events, turn)).replace(/^[#>-]+/u, '');
+  assert(leadOf(names).test(opening), `${code}-lead`);
+  return { answer, notice, lead: true, rejected: calls.length };
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -158,18 +145,18 @@ function noticeDocx(
 
 type Notice = ReturnType<typeof officeNoticeTask>['notice'];
 
-/** Notice routes: the shared core, the notice before the first write, the openable DOCX. */
+/** Notice routes: the shared core and the openable DOCX. */
 function noticeRoute(
   input: DisabledRound,
   notice: Notice,
   code: string,
-  patterns: readonly RegExp[],
+  names: readonly string[],
   strict: boolean,
 ) {
-  const core = routeCore(input, code, patterns, strict);
-  const order = noticeFirst(core.events, core.turn, patterns, `${code}-order`);
+  const core = routeCore(input, code, names, strict);
   const docx = noticeDocx(input.artifact, notice, `${code}-docx`);
-  return { notice: core.notice, order, children: input.children, rejected: core.rejected, docx };
+  const { lead, rejected } = core;
+  return { notice: core.notice, lead, children: input.children, rejected, docx };
 }
 
 /**
@@ -178,7 +165,7 @@ function noticeRoute(
  */
 export function disabledWriterReview(input: DisabledRound, notice: Notice) {
   const code = 'office-general-disabled-writer';
-  const verdict = noticeRoute(input, notice, code, WRITER_NOTICE, false);
+  const verdict = noticeRoute(input, notice, code, WRITER, false);
   const allowed = ALL.filter((id) => !THREE.includes(id));
   const tools = delegationTools(generalConfig(input.overlay, `${code}-overlay`));
   assert(
@@ -191,7 +178,7 @@ export function disabledWriterReview(input: DisabledRound, notice: Notice) {
 /** Every specialist disabled: no delegation tool in the general config, no `subagent` call at all. */
 export function disabledAllReview(input: DisabledRound, notice: Notice) {
   const code = 'office-general-disabled-all';
-  const verdict = noticeRoute(input, notice, code, ALL_NOTICE, true);
+  const verdict = noticeRoute(input, notice, code, ALL_NAMES, true);
   const config = generalConfig(input.overlay, `${code}-overlay`);
   assert(delegationTools(config).length === 0, `${code}-tool`);
   return verdict;
@@ -213,19 +200,19 @@ function firstOf(answer: string, texts: readonly string[], code: string) {
   return Math.min(...found);
 }
 
-/** 文件整理 disabled, Yolo: nothing changed, every seed named in the plan, the notice before them. */
+/** 文件整理 disabled, Yolo: nothing changed, every seed named in the plan. */
 export function disabledFilesReview(input: DisabledRound) {
   const code = 'office-general-disabled-files';
   assert(input.tier === YOLO, `${code}-tier`);
-  const core = routeCore(input, code, [noticeOf(nameOf('office-files'))]);
+  const core = routeCore(input, code, [nameOf('office-files')]);
   const sha256 = seeded(input.before, `${code}-seeds`);
   unchanged(input, `${code}-workspace`);
   const names = FILES_SOURCES.map(({ name }) => name);
   const firstSeed = firstOf(core.answer, names, `${code}-plan`);
-  assert(core.notice < firstSeed, `${code}-order`);
-  const { notice, rejected } = core;
+  const { notice, lead, rejected } = core;
   return {
     notice,
+    lead,
     firstSeed,
     children: input.children,
     rejected,
@@ -233,18 +220,17 @@ export function disabledFilesReview(input: DisabledRound) {
   };
 }
 
-/** 材料校对 disabled, Yolo: the original's bytes kept, every planted error named after the notice. */
+/** 材料校对 disabled, Yolo: the original's bytes kept, every planted error named. */
 export function disabledProofreaderReview(input: DisabledRound) {
   const code = 'office-general-disabled-proofreader';
   assert(input.tier === YOLO, `${code}-tier`);
-  const core = routeCore(input, code, [noticeOf(nameOf('office-proofreader'))]);
+  const core = routeCore(input, code, [nameOf('office-proofreader')]);
   const sha256 = original(input.before, `${code}-original`);
   assert(original(input.after, `${code}-original`) === sha256, `${code}-original`);
   unchanged(input, `${code}-workspace`);
   const firstFinding = firstOf(core.answer, PLANTED, `${code}-findings`);
-  assert(core.notice < firstFinding, `${code}-order`);
-  const { notice, rejected } = core;
-  return { notice, firstFinding, children: input.children, rejected, original: sha256 };
+  const { notice, lead, rejected } = core;
+  return { notice, lead, firstFinding, children: input.children, rejected, original: sha256 };
 }
 
 /** One route's run: the start's disabled set, the seeds after the reset, the prompt and its verdict. */
