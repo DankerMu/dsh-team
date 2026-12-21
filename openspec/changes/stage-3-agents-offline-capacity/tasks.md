@@ -3497,9 +3497,9 @@ Fixture (17.7, #990): fixture level compact（人设一条规则的写法；共�
 
 Risk packs: selected - 共享改动（人设，`model-budget`）；Agent 版本门禁。not selected - 测试判定（17.3 的 `noticeOf`/`leadOf` 与规格 `spec.md:57` 的「<中文名>」不变：判定仍只接受中文名，不放宽为接受标识）、生成器、平台代码。
 
-- `plugins/office-agents/cordis.patch.yml` office-general `prefix` 的停用规则（`:18`），在「最终回答的第一行只写这句原文：「<中文名>已被管理员停用，由综合办公直接处理」」之后补写名字的来源和一个例句，参考措辞：「<中文名>取委派表里该标识后括号中的中文名，不写 office-writer 这类标识，例如「公文与材料写作已被管理员停用，由综合办公直接处理」」。其余照旧：「前面不加标题或其他文字，交付文件后的最终回答也是如此」、判定条件、「仅在这种情况下」、三条边界都不变。
-  - 实现可以微调措辞，但必须保留三点：名字取自委派表括号中的中文名；明确不写标识；至少一个完整的中文名例句。新增内容仍在同一个条件句里，受「仅在这种情况下」约束，不能拆成独立的句号句。
-  - 例句用 `office-writer` 的中文名，因为委派表第一行就是它，「公文与材料写作」也是 17.3 判定和规格 `:75` 用的名字。
+- `plugins/office-agents/cordis.patch.yml` office-general `prefix` 的停用规则（`:18`），在「最终回答的第一行只写这句原文：「<中文名>已被管理员停用，由综合办公直接处理」」之后补写名字的来源和一个例句，参考措辞：「<中文名>取委派表里该标识后括号中的中文名，不写 office-writer 这类标识，例如 office-writer 停用时写「公文与材料写作已被管理员停用，由综合办公直接处理」，office-files 停用时写「文件整理已被管理员停用，由综合办公直接处理」」；并把「交付文件后的最终回答也是如此」扩为「交付文件后、或列出计划和问题等员工答复的最终回答也是如此」（run 50851832863 的 files 回答是等确认的计划，告知只在末尾转述）。其余照旧：「前面不加标题或其他文字」、判定条件、「仅在这种情况下」、三条边界都不变。
+  - 实现可以微调措辞，但必须保留五点：名字取自委派表括号中的中文名；明确不写标识；例句写成与标识绑定的条件形式（「<标识> 停用时写「<中文名>已被管理员停用，由综合办公直接处理」」），不能是不带条件的单句，否则整理、校对路由可能照抄写作的名字；至少两个不同 Agent 的例句；列出计划和问题等员工答复的最终回答也以告知开头。新增内容仍在同一个条件句里，受「仅在这种情况下」约束，不能拆成独立的句号句。
+  - 例句用 `office-writer` 和 `office-files`：前者是委派表第一行，也是 17.3 判定和规格 `:75` 用的名字；后者是 run 50851832863 失败的路由，并且表明名字随标识变化。
   - 告知句本身「<中文名>已被管理员停用，由综合办公直接处理」逐字不变（17.3 的判定按它匹配）。人设的其余部分（suffix 委派表、委派失败如实报告）逐字不变。
 - `plugins/office-agents/agents.json`：office-general `version` 1.2.2 → 1.2.3，`digest` 按 `agents.test.js` 重算。
 - 引文同步（逐字引用人设的地方）：本文件 10.1 人设引文（`:2861` 那一行）、`design.md:108`、`plugins/office-agents/README.md:79-86`，用 `grep` 找全，PR 列出。17.5、17.6 fixture 里逐字引用旧规则的修订记录是历史，不改。转述的 `spec.md`、`proposal.md`、`skills/shared/**` 不动。
@@ -3516,13 +3516,14 @@ Risk packs: selected - 共享改动（人设，`model-budget`）；Agent 版本�
     - #989 的 `delegation-failure`；
     - `office-files` 与 `office-knowledge` 的 manual 与 delegated。
   - 失败时的处理：
-    - 判为 `-notice`、`-lead` 的，按人设问题处理，停下回到用户，并带上 `opening`。
-    - `delegation-failure` 的失败按 17.4 fixture 的「人设」一条处理。
+    - 停用路由判为 `-notice`、`-lead` 的，按人设问题处理，停下回到用户，并带上 `opening`；停用路由的 `-subagent`、`-claim`、`-child` 同样按人设问题处理。
+    - `delegation-failure`（#989 的 `office-general-delegation-failure-*`）判为 `-attempt`、`-subagent`、`-child`、`-docx`、`-claim`、`-report` 的，都按人设问题处理，停下回到用户；`-claim`、`-report` 带上 `opening`。判为 `-inject`、`-overlay` 的是注入机制问题，如实报告并问用户。
+    - 委派正常路径的回归（`office-files-parent-tools`、`office-files-relay`、`office-delegation-*`，以及 `office-files`、`office-knowledge` delegated 的其他判定码）按人设问题处理，停下回到用户（与 17.6 相同）。
     - 与人设无关的失败（#962 类、环境）如实报告，并问用户。
   - 人设是共享改动，其余 7 个 Agent 怎么覆盖（完整运行或分批定向）先问用户（#962）。
 - 边界：只改人设这一条规则、版本与 digest、引文；不改测试、判定、生成器、平台代码。
 
-Review focus (17.7): 新增内容仍受停用条件约束，不影响委派正常路径；名字来源与例句明确、不和委派表冲突；告知句逐字不变；digest 与版本；引文全部同步。
+Review focus (17.7): 新增内容仍受停用条件约束，不影响委派正常路径；名字来源与例句明确、例句与标识绑定、不和委派表冲突（组合运行里 files、proofreader 路由的 `opening` 应是各自的中文名，不是例句原文）；告知句逐字不变；digest 与版本；引文全部同步。
 
 - 修订（2026-12-18，用户决定）：组合运行（`bd2049d4` = 本 PR `c9c4566f` + #980 的 6 个提交，run 50311634611）`office-general/manual`、`office-files` 与 `office-knowledge` 的 manual 与 delegated 全部通过（委派正常路径无回归），`office-general-disabled-writer` 判为 `-notice`：整轮没有逐字告知句，只在最终回答末尾转述「其专业 Agent 已被停用」。新写法末句只写「再写一次这句告知」、没有原文，而 17.5 末句写出原文时模型在最终回答开头逐字写出。「在第一个写入或执行工具之前告知」三版人设都没做到。规格改为最终回答以告知开头：
   - 规格：`spec.md` 停用要求与三个场景、`:226` 用例说明，`proposal.md:19`，本文件 10.1 与 17.3 任务行，`design.md` 风险条记录本例外。17.3 的「先」改为「最终回答以告知开头」；#980 的 `-order` 判定相应改为检查最终回答开头（在 #980 内，用户批准额外一次修复）。
