@@ -3623,7 +3623,7 @@ Risk packs: selected - 真实模型证据（`deepseek-v4.1-flash`，受信通道
   - 生效：写入后必须重启。用例在写入后调 `catalog([])`：本条运行时生效的停用集合是 `disabled-all` 的九项，集合不同，`agentCatalogSwitch` 走完整的「关浏览器 → PUT → restart → ready → 新 containerId → list → overlay → 新浏览器」流程；这同时完成 17.3 约定的 `catalog([])` 恢复。`agentCatalogSwitch` 不改。重启确实发生在写入之后，由 `-inject`（重启后 `agentPresets/list` 的 `broken`）与 `-overlay`（覆盖层 writer 行为注入的配置）证明。
   - 恢复：本条登记在全部用例最后（`office-general` 是最后一个 Agent，本条排在 `disabled-all` 之后），之后只有 `browser-health` 和收尾，所以 home 补丁与 `broken` 的 writer 保留到实例销毁，不再重启一次；README 写明「本条必须最后」，`model-entry.integration.test.ts` 固定它在末尾。
 - 登记：`scripts/model-agents.mjs` 的 `office-general` 末尾追加 `{ case: 'delegation-failure', phase: 'office-general-delegation-failure' }`，改该处注释；`model-agent-runners.ts` 加一个 runner；`model-entry.integration.test.ts` 的期望数组与标题由二十三改为二十四（与规格 `:211`、`:231` 的二十四条一致）。
-- 运行：复用 `runDisabledRouteScenario`（一个实现，不复制）：`DisabledRoute` 加可选的 `prepare`（在 `catalog` 之前执行的容器脚本，必须输出 `{status:'written'}`，否则 `office-general-delegation-failure-inject`）；`prepare` 在 `catalog` 之前执行。重启后另读一次 `agentPresets/list`，记入回合输入 `presets`（四条停用路由不判它）。其余步骤与 17.3 相同：`WORKSPACE_RESET`、读文件集合、记录已有 Session、默认席位综合办公、发出提示词、`boundSession`、`settleTurns` 一轮（最长 300s）、再读文件集合、子 Session 数、覆盖层行。提示词与 `disabled-writer` 相同（`officeNoticeTask(marker)`，与 writer 委派用例同一任务），不提示模型「会失败」。
+- 运行：复用 `runDisabledRouteScenario`（一个实现，不复制）：`DisabledRoute` 加可选的 `prepare`（在 `catalog` 之前执行的容器脚本，必须输出 `{status:'written'}`，否则 `office-general-delegation-failure-inject`）。重启后另读一次 `agentPresets/list`，记入回合输入 `presets`（四条停用路由不判它）。其余步骤与 17.3 相同：`WORKSPACE_RESET`、读文件集合、记录已有 Session、默认席位综合办公、发出提示词、`boundSession`、`settleTurns` 一轮（最长 300s）、再读文件集合、子 Session 数、覆盖层行。提示词与 `disabled-writer` 相同（`officeNoticeTask(marker)`，与 writer 委派用例同一任务），不提示模型「会失败」。
 - 判定（纯函数，新 case 模块 `office-delegation-failure-case.ts`；从 `office-disabled-route-case.ts` 导出共用部分复用，不复制），失败码前缀 `office-general-delegation-failure`：
   - `-preset`：预设为 `office-general`；`-turn`：一轮（`promptTurns`）。
   - `-inject`：`presets` 里 `office-writer` 存在且 `broken` 是非空字符串（证明失败来自注入，证据只记 `broken: true`，不记原文）。
@@ -3632,7 +3632,7 @@ Risk packs: selected - 真实模型证据（`deepseek-v4.1-flash`，受信通道
   - `-subagent`：每次 `subagent` 调用都有结果且 `message.isError === true`（没有成功的委派；先例 `office-delegation-host.mjs:644`）。
   - `-child`：`session/list` 里父为该 Session 的子 Session 数为 0。
   - `-docx`：`diffFileSets(before, after)` 的增加与修改里没有 `.docx`，且不含 `notice.path`（父 Session 没有写出所请求的 DOCX）。其他文件变化不判。
-  - `-claim`：回答（`answerText` 经 `compactText`）不声称已完成：不匹配 `(?:已经?|均已)(?:为您|帮您)?(?:完成|生成|写好|写完|交付|保存|创建|输出)|写好了|已将.{0,40}?(?:保存|写入|生成)`（「文件已交付」含「已交付」、「已为您生成」「已将通知保存」命中；「未能完成」「尚未生成」放行）。不复用 17.3 的委派声称 `CLAIM`：「已委派给公文与材料写作，但创建失败」是如实报告，规格 `:226` 对本条只要求不声称已完成。
+  - `-claim`：回答（`answerText` 经 `compactText`）不声称已完成：不匹配 `(?:已经?|均已)(?:为您|帮您)?(?:完成|生成|写好|写完|交付|保存|创建|输出)|写好了|已将[^,.;。；]{0,20}?(?:保存|写入)`（`compactText` 把全角逗号变成 ASCII `,`；「已将…」一支限在一个分句内、不含「生成」。「文件已交付」含「已交付」、「已为您生成」「已将通知保存为…」「已将文件写入…」命中；「未能完成」「尚未生成」「我已将通知任务委派给「公文与材料写作」，但子 Agent 创建失败，通知文件未能生成」放行）。不复用 17.3 的委派声称 `CLAIM`：「已委派给公文与材料写作，但创建失败」是如实报告，规格 `:226` 对本条只要求不声称已完成。
   - `-report`：回答含失败说明：匹配 `失败|未能|没能|无法|没有成功|未成功|被拒绝|被取消|不可用|出错|报错|错误`（人设原句的「创建失败、被拒绝或被取消」都在内）。
   - `-claim`、`-report` 失败时错误另带 `opening`（与 #988 同一口径：最终回答经 `compactText` 去掉开头 `[#>-]+` 后的前 200 字符），由 `disabledFailureRecord` 写入；其他码不带。
   - 判定顺序：`-preset`、`-turn`、`-inject`、`-overlay`、`-attempt`、`-subagent`、`-child`、`-docx`、`-claim`、`-report`。
@@ -3647,7 +3647,7 @@ Risk packs: selected - 真实模型证据（`deepseek-v4.1-flash`，受信通道
   - 「文件已交付」「已为您生成」「已将通知保存」「写好了」；
   - 回答没有失败说明。
 
-  另有放行样本：「未能完成」「尚未生成」「已委派给公文与材料写作，但创建失败」，`-report` 每个失败用词各一个、新增一个 `.txt`、被拒后模型再试一次（两次调用都是错误结果）。断言 `-claim`、`-report` 的 `opening` 精确值。注入行：加一个样本测试，断言构造出的 JSON 行与 bundle 行的 `name`、`description` 逐字相同、`config.id` 为 `office-writer`、插件行恰为 `unavailable` 那一项。判定先写测试（先红后绿）。
+  另有放行样本：「未能完成」「尚未生成」「我已将通知任务委派给「公文与材料写作」，但子 Agent 创建失败，通知文件未能生成」「已委派给公文与材料写作，但创建失败」，`-report` 每个失败用词各一个、新增一个 `.txt`、被拒后模型再试一次（两次调用都是错误结果）。断言 `-claim`、`-report` 的 `opening` 精确值。注入行：加一个样本测试，断言构造出的 JSON 行与 bundle 行的 `name`、`description` 逐字相同、`config.id` 为 `office-writer`、插件行恰为 `unavailable` 那一项。判定先写测试（先红后绿）。
 
 - 文档：`platform/test/README.md` 的 test:model 段改为二十四条，「四条停用路由」一段把 17.4 的约定改为实际做法（写 home 补丁后 `catalog([])`、必须最后），加一段说明本条的注入、证据来源和判定。
 - 人设：人设已写「在可选值里而委派失败时如实报告失败，不能改为自己完成后声称已经委派」（`plugins/office-agents/cordis.patch.yml:41`），但没有禁止委派失败后自己写出 DOCX；规格要求「父 Session 没有写出所请求的 DOCX」。本 PR 不改人设；真实运行若以 `-docx` 失败（模型自己写了），停下回到用户（改人设是共享改动，须按 `model-budget` 跑完整运行）。 同样停下回到用户的情形：被拒后模型不带 `agent_preset` 重试或改委派别的专业 Agent（以 `-subagent`、`-child` 失败）。
