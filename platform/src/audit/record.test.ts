@@ -34,11 +34,13 @@ const CLOSED_EVENT_TYPES = [
   'instance.ready',
   'instance.stopped',
   'instance.start-failed',
+  'instance.profile-synced',
   'instance.agent-default-cleared',
 ] as const;
 // Events whose closed detail field is required, with one valid value each.
 const REQUIRED_DETAILS: Partial<Record<string, Record<string, string>>> = {
   'instance.stopped': { reason: 'idle' },
+  'instance.profile-synced': { package: 'office-agents', outcome: 'replaced' },
   'instance.agent-default-cleared': { agent: 'office-slides' },
 };
 
@@ -85,6 +87,11 @@ const INHERITED_AGENT_DETAILS = Object.create({ agent: 'office-slides' }) as Rec
   unknown
 >;
 const INVALID_AGENT_SENTINEL = 'office-retired-SENTINEL';
+// Object.create is typed as returning any; this object has no own "package".
+const INHERITED_PACKAGE_DETAILS = Object.assign(Object.create({ package: 'office-agents' }), {
+  outcome: 'replaced',
+}) as Record<string, unknown>;
+const INVALID_OUTCOME_SENTINEL = 'replaced-SENTINEL';
 
 const THROWING_TOJSON_EXTRA = {
   content: {
@@ -291,6 +298,11 @@ describe('recordAuditEvent', () => {
       ...METADATA,
       details: { code: 'profile-incompatible', reason: 'idle', ...SECRETS },
     });
+    recordAuditEvent(db, {
+      type: 'instance.start-failed',
+      createdAt: 1_700_000_011_500,
+      details: { code: 'profile-unrecognized', reason: 'idle', ...SECRETS },
+    });
     recordAuditEvent(db, { type: 'instance.start-failed', createdAt: 1_700_000_012_000 });
     recordAuditEvent(db, {
       type: 'instance.start-failed',
@@ -303,6 +315,12 @@ describe('recordAuditEvent', () => {
         1_700_000_011_000,
         '{"code":"profile-incompatible"}',
         METADATA,
+      ),
+      expectedRow(
+        'instance.start-failed',
+        1_700_000_011_500,
+        '{"code":"profile-unrecognized"}',
+        null,
       ),
       expectedRow('instance.start-failed', 1_700_000_012_000, '{}', null),
       expectedRow('instance.start-failed', 1_700_000_013_000, '{}', null),
@@ -377,6 +395,61 @@ describe('recordAuditEvent', () => {
       expect(
         rejectedMessage(db, event, [INVALID_AGENT_SENTINEL, 'office-general', 'office-slides']),
       ).toBe('Invalid audit details field "agent"');
+    },
+  );
+
+  // dsh-better-sidebar's catalog id equals its npm name; office-agents' does not.
+  it.each([
+    ['office-agents', 'replaced'],
+    ['dsh-better-sidebar', 'skipped'],
+  ])('keeps only package %s and outcome %s of instance.profile-synced', (pkg, outcome) => {
+    recordAuditEvent(db, {
+      type: 'instance.profile-synced',
+      createdAt: 1_700_000_018_000,
+      ...METADATA,
+      details: { outcome, code: 'profile-incompatible', package: pkg, ...SECRETS },
+    });
+    expect(db.prepare(SELECT_AUDIT).all()).toEqual([
+      expectedRow(
+        'instance.profile-synced',
+        1_700_000_018_000,
+        JSON.stringify({ package: pkg, outcome }),
+        METADATA,
+      ),
+    ]);
+  });
+
+  it.each([
+    ['omitted details', undefined, 'package'],
+    ['empty object', {}, 'package'],
+    ['missing package', { outcome: 'replaced' }, 'package'],
+    ['missing outcome', { package: 'office-agents' }, 'outcome'],
+    ['inherited package', INHERITED_PACKAGE_DETAILS, 'package'],
+    ['package outside the catalog', { package: 'retired-plugin', outcome: 'replaced' }, 'package'],
+    ['npm package name', { package: '@dsh-team/office-agents', outcome: 'replaced' }, 'package'],
+    ['null package', { package: null, outcome: 'replaced' }, 'package'],
+    ['number package', { package: 7, outcome: 'replaced' }, 'package'],
+    ['array package', { package: ['office-agents'], outcome: 'replaced' }, 'package'],
+    [
+      'toJSON package',
+      { package: { toJSON: () => 'office-agents' }, outcome: 'replaced' },
+      'package',
+    ],
+    ['invalid outcome', { package: 'office-agents', outcome: INVALID_OUTCOME_SENTINEL }, 'outcome'],
+    ['null outcome', { package: 'office-agents', outcome: null }, 'outcome'],
+    ['array outcome', { package: 'office-agents', outcome: ['replaced'] }, 'outcome'],
+  ])(
+    'rejects instance.profile-synced with %s without a row or echoing input',
+    (_label, details, field) => {
+      const event: AuditInput = {
+        type: 'instance.profile-synced',
+        createdAt: 1_700_000_019_000,
+        ...METADATA,
+        ...(details === undefined ? {} : { details }),
+      };
+      expect(
+        rejectedMessage(db, event, [INVALID_OUTCOME_SENTINEL, 'retired-plugin', 'office-agents']),
+      ).toBe(`Invalid audit details field "${field}"`);
     },
   );
 

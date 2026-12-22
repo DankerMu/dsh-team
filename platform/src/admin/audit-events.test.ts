@@ -78,7 +78,10 @@ it('accepts safe boundary values and preserves an explicitly empty email filter'
   });
 });
 
-const DETAILS_CASES: readonly [string, { reason?: string; code?: string; agent?: string }][] = [
+const DETAILS_CASES: readonly [
+  string,
+  { reason?: string; code?: string; agent?: string; package?: string; outcome?: string },
+][] = [
   ['null', {}],
   ['[]', {}],
   ['"private-content"', {}],
@@ -90,6 +93,19 @@ const DETAILS_CASES: readonly [string, { reason?: string; code?: string; agent?:
   [
     '{"code":"profile-incompatible","password":"private-content"}',
     { code: 'profile-incompatible' },
+  ],
+  [
+    '{"code":"profile-unrecognized","password":"private-content"}',
+    { code: 'profile-unrecognized' },
+  ],
+  [
+    '{"package":"office-agents","outcome":"replaced","password":"private-content"}',
+    { package: 'office-agents', outcome: 'replaced' },
+  ],
+  // Shape only: a package outside the current catalog stays readable.
+  [
+    '{"package":"retired-plugin","outcome":"skipped"}',
+    { package: 'retired-plugin', outcome: 'skipped' },
   ],
   // Shape only: an id outside the current agent manifest stays readable.
   ['{"agent":"office-retired","password":"private-content"}', { agent: 'office-retired' }],
@@ -123,6 +139,11 @@ it.each([
   '{"code":["profile-incompatible"]}',
   '{"agent":"private-content "}',
   '{"agent":null}',
+  '{"package":"office-agents"}',
+  '{"outcome":"replaced"}',
+  '{"package":"office-agents","outcome":"private-content"}',
+  '{"package":"private-content ","outcome":"replaced"}',
+  '{"package":null,"outcome":"replaced"}',
   'storage',
 ])('fails safely for corrupt audit details or storage: %s', async (details) => {
   await withApp(async (app, database, lines) => {
@@ -154,6 +175,12 @@ it('returns written start-failure details with and without the closed code over 
     });
     recordAuditEvent(database, {
       type: 'instance.start-failed',
+      createdAt: 3,
+      target: 'abcdefghijkl',
+      details: { code: 'profile-unrecognized' },
+    });
+    recordAuditEvent(database, {
+      type: 'instance.start-failed',
       createdAt: 2,
       target: 'abcdefghijkl',
     });
@@ -169,6 +196,7 @@ it('returns written start-failure details with and without the closed code over 
         .json<{ items: { createdAt: number; details: unknown }[] }>()
         .items.map(({ createdAt, details }) => ({ createdAt, details })),
     ).toEqual([
+      { createdAt: 3, details: { code: 'profile-unrecognized' } },
       { createdAt: 2, details: {} },
       { createdAt: 1, details: { code: 'profile-incompatible' } },
     ]);

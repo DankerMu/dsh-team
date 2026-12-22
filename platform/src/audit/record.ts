@@ -1,6 +1,6 @@
 import type { DatabaseHandle } from '../db/index.ts';
 import { hasBoundedEmailLength } from '../db/index.ts';
-import { readAgentManifest } from '../plugin-catalog/index.ts';
+import { readAgentManifest, readPluginCatalog } from '../plugin-catalog/index.ts';
 
 interface AuditEvent {
   readonly type: string;
@@ -19,6 +19,8 @@ const UNKNOWN_EVENT_TYPE = 'Unknown audit event type';
 const INVALID_STOP_REASON = 'Invalid audit details field "reason"';
 const INVALID_FAILURE_CODE = 'Invalid audit details field "code"';
 const INVALID_AGENT = 'Invalid audit details field "agent"';
+const INVALID_PACKAGE = 'Invalid audit details field "package"';
+const INVALID_SYNC_OUTCOME = 'Invalid audit details field "outcome"';
 
 const STOP_REASONS: Record<string, true> = {
   idle: true,
@@ -29,16 +31,29 @@ const STOP_REASONS: Record<string, true> = {
 
 export type InstanceStopReason = 'idle' | 'admin' | 'disabled' | 'error';
 
-/** The only closed `instance.start-failed` failure code; also the first line of its last error. */
+const SYNC_OUTCOMES: Record<string, true> = { replaced: true, skipped: true };
+
+export type ProfileSyncOutcome = 'replaced' | 'skipped';
+
+// The closed `instance.start-failed` failure codes; each is also the first line of its last error.
 export const PROFILE_INCOMPATIBLE = 'profile-incompatible';
+export const PROFILE_UNRECOGNIZED = 'profile-unrecognized';
 
 export function validateStopReason(value: unknown): asserts value is InstanceStopReason {
   if (typeof value !== 'string' || !Object.hasOwn(STOP_REASONS, value))
     throw new Error(INVALID_STOP_REASON);
 }
 
-export function validateFailureCode(value: unknown): asserts value is typeof PROFILE_INCOMPATIBLE {
-  if (value !== PROFILE_INCOMPATIBLE) throw new Error(INVALID_FAILURE_CODE);
+export function validateFailureCode(
+  value: unknown,
+): asserts value is typeof PROFILE_INCOMPATIBLE | typeof PROFILE_UNRECOGNIZED {
+  if (value !== PROFILE_INCOMPATIBLE && value !== PROFILE_UNRECOGNIZED)
+    throw new Error(INVALID_FAILURE_CODE);
+}
+
+export function validateSyncOutcome(value: unknown): asserts value is ProfileSyncOutcome {
+  if (typeof value !== 'string' || !Object.hasOwn(SYNC_OUTCOMES, value))
+    throw new Error(INVALID_SYNC_OUTCOME);
 }
 
 interface DetailField {
@@ -82,6 +97,27 @@ const AGENT: DetailField = {
   missing: INVALID_AGENT,
 };
 
+/** A preinstalled package synced before start, by its id in the current plugin catalog. */
+const PACKAGE: DetailField = {
+  name: 'package',
+  required: true,
+  validate: (value) => {
+    if (typeof value !== 'string' || !readPluginCatalog().entries.some(({ id }) => id === value))
+      throw new Error(INVALID_PACKAGE);
+    return value;
+  },
+  missing: INVALID_PACKAGE,
+};
+const SYNC_OUTCOME: DetailField = {
+  name: 'outcome',
+  required: true,
+  validate: (value) => {
+    validateSyncOutcome(value);
+    return value;
+  },
+  missing: INVALID_SYNC_OUTCOME,
+};
+
 const EVENT_DETAIL_FIELDS: Record<string, readonly DetailField[]> = {
   'account.registered': [],
   'login.succeeded': [],
@@ -109,6 +145,7 @@ const EVENT_DETAIL_FIELDS: Record<string, readonly DetailField[]> = {
   'instance.ready': [],
   'instance.stopped': [STOP_REASON],
   'instance.start-failed': [FAILURE_CODE],
+  'instance.profile-synced': [PACKAGE, SYNC_OUTCOME],
   'instance.agent-default-cleared': [AGENT],
 };
 

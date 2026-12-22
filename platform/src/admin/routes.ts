@@ -1,5 +1,5 @@
 import type { FastifyPluginCallback } from 'fastify';
-import { PROFILE_INCOMPATIBLE } from '../audit/index.ts';
+import { PROFILE_INCOMPATIBLE, PROFILE_UNRECOGNIZED } from '../audit/index.ts';
 import { getSessionUser, readSessionCookie } from '../auth/index.ts';
 import type { SourceAddressResolver } from '../auth/index.ts';
 import { modelConfigRoutes } from './model-config.ts';
@@ -90,7 +90,10 @@ const INSTANCE_SCHEMA = {
     lastStartedAt: { type: ['integer', 'null'] },
     lastActivityAt: { type: ['integer', 'null'] },
     lastError: { type: ['string', 'null'] },
-    lastErrorCode: { type: ['string', 'null'], enum: [PROFILE_INCOMPATIBLE, null] },
+    lastErrorCode: {
+      type: ['string', 'null'],
+      enum: [PROFILE_INCOMPATIBLE, PROFILE_UNRECOGNIZED, null],
+    },
   },
 } as const;
 const ACCOUNT_FILTER = ' FROM users WHERE instr(email, ?) > 0';

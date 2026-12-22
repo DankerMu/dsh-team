@@ -228,6 +228,100 @@ it('returns the personal default clearing detail over TCP and rejects a malforme
   });
 });
 
+it('returns preinstalled package sync details over TCP and rejects a half or malformed stored pair safely', async () => {
+  await withListeningApp(async (base, app, database, lines) => {
+    const { cookie } = await administrator(app, database);
+    const target = 'synced@example.com';
+    for (const [createdAt, details] of [
+      [7000, { package: 'office-agents', outcome: 'replaced' }],
+      [8000, { package: 'dsh-better-sidebar', outcome: 'skipped' }],
+    ] as const)
+      recordAuditEvent(database, {
+        type: 'instance.profile-synced',
+        createdAt,
+        targetEmail: target,
+        target: 'user-s',
+        details,
+      });
+    // A historical id the current catalog no longer lists.
+    database
+      .prepare(
+        "INSERT INTO audit_events (created_at, event_type, details, target_email, target) VALUES (9000, 'instance.profile-synced', ?, ?, 'user-s')",
+      )
+      .run('{"package":"retired-plugin","outcome":"skipped"}', target);
+    const query = `${base}${PATH}?eventType=instance.profile-synced`;
+    const listed = await fetch(query, { headers: { cookie } });
+    expect(listed.status).toBe(200);
+    const body = (await listed.json()) as { items: Record<string, unknown>[] };
+    expect(
+      body.items.map(({ createdAt, actorEmail, targetEmail, details }) => ({
+        createdAt,
+        actorEmail,
+        targetEmail,
+        details,
+      })),
+    ).toEqual([
+      {
+        createdAt: 9000,
+        actorEmail: null,
+        targetEmail: target,
+        details: { package: 'retired-plugin', outcome: 'skipped' },
+      },
+      {
+        createdAt: 8000,
+        actorEmail: null,
+        targetEmail: target,
+        details: { package: 'dsh-better-sidebar', outcome: 'skipped' },
+      },
+      {
+        createdAt: 7000,
+        actorEmail: null,
+        targetEmail: target,
+        details: { package: 'office-agents', outcome: 'replaced' },
+      },
+    ]);
+
+    for (const stored of [
+      '{"package":"office-agents","password":"SENTINEL"}',
+      '{"package":"office-agents","outcome":"SENTINEL"}',
+      '{"package":"Private SENTINEL","outcome":"skipped"}',
+    ]) {
+      database
+        .prepare("UPDATE audit_events SET details=? WHERE event_type='instance.profile-synced'")
+        .run(stored);
+      const before = snapshotAuthState(database).audits;
+      const response = await fetch(query, { headers: { cookie } });
+      expect(response.status).toBe(500);
+      const text = await response.text();
+      expect(JSON.parse(text)).toEqual({
+        statusCode: 500,
+        error: 'Internal Server Error',
+        message: 'Internal Server Error',
+      });
+      expect(`${text}${lines.join('')}`).not.toContain('SENTINEL');
+      expect(snapshotAuthState(database).audits).toEqual(before);
+    }
+  });
+});
+
+it('returns a written profile-unrecognized start failure code over TCP', async () => {
+  await withListeningApp(async (base, app, database) => {
+    const { cookie } = await administrator(app, database);
+    recordAuditEvent(database, {
+      type: 'instance.start-failed',
+      createdAt: 1,
+      target: 'user-u',
+      details: { code: 'profile-unrecognized' },
+    });
+    const response = await fetch(`${base}${PATH}?eventType=instance.start-failed`, {
+      headers: { cookie },
+    });
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { items: { details: unknown }[] };
+    expect(body.items.map(({ details }) => details)).toEqual([{ code: 'profile-unrecognized' }]);
+  });
+});
+
 function responseFields(value: unknown): string[] {
   if (typeof value !== 'object' || value === null) return [];
   const entries: [string, unknown][] = Object.entries(value);
@@ -265,4 +359,36 @@ it('declares only audit reads and no administrator employee-content or credentia
       ).toEqual([]);
     }
   }
+});
+
+it('publishes both failure codes, the sync outcome and the package in the generated contract', () => {
+  interface Schema {
+    readonly properties?: Record<string, Schema>;
+    readonly items?: Schema;
+    readonly enum?: unknown;
+  }
+  // Repository-generated OpenAPI; only the walked response schema path is narrowed.
+  const contract = JSON.parse(
+    readFileSync(new URL('../../schemas/openapi.json', import.meta.url), 'utf8'),
+  ) as {
+    paths: Record<
+      string,
+      { get?: { responses: Record<string, { content: Record<string, { schema: Schema }> }> } }
+    >;
+  };
+  const item = (path: string) =>
+    contract.paths[path]?.get?.responses['200']?.content['application/json']?.schema.properties
+      ?.items?.items?.properties;
+  const details = item(PATH)?.details?.properties;
+  expect(details?.code).toEqual({
+    type: 'string',
+    enum: ['profile-incompatible', 'profile-unrecognized'],
+  });
+  expect(details?.outcome).toEqual({ type: 'string', enum: ['replaced', 'skipped'] });
+  expect(details?.package).toEqual({ type: 'string' });
+  expect(item('/_platform/api/admin/instances')?.lastErrorCode?.enum).toEqual([
+    'profile-incompatible',
+    'profile-unrecognized',
+    null,
+  ]);
 });

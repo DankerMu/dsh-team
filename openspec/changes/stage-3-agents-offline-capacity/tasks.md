@@ -3959,6 +3959,53 @@ Review focus (21.1): 集合是否双向比较（目录多出的包、清单多�
 Suggested fixture level: expanded - 扩大封闭审计事件、HTTP 细节和实例列表的公开枚举
 Minimal mergeable slice: atomic - 写入、投影和枚举同一 PR，否则查询遇到新细节会安全 500
 
+Fixture (22.1, #818): fixture level expanded（扩大封闭审计事件、HTTP 细节和实例列表的公开枚举）。
+
+Risk packs: selected - 封闭写入边界（未知事件、非法细节不落行、不回显输入）；公开 HTTP 契约（`schemas/openapi.json` 的两个枚举和 details 的两个新字段）；存量数据的读取（目录变化后旧的 `package` 仍可读；非法存量细节安全 500）；下游调用方（23.1 写入事件和失败码并让 `lastErrorCode()` 认识新码、24.1 显示；实例页和审计页今天遇到未知失败码会整页失败，所以 23.1 不得先于 24.1 里接受 `profile-unrecognized` 的那部分合入，已记在 #819 和 #822）。not selected - 关键路径（本任务不改 `platform/src/orchestrator/`，见「边界」）；数据库迁移（不改表）；写入方（23.1 才写 `instance.profile-synced` 和 `profile-unrecognized` 行）；页面显示（24.1）；`account.deleted`（35.1）；真实模型。
+
+- 事实（只读核对）：
+  - 写入：`platform/src/audit/record.ts` 的 `EVENT_DETAIL_FIELDS` 是封闭事件表，每个事件列出允许的细节字段（`DetailField`：名字、是否必填、校验函数、缺失时的错误）；`projectDetails` 只拷贝校验过的字符串。带细节的事件现有三个：`instance.stopped`（`reason` 必填）、`instance.start-failed`（`code` 可选）、`instance.agent-default-cleared`（`agent` 必填，按当前 Agent 清单校验）。`PROFILE_INCOMPATIBLE` 是唯一的失败码，`validateFailureCode` 只接受它。`record.ts` 已经导入 `plugin-catalog`，所以按插件目录校验不新增依赖边。
+  - 查询：`platform/src/admin/audit-events.ts` 的回应 schema 里 `details` 是一个 `additionalProperties: false` 的对象（`reason`、`code`、`agent`）；`projectDetails` 按存量 JSON 里出现的字段逐个校验，`agent` 只查形状（`KEBAB_ID`），因为镜像升级后旧标识仍要可读；校验抛错由路由的错误处理器变成安全 500（`STORAGE_FAILURE`，不回显）。
+  - 实例列表：`platform/src/admin/routes.ts` 的 `lastErrorCode` schema 是 `enum: [PROFILE_INCOMPATIBLE, null]`，值由 `platform/src/orchestrator/start-failure.ts` 的 `lastErrorCode(lastError)` 算出（只有 error 行才算），它今天只认 `profile-incompatible`，本任务不改它。
+  - 规格：`specs/audit-log/spec.md`「封闭事件写入边界」及场景「启动失败只保留可选的封闭失败码」「预装包同步只保留包标识和结果」，「管理员审计HTTP查询边界」及场景「预装包同步细节经HTTP如实返回」；`specs/admin-console/spec.md` 的实例列表要求（`lastErrorCode` 在最近错误首行为 `profile-incompatible` 或 `profile-unrecognized` 时为该码）；`package` 是插件目录里的标识出自 `specs/audit-log/spec.md`「封闭事件写入边界」；design 决定 11 给出 `outcome` 的两个值 `replaced`、`skipped`。
+  - 标识：`images/dsh-user/catalog.json` 的每一项有 `id`（如 `office-agents`）和 `package`（npm 包名，如 `@dsh-team/office-agents`）；`images/dsh-user/preinstalled-versions.json` 按 npm 包名列出八个预装包，每一个都在目录里有一项，所以 23.1 总能把包名换成目录标识再写审计。
+  - 先例：`instance.agent-default-cleared`（#807，`ffa140d6`）在同样几处落地：`record.ts`、`record.test.ts`、`audit-events.ts` 及其测试、`platform/test/admin-audit-events.integration.test.ts`、`schemas/openapi.json`。
+- 写入（`platform/src/audit/record.ts`；`index.ts` 只导出本 PR 里模块外确实用到的名字：`PROFILE_UNRECOGNIZED`、`validateSyncOutcome`，类型只在有模块外使用者时导出，否则 `pnpm dead-code` 会失败）：
+  - 新常量 `PROFILE_UNRECOGNIZED = 'profile-unrecognized'`，与 `PROFILE_INCOMPATIBLE` 并列；这是该字面量在代码里唯一的定义处。`validateFailureCode` 接受这两个码，断言类型为两者的联合；其他字符串、`null`、对象、数组照旧抛 `Invalid audit details field "code"`。`PROFILE_INCOMPATIBLE` 的注释不再说「唯一」。
+  - 新事件 `instance.profile-synced`，两个必填字段：
+    - `package`：字符串，且等于 `readPluginCatalog().entries` 里某一项的 `id`（目录标识，如 `office-agents`，不是 npm 包名）。
+    - `outcome`：`replaced` 或 `skipped`。导出 `validateSyncOutcome`（断言类型 `ProfileSyncOutcome`），供查询侧复用，写法照 `validateStopReason`。
+    - 缺字段或值不合法时抛固定消息（`Invalid audit details field "package"`、`Invalid audit details field "outcome"`），不回显输入，不落行；多余字段不读、不存。
+  - `instance.start-failed` 的 `code` 仍是可选；`instance.stopped`、`instance.agent-default-cleared` 的校验不变。本任务不加 `account.deleted`（35.1）。
+- 查询（`platform/src/admin/audit-events.ts`）：
+  - schema：`code` 的枚举为两个失败码；新增 `package: { type: 'string' }` 和 `outcome: { type: 'string', enum: ['replaced', 'skipped'] }`。
+  - 投影：存量细节里出现 `package` 或 `outcome` 任一个时，两个都必须合法，否则抛错（安全 500）：`package` 只查形状（字符串且匹配 `KEBAB_ID`，目录以后删掉某个包时旧记录仍可读，与 `agent` 同理），`outcome` 用 `validateSyncOutcome`。两个都合法时回应里恰有这两个字段。`code` 沿用 `validateFailureCode`，投影结果里 `code` 的类型随之扩成两个码的联合。投影保持与事件类型无关（按存量 JSON 里出现的字段走，与 `reason`、`code`、`agent` 的现有做法一致）：一行同时有 `code` 和合法的一对 `package`、`outcome` 时三个字段都返回；细节为 `{}` 的行返回 `{}`。
+- 实例列表：`platform/src/admin/routes.ts` 的 `lastErrorCode` schema 枚举为 `[PROFILE_INCOMPATIBLE, PROFILE_UNRECOGNIZED, null]`。只改 schema；算出这个值的 `lastErrorCode()` 在 `platform/src/orchestrator/start-failure.ts`，由 23.1 连同 `profile-unrecognized` 的错误全文和写入函数一起改，并在 23.1 本来就要改的 `platform/test/admin-instance-config-reset.integration.test.ts`（`:155` 已有 `profile-incompatible` 的同类断言）里断言实例列表对新码返回 `lastErrorCode`（已记在 #819）。在 23.1 合入之前没有任何代码写出新码，所以这段时间里枚举多出的值不会出现，行为不变。
+- 契约：`pnpm contract:write` 重新生成 `schemas/openapi.json`，差异只有三处：`lastErrorCode` 枚举、审计 `details.code` 枚举、`details` 的 `package` 和 `outcome`。不手改这个文件。
+- 单元测试（先红后绿；扩展现有用例，不另起一套）：
+  - `platform/src/audit/record.test.ts`：
+    - `CLOSED_EVENT_TYPES` 加 `instance.profile-synced`，`REQUIRED_DETAILS` 给它合法细节，「每种事件保留元数据」的参数化用例随之覆盖。
+    - 失败码：`profile-unrecognized` 混入额外字段后只存 `{"code":"profile-unrecognized"}`；原有的拒绝用例（其他字符串、`null`、数字、对象、数组、`toJSON`）不变。
+    - 同步细节：`{package:'office-agents', outcome:'replaced'}` 和 `{package:'dsh-better-sidebar', outcome:'skipped'}` 各一例（后者的目录标识与 npm 包名相同，两例合起来证明比对的是目录 `id` 而不是写死的一个值），混入 `password` 等额外字段，持久化 JSON 恰为这两个字段。
+    - 同步细节的拒绝（参数化，照 `instance.agent-default-cleared` 的写法，每例用 `toBe` 断言确切的错误消息、行数不变、错误不含输入哨兵；不带细节和空对象两例按字段表顺序报 `package`）：不带细节；空对象；缺 `package`；缺 `outcome`；`package` 是继承属性；`package` 为形状合法但不在目录里的 `retired-plugin`（与查询侧接受的同一个值，证明写入查目录、读取只查形状）、npm 包名（`@dsh-team/office-agents`）、`null`、数字、数组、带 `toJSON` 的对象；`outcome` 为其他字符串、`null`、数组。
+  - `platform/src/admin/audit-events.test.ts`：
+    - `DETAILS_CASES`（类型注解加 `package`、`outcome`）加：`{"code":"profile-unrecognized",…}`；`{"package":"office-agents","outcome":"replaced",…}`；目录外但形状合法的 `{"package":"retired-plugin","outcome":"skipped"}`（证明只查形状）。
+    - 安全失败的用例加：只有 `package`；只有 `outcome`；`outcome` 非法；`package` 形状不合法（含空格的哨兵串）；`package` 为 `null`。
+    - 「经 HTTP 返回写入的启动失败细节」用例加上经 `recordAuditEvent` 写入的 `profile-unrecognized`。
+  - `platform/src/admin/routes.test.ts`：现有 `lastErrorCode` 用例不变；若该文件有对回应 schema 枚举的断言，随枚举更新。不加「首行为 `profile-unrecognized` 时返回该码」的用例（那是 23.1 的行为），也不加把它钉成 `null` 的用例。
+- 真实 TCP 集成用例（`platform/test/admin-audit-events.integration.test.ts`，照 `:177` 个人默认清除用例的写法）：
+  - 经 `recordAuditEvent` 写入一条 `replaced`、一条 `skipped`（对象为员工，操作者为空），再用原始 SQL 插入一条目录外标识的历史行；管理员按 `eventType=instance.profile-synced` 查询，逐项 `toEqual` 断言 details 恰为 `{package, outcome}`。
+  - 逐个把存量细节改成非法值（缺一个字段、`outcome` 非法、`package` 形状非法），每个都得到安全 500，回应和日志里没有哨兵串，审计行不变。
+  - 同一文件里再加一条：经 `recordAuditEvent` 写入的 `instance.start-failed` `{code:'profile-unrecognized'}` 经 TCP 返回同样的 details（规格「启动失败码经HTTP如实返回」目前只有 inject 用例）。
+  - 在该文件已有的读 `schemas/openapi.json` 的用例旁断言契约：审计 `details.properties.code.enum` 恰为 `['profile-incompatible','profile-unrecognized']`，`details.properties.outcome.enum` 恰为 `['replaced','skipped']`，`details.properties.package` 为 `{type:'string'}`，实例列表 `lastErrorCode.enum` 恰为 `['profile-incompatible','profile-unrecognized',null]`。回应序列化不检查枚举，漏改 schema 的实现只有这条能抓住。
+- 必须保持：已有事件的写入和查询结果不变；`profile-incompatible` 的所有行为不变；`audit_events` 表不变；写接口不新增。`platform/web/` 不改：实例页今天只认 `null` 和 `profile-incompatible`（`instance-page.tsx:109-110`），它认识新码属于 24.1。
+- 文档：无 README 改动。`platform/src/admin/README.md` 不列失败码和审计细节字段；唯一提到失败码的 `platform/src/orchestrator/README.md` 在 23.1 之前仍然准确，由 23.1 和 25.1 更新。
+- 证据：`pnpm check` 退出 0（含 `contract:check`）；`pnpm lint:pr origin/main HEAD` 退出 0；新用例先红的输出；`git diff origin/main -- schemas/openapi.json` 只有上面三处。编排方在经审查的最终 SHA 上跑 `pnpm lane:vps` 并 `lane:vps:post`。
+- 改动行数：按 `scripts/pr-diff-lines.sh` 计 400 行以内（该脚本不计 `schemas/openapi.json`，本 fixture 的行数计入）；超过时实现方报告计数，由编排方先问用户，不为凑行数删减规格要求的拒绝用例。
+- 边界：与 issue 的 PR Boundary 一致，只改 `platform/src/audit/`、`platform/src/admin/`（`audit-events.ts`、`routes.ts` 及测试）、上面的集成用例和生成的 `schemas/openapi.json`。不改 `platform/src/orchestrator/`、`platform/web/`、`images/`。
+
+Review focus (22.1): `profile-unrecognized` 只定义一次并被各处引用；`instance.profile-synced` 的两个字段都必填、写入按当前目录校验（形状合法的目录外标识被拒）、读取只查形状；两处 schema 枚举确实扩大并被契约断言钉住；存量细节里只有一半字段时安全 500；任何拒绝都不落行、不回显输入；`platform/src/orchestrator/` 没有改动，`lastErrorCode` 只扩了 schema 枚举；`schemas/openapi.json` 的差异恰为三处且由生成器产生；没有顺手加入 `account.deleted` 或页面改动。
+
 ## 23. 同步助手与启动接线（`platform/src/orchestrator/`，关键路径）
 
 依赖：第 7、8、10 组（十个预设）、第 20–22 组。
