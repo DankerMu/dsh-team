@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 /* global document, window, getComputedStyle, Document, Element */
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import React from 'react';
 import { act, create } from 'react-test-renderer';
@@ -17,6 +19,7 @@ const plugin = registration.factory((id) => {
 });
 const injected = [];
 const registered = [];
+const bootServices = [];
 // The registration apply also installs the page's locks; its observer is retired before any test.
 const bootObservers = [];
 const BootObserver = globalThis.MutationObserver;
@@ -37,6 +40,8 @@ plugin.apply({
       return () => {};
     },
   },
+  sessions: { list: { getSnapshot: () => ({ ids: [], byId: {} }), subscribe: () => () => {} } },
+  inject: (names) => bootServices.push(names),
 });
 const Entry = registered[0]?.component;
 globalThis.MutationObserver = BootObserver;
@@ -100,7 +105,7 @@ function render(wide, value, present = true) {
 
 it('registers exactly one sidebar footer list entry through React from the DSH seed', () => {
   expect(registration.id).toBe('@dsh-team/platform-nav');
-  expect(plugin.inject).toEqual(['slots']);
+  expect(plugin.inject).toEqual(['slots', 'sessions']);
   expect(required).toEqual(['react']);
   expect(injected).toEqual(['sidebar.footer.action']);
   expect(registered.map(({ options }) => options)).toEqual([
@@ -109,6 +114,8 @@ it('registers exactly one sidebar footer list entry through React from the DSH s
   // Without any page global the same apply still installs the sandbox lock, and only it.
   expect(bootObservers).toHaveLength(1);
   expect(bootStyles).toEqual(['html-sandbox']);
+  // Nor does it ask for the conversation service without disabled Agents.
+  expect(bootServices).toEqual([]);
 });
 
 const ACCOUNT_WIDE = {
@@ -207,7 +214,11 @@ function install(value, present = true) {
   if (present) globalThis[GLOBAL] = value;
   registration
     .factory(() => React)
-    .apply({ slots: { inject: () => {}, register: () => () => {} } });
+    .apply({
+      slots: { inject: () => {}, register: () => () => {} },
+      sessions: { list: { getSnapshot: () => ({ ids: [], byId: {} }), subscribe: () => () => {} } },
+      inject: () => {},
+    });
 }
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -607,5 +618,172 @@ describe('HTML preview sandbox lock display', () => {
     expectSandboxLocked(SANDBOX_ZH);
     expect(lockAfter(cardSwitch(LOCALE))).toEqual({ tag: 'SPAN', state: 'forced-on', text: ON });
     expect(observers).toHaveLength(1);
+  });
+});
+
+// Disabled-Agent notice: the released `sessions` list store and `conversation.blocks`, as mocks.
+const NOTICE = '该 Agent 已被管理员停用';
+const BLOCK = { reason: NOTICE };
+const session = (agentPreset) => ({ projectionValues: { agentPreset } });
+
+/** Applies the client with `disabledAgents` on the page global and records every service use. */
+function notice(
+  disabledAgents,
+  snapshot,
+  global = { admin: false, disabledAgents },
+  present = true,
+) {
+  if (present) globalThis[GLOBAL] = global;
+  const listeners = [];
+  const requested = [];
+  const provided = [];
+  const blocks = [];
+  let current = snapshot;
+  const getSnapshot = vi.fn(() => current);
+  const subscribe = vi.fn((listener) => {
+    listeners.push(listener);
+    return () => {};
+  });
+  registration
+    .factory(() => React)
+    .apply({
+      slots: { inject: () => {}, register: () => () => {} },
+      sessions: { list: { getSnapshot, subscribe } },
+      inject: (names, callback) => {
+        requested.push(names);
+        provided.push(callback);
+      },
+    });
+  return {
+    requested,
+    blocks,
+    subscribe,
+    getSnapshot,
+    /** DSH provides the scoped conversation service to the `ctx.inject` callback. */
+    provide: () => {
+      const conversation = { blocks: { set: (id, block) => blocks.push([id, block]) } };
+      for (const callback of provided) callback({ conversation });
+    },
+    update: (next) => {
+      current = next;
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
+describe('disabled Agent notice', () => {
+  it('declares the session controller and conversation services it injects', () => {
+    const manifest = JSON.parse(readFileSync(join(import.meta.dirname, 'package.json'), 'utf8'));
+
+    expect(manifest.version).toBe('0.1.0');
+    expect(manifest.dsh.client.inject).toEqual([
+      '@deepseek-ai/dsh-client-ui-sidebar',
+      '@deepseek-ai/dsh-api-session-controller',
+      '@deepseek-ai/dsh-client-ui-conversation',
+    ]);
+    expect(plugin.inject).toEqual(['slots', 'sessions']);
+  });
+
+  it('blocks the composer of every listed Session whose Agent is disabled, in list order', () => {
+    const snapshot = {
+      ids: ['s-event', 's-general', 's-slides', 's-writer'],
+      byId: {
+        's-event': session('office-event'),
+        's-general': session('office-general'),
+        's-slides': session('office-slides'),
+        's-writer': session('office-writer'),
+      },
+    };
+    const page = notice(['office-event', 'office-slides'], snapshot);
+    expect(page.requested).toEqual([['conversation']]);
+    expect(page.subscribe).not.toHaveBeenCalled();
+
+    page.provide();
+
+    expect(page.subscribe).toHaveBeenCalledTimes(1);
+    expect(page.blocks).toEqual([
+      ['s-event', { reason: '该 Agent 已被管理员停用' }],
+      ['s-slides', { reason: '该 Agent 已被管理员停用' }],
+    ]);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    for (const spy of consoleSpies) expect(spy).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a null snapshot', null],
+    ['a missing snapshot', undefined],
+    ['an empty list', { ids: [], byId: {} }],
+    ['non-array ids', { ids: 's-event', byId: { 's-event': session('office-event') } }],
+    ['a missing row', { ids: ['s-event'], byId: {} }],
+    ['a missing row table', { ids: ['s-event'] }],
+    ['a null row', { ids: ['s-event'], byId: { 's-event': null } }],
+    ['missing projection values', { ids: ['s-event'], byId: { 's-event': {} } }],
+    ['a missing preset', { ids: ['s-event'], byId: { 's-event': { projectionValues: {} } } }],
+    ['a non-string preset', { ids: ['s-event'], byId: { 's-event': session(['office-event']) } }],
+    ['an enabled preset', { ids: ['s-event'], byId: { 's-event': session('office-general') } }],
+  ])('blocks nothing and does not throw for %s', (_name, snapshot) => {
+    const page = notice(['office-event'], snapshot);
+
+    page.provide();
+
+    expect(page.subscribe).toHaveBeenCalledTimes(1);
+    expect(page.getSnapshot).toHaveBeenCalledTimes(1);
+    expect(page.blocks).toEqual([]);
+  });
+
+  it.each([
+    ['an empty list', { admin: false, disabledAgents: [] }],
+    ['a missing field', { admin: false }],
+    ['a string', { admin: false, disabledAgents: 'office-event' }],
+    ['an array-like object', { admin: false, disabledAgents: { 0: 'office-event', length: 1 } }],
+    ['only non-string ids', { admin: false, disabledAgents: [7, null, { id: 'office-event' }] }],
+    ['a missing page global', undefined, false],
+  ])('neither injects nor subscribes for %s', (_name, global, present = true) => {
+    const snapshot = { ids: ['s-event'], byId: { 's-event': session('office-event') } };
+
+    const page = notice(undefined, snapshot, global, present);
+    page.provide();
+
+    expect(page.requested).toEqual([]);
+    expect(page.subscribe).not.toHaveBeenCalled();
+    expect(page.getSnapshot).not.toHaveBeenCalled();
+    expect(page.blocks).toEqual([]);
+  });
+
+  it('keeps the string ids of a page global list that also holds other values', () => {
+    const snapshot = { ids: ['s-event'], byId: { 's-event': session('office-event') } };
+    const page = notice([42, 'office-event', null], snapshot);
+
+    page.provide();
+
+    expect(page.blocks).toEqual([['s-event', BLOCK]]);
+  });
+
+  it('blocks a disabled Session in the list update that first carries it', () => {
+    const page = notice(['office-event'], { ids: [], byId: {} });
+    page.provide();
+    expect(page.blocks).toEqual([]);
+
+    page.update({
+      ids: ['s-general', 's-event'],
+      byId: { 's-general': session('office-general'), 's-event': session('office-event') },
+    });
+
+    expect(page.blocks).toEqual([['s-event', BLOCK]]);
+  });
+
+  it('blocks the same Session again with the same arguments on every scan', () => {
+    const snapshot = { ids: ['s-event'], byId: { 's-event': session('office-event') } };
+    const page = notice(['office-event'], snapshot);
+    page.provide();
+
+    page.update(snapshot);
+    page.update({ ...snapshot });
+
+    expect(page.blocks).toEqual([
+      ['s-event', BLOCK],
+      ['s-event', BLOCK],
+      ['s-event', BLOCK],
+    ]);
   });
 });
