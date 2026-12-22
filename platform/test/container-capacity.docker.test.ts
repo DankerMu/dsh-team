@@ -155,7 +155,8 @@ async function capacityScenario(lifecycle: UserImageLifecycle): Promise<string> 
       { event_type: 'instance.started', target: userB },
       { event_type: 'instance.ready', target: userB },
     ]);
-    expect(helperIds).toHaveLength(2);
+    // A and B each start on a new volume: measure, copy digests, compose (#819).
+    expect(helperIds).toHaveLength(6);
     return JSON.stringify({
       limit: 1,
       first: a.outcome,
@@ -167,7 +168,7 @@ async function capacityScenario(lifecycle: UserImageLifecycle): Promise<string> 
       clearedExisting: clearedB.outcome,
       clearedNew: clearedNewUser.outcome,
       noDenialMutations: true,
-      helpers: 2,
+      helpers: 6,
     });
   } finally {
     database.close();
@@ -191,7 +192,7 @@ it('limit1 preserves ready A when B is full, admits B after retirement and gives
         clearedExisting: 'unconfigured',
         clearedNew: 'unconfigured',
         noDenialMutations: true,
-        helpers: 2,
+        helpers: 6,
       });
     },
     undefined,

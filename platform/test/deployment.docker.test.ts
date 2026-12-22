@@ -10,7 +10,13 @@ import { MODEL_CONFIG } from './admin-config-fixture.ts';
 import { postJson } from './auth-tcp-fixture.ts';
 import { inspectAsync, record } from './container-start-docker-fixture.ts';
 import { awaitHelperWaitingForPartner } from './composition-helper-probe.ts';
-import { cleanupTargets, output, OWNER_LABEL, removeOwned } from './docker-cleanup.ts';
+import {
+  cleanupTargets,
+  containerDocument,
+  output,
+  OWNER_LABEL,
+  removeOwned,
+} from './docker-cleanup.ts';
 import type { CleanupTarget } from './docker-cleanup.ts';
 import { isAbsentResource } from './docker-command.ts';
 import { verifyAssetTransfer } from './deployment-asset-transfer-fixture.ts';
@@ -38,6 +44,7 @@ import {
   holderIpv6Reach,
   holderRestartSequence,
 } from './document-server-net-fixture.ts';
+import { helperKind } from './profile-sync-fixture.ts';
 import type { UserImageLifecycle } from './user-image-fixture.ts';
 
 it('refuses a pre-existing fixed platform identity without adopting or removing it', async () => {
@@ -186,6 +193,18 @@ it('boots delivered Compose and admits an employee through real administrator co
   });
 });
 
+/**
+ * The listed helper when it is still present and runs the separate composition: the measuring
+ * helper (whose script also carries the composition text), the copy-digest and replacement
+ * helpers, and a listed helper already removed, are not it.
+ */
+async function compositionHelper(lifecycle: UserImageLifecycle, id: string) {
+  const inspected = await lifecycle.commandAsync(['container', 'inspect', id], 15_000);
+  if (isAbsentResource(inspected, 'container', id)) return undefined;
+  const row = containerDocument(inspected);
+  return helperKind(record(row.Config)) === 'composition' ? row : undefined;
+}
+
 it('drains an active composition helper after its caller disconnects before removing the platform', async () => {
   const fault = new Error('Controlled caller disconnect during composition');
   let owner: UserImageLifecycle | undefined;
@@ -252,6 +271,8 @@ it('drains an active composition helper after its caller disconnects before remo
         signal: abort.signal,
       }).catch((error: unknown) => error);
       try {
+        // A new volume's start first runs the measuring and copy-digest helpers (#819); they
+        // exit and are removed quickly, and only the composition helper blocks on the FIFO.
         await expect
           .poll(
             async () => {
@@ -273,7 +294,8 @@ it('drains an active composition helper after its caller disconnects before remo
                 .filter(Boolean);
               const id = ids.length === 1 ? ids[0] : undefined;
               if (id === undefined) return false;
-              const row = await inspectAsync(lifecycle, id);
+              const row = await compositionHelper(lifecycle, id);
+              if (row === undefined) return false;
               const invocation = record(record(row.Config).Labels)['dsh-team.invocation'];
               if (typeof invocation !== 'string') throw new Error('Missing helper invocation');
               const labels = {
@@ -297,7 +319,8 @@ it('drains an active composition helper after its caller disconnects before remo
               helper = { id, labels };
               return true;
             },
-            { timeout: 10_000, interval: 50 },
+            // The two earlier helpers' create, run and removal precede the composition helper.
+            { timeout: 30_000, interval: 50 },
           )
           .toBe(true);
         if (helper === undefined) throw new Error('Missing captured helper');

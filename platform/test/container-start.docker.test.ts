@@ -237,7 +237,9 @@ async function startupScenario(lifecycle: UserImageLifecycle): Promise<string> {
       { event_type: 'instance.created', target: userId, details: '{}' },
       { event_type: 'instance.started', target: userId, details: '{}' },
     ]);
-    expect(helperIds).toHaveLength(2);
+    // The new volume's first start measures, copy-digests and composes; the synced restart
+    // measures and composes in one helper (#819).
+    expect(helperIds).toHaveLength(4);
     for (const id of helperIds)
       await expect(
         raw.json('GET', `/containers/${id}/json`, undefined, AbortSignal.timeout(15_000)),
@@ -248,7 +250,7 @@ async function startupScenario(lifecycle: UserImageLifecycle): Promise<string> {
       hostname: `u-${userId}`,
       independentInspection: true,
       audits: 4,
-      helpersRemoved: 2,
+      helpersRemoved: 4,
       fileTokenSecretsRotated: true,
     });
   } finally {
@@ -267,7 +269,7 @@ it('starts through the exported operation and recreates owned DSH with stable ho
         starts: 2,
         independentInspection: true,
         audits: 4,
-        helpersRemoved: 2,
+        helpersRemoved: 4,
         fileTokenSecretsRotated: true,
       });
     },
@@ -491,7 +493,8 @@ async function resourceScenario(lifecycle: UserImageLifecycle): Promise<string> 
       ].sort((left, right) => left.user_id.localeCompare(right.user_id)),
     );
     stage = 'helper postchecks';
-    expect(helperIds).toHaveLength(2);
+    // Each new volume's first start measures, copy-digests and composes (#819).
+    expect(helperIds).toHaveLength(6);
     for (const id of helperIds)
       await expect(
         raw.json('GET', `/containers/${id}/json`, undefined, AbortSignal.timeout(15_000)),
