@@ -92,6 +92,17 @@ export function helperScript(config: Record<string, unknown>): string {
   return Array.isArray(command) && typeof command[3] === 'string' ? command[3] : '';
 }
 
+/** A helper's script kind by the input it embeds; the separate composition embeds none. */
+export function helperKind(
+  config: Record<string, unknown>,
+): 'measure' | 'digest' | 'replace' | 'composition' {
+  const script = helperScript(config);
+  if (scriptInput(script, 'MEASURED_PACKAGES') !== undefined) return 'measure';
+  if (scriptInput(script, 'DIGESTED_PACKAGES') !== undefined) return 'digest';
+  if (scriptInput(script, 'REPLACED_PACKAGES') !== undefined) return 'replace';
+  return 'composition';
+}
+
 /** A helper's logs by script kind; the composition (and anything else) prints `composition`. */
 export function helperLogs(
   config: Record<string, unknown>,
