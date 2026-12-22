@@ -383,36 +383,51 @@ it('codes a pending replacement whose start deadline expires after the helper st
   expect(f.audits()).toEqual([CODED]);
 });
 
-it.each(['refused start', 'caller cancellation', 'unconfirmed cleanup'] as const)(
-  'does not code a pending replacement after %s',
-  async (failure) => {
-    const f = await fixture();
-    interrupted(f);
-    const controller = new AbortController();
-    if (failure === 'refused start')
-      failReplacement(f, `POST /containers/${START_HELPER}/start`, { status: 500 });
-    if (failure === 'unconfirmed cleanup')
-      failReplacement(f, `DELETE /containers/${START_HELPER}?force=true`, { status: 500 });
-    let replacing = false;
-    if (failure === 'caller cancellation') f.during('replace', () => (replacing = true));
-    f.beforeRequest((method, path, signal) => {
-      if (replacing && method === 'POST' && path === WAIT) {
-        controller.abort();
-        signal?.throwIfAborted();
-      }
-      return Promise.resolve(undefined);
-    });
-
-    const message = await f.rejected('profile sync', controller.signal);
-
-    expect(message.endsWith('managed composition cleanup failed')).toBe(
-      failure === 'unconfirmed cleanup',
+it.each([
+  'refused start',
+  'a deadline before start',
+  'caller cancellation',
+  'unconfirmed cleanup',
+] as const)('does not code a pending replacement after %s', async (failure) => {
+  // The caller's signal, or the start deadline when it expires before the helper started.
+  const controller = new AbortController();
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  if (failure === 'a deadline before start')
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation((duration) =>
+      duration === 60_000 ? controller.signal : timeout(duration),
     );
-    expect(f.instance()).toEqual([]);
-    expect(f.audits()).toEqual([]);
-    expect(f.records()).toEqual(rows({ 'office-agents': { placed: OLD, pending: NEW } }));
-  },
-);
+  const f = await fixture();
+  interrupted(f);
+  if (failure === 'refused start')
+    failReplacement(f, `POST /containers/${START_HELPER}/start`, { status: 500 });
+  if (failure === 'unconfirmed cleanup')
+    failReplacement(f, `DELETE /containers/${START_HELPER}?force=true`, { status: 500 });
+  let replacing = false;
+  const aborted =
+    failure === 'caller cancellation'
+      ? `POST ${WAIT}`
+      : failure === 'a deadline before start'
+        ? `GET /containers/${START_HELPER}/json`
+        : undefined;
+  if (aborted !== undefined) f.during('replace', () => (replacing = true));
+  f.beforeRequest((method, path, signal) => {
+    if (replacing && `${method} ${path}` === aborted) {
+      controller.abort();
+      signal?.throwIfAborted();
+    }
+    return Promise.resolve(undefined);
+  });
+
+  const caller = failure === 'a deadline before start' ? undefined : controller.signal;
+  const message = await f.rejected('profile sync', caller);
+
+  expect(message.endsWith('managed composition cleanup failed')).toBe(
+    failure === 'unconfirmed cleanup',
+  );
+  expect(f.instance()).toEqual([]);
+  expect(f.audits()).toEqual([]);
+  expect(f.records()).toEqual(rows({ 'office-agents': { placed: OLD, pending: NEW } }));
+});
 
 it.each([
   ['the profile', (f: Fixture) => (f.daemon.profile.recognized = false)],
