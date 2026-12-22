@@ -14,3 +14,9 @@ export {
 } from './settings.ts';
 export type { CatalogState, Settings } from './settings.ts';
 export { readAgentSettings, writeAgentSettings } from './agent-settings.ts';
+export {
+  readProfilePackages,
+  writeProfilePackage,
+  deleteProfilePackages,
+} from './profile-packages.ts';
+export type { ProfilePackageRecord } from './profile-packages.ts';
