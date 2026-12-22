@@ -171,17 +171,32 @@ function commit(
   })();
 }
 
-/** What a failed replacement helper got to: started, then its wait answered, then its logs. */
+/**
+ * What a failed replacement helper got to: started, then its wait answered, then its logs;
+ * `deadline`: the start deadline (not the caller) had ended the start when a request rejected.
+ */
 interface ReplacementProgress {
   started: boolean;
   waited: boolean;
   logged: boolean;
+  deadline: boolean;
 }
 
-function progressClient(client: DockerClient, progress: ReplacementProgress): DockerClient {
+function progressClient(
+  client: DockerClient,
+  progress: ReplacementProgress,
+  expired: () => boolean,
+): DockerClient {
   return {
     json: async (method, path, body, signal, maxBytes) => {
-      const result = await client.json(method, path, body, signal, maxBytes);
+      let result: unknown;
+      try {
+        result = await client.json(method, path, body, signal, maxBytes);
+      } catch (error) {
+        // Read now: the helper's cleanup that follows can outlast the deadline.
+        progress.deadline = expired();
+        throw error;
+      }
       if (method === 'POST' && /^\/containers\/[a-f0-9]{64}\/start$/.test(path))
         progress.started = true;
       if (method === 'POST' && /^\/containers\/[a-f0-9]{64}\/wait\?/.test(path))
@@ -213,16 +228,21 @@ async function replace(
     user,
     rows.map(({ id, decision }) => ({ id, record: decision.pending, outcome: null })),
   );
-  const progress: ReplacementProgress = { started: false, waited: false, logged: false };
-  const client = progressClient(helper.client, progress);
+  const progress: ReplacementProgress = {
+    started: false,
+    waited: false,
+    logged: false,
+    deadline: false,
+  };
+  const expired = () => signal.aborted && input.signal?.aborted !== true;
+  const client = progressClient(helper.client, progress, expired);
   let stdout: string;
   try {
     stdout = await runHomeHelper({ ...helper, client, role: 'managed-composition' }, (run) =>
       run(replaceScript(rows.map(({ name }) => name))),
     );
   } catch (error) {
-    const deadline = signal.aborted && input.signal?.aborted !== true;
-    const failed = progress.started && !progress.logged && (progress.waited || deadline);
+    const failed = progress.started && !progress.logged && (progress.waited || progress.deadline);
     if (failed && rows.some(({ decision }) => decision.retry)) recordUnrecognized(input, user);
     throw error;
   }

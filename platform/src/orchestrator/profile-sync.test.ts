@@ -148,7 +148,8 @@ async function fixture() {
       const error: unknown = await start(signal).catch((failure: unknown) => failure);
       expect(error).toBeInstanceOf(Error);
       const { message, cause } = error as Error;
-      expect(message).toMatch(new RegExp(`^Container startup failed during ${stage}($|;)`));
+      const prefix = `Container startup failed during ${stage}`;
+      expect(message === prefix || message.startsWith(`${prefix};`), message).toBe(true);
       expect(JSON.stringify({ message, cause })).not.toMatch(/profile-(unrecognized|incompatible)/);
       expect(
         daemon.requests
@@ -398,6 +399,32 @@ it('codes a pending replacement whose start deadline expires after the helper st
 
   expect(f.instance()).toEqual([{ status: 'error', container_id: null, last_error: UNRECOGNIZED }]);
   expect(f.audits()).toEqual([CODED]);
+});
+
+it('does not code a pending replacement whose deadline expires only during cleanup', async () => {
+  const deadline = new AbortController();
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  vi.spyOn(AbortSignal, 'timeout').mockImplementation((duration) =>
+    duration === 60_000 ? deadline.signal : timeout(duration),
+  );
+  const f = await fixture();
+  interrupted(f);
+  let replacing = false;
+  f.during('replace', () => (replacing = true));
+  f.beforeRequest((method, path) => {
+    // The wait fails on the transport; the deadline ends only later, while cleanup runs.
+    if (replacing && method === 'POST' && path === WAIT)
+      return Promise.reject(new Error('socket hang up'));
+    if (replacing && method === 'DELETE') deadline.abort();
+    return Promise.resolve(undefined);
+  });
+
+  await f.rejected('profile sync');
+
+  expect(deadline.signal.aborted).toBe(true);
+  expect(f.instance()).toEqual([]);
+  expect(f.audits()).toEqual([]);
+  expect(f.records()).toEqual(rows({ 'office-agents': { placed: OLD, pending: NEW } }));
 });
 
 it.each([
