@@ -488,3 +488,71 @@ it.each(['a fresh database', 'a version-8 database'] as const)(
     }
   },
 );
+
+it.each(['a fresh database', 'a version-9 database'] as const)(
+  'migration 10 gives %s an empty profile_packages table, keeps its rows and closes',
+  (start) => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-profile-packages-migration-'));
+    const shipped = new URL('../src/db/migrations/', import.meta.url);
+    const earlier = join(root, 'through-9');
+    mkdirSync(earlier);
+    for (const name of readdirSync(shipped).filter((file) => /^[1-9]-.+\.sql$/.test(file)))
+      copyFileSync(new URL(name, shipped), join(earlier, name));
+    const tables = (database: DatabaseHandle) =>
+      database
+        .prepare<[], { name: string }>(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'profile_packages'",
+        )
+        .all();
+    const ledger = (database: DatabaseHandle) =>
+      database.prepare('SELECT version FROM schema_migrations ORDER BY version').all();
+    const rows = (database: DatabaseHandle) => ({
+      users: database.prepare('SELECT * FROM users ORDER BY id').all(),
+      agents: database.prepare('SELECT * FROM agent_settings ORDER BY agent_id').all(),
+    });
+    const user = {
+      id: 'abcdefghijkl',
+      email: 'historical@example.test',
+      password_hash: 'unused',
+      role: 'employee',
+      status: 'active',
+      created_at: 1,
+    };
+    const historical =
+      start === 'a version-9 database'
+        ? { users: [user], agents: [{ agent_id: 'office-writer', enabled: 0 }] }
+        : { users: [], agents: [] };
+    let database = openDatabase(join(root, 'platform.db'));
+    try {
+      if (start === 'a version-9 database') {
+        applyMigrations(database, earlier);
+        database
+          .prepare(
+            'INSERT INTO users VALUES (@id, @email, @password_hash, @role, @status, @created_at)',
+          )
+          .run(user);
+        database.prepare("INSERT INTO agent_settings VALUES ('office-writer', 0)").run();
+        expect(tables(database)).toEqual([]);
+        expect(ledger(database)).toEqual(
+          [1, 2, 3, 4, 5, 6, 7, 8, 9].map((version) => ({ version })),
+        );
+        database.close();
+        database = openDatabase(join(root, 'platform.db'));
+      }
+
+      applyMigrations(database);
+
+      expect(tables(database)).toEqual([{ name: 'profile_packages' }]);
+      expect(database.prepare('SELECT * FROM profile_packages').all()).toEqual([]);
+      expect(rows(database)).toEqual(historical);
+      expect(ledger(database)).toEqual(
+        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((version) => ({ version })),
+      );
+      database.close();
+      expect(database.open).toBe(false);
+    } finally {
+      if (database.open) database.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
