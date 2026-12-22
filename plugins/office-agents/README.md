@@ -18,7 +18,8 @@ an explicit reply; knowledge searches the knowledge bases the employee selects,
 answers only from this turn's search results with their sources, says it did
 not search when no knowledge base is selected, and writes no files.
 Existing built-in presets remain
-available; explicitly selected presets and existing user volumes are preserved.
+available; explicitly selected presets and existing user volumes are preserved,
+though a volume's copy of this bundle can be replaced at the next start.
 
 ## Presets
 
@@ -159,8 +160,9 @@ instance startup.
 
 The profile's employee patch remains empty; employee and managed layers keep
 their existing precedence. Fresh state volumes receive Docker's ordinary
-copy-up. Reusing a nonempty volume does not install or overwrite this bundle;
-image-upgrade migration is not implemented by this task.
+copy-up. On a nonempty volume the pre-start profile sync described under
+[Agent manifest](#agent-manifest) replaces this bundle's registration copy from
+the seed or leaves it alone.
 
 Build from the repository root on the trusted Linux amd64 verification host:
 
@@ -254,13 +256,27 @@ of every Agent that mounts it. A `git revert` of an Agent change is rejected
 too: bring the old content back under a higher version. Details and known
 limits: `scripts/README.md` § PR gates judge the PR's own range.
 
+Before each instance start the platform compares this bundle's registration copy
+in the employee's state volume with the image's profile seed and the employee's
+sync record in SQLite (`platform/src/orchestrator/profile-sync.ts`, rules in
+`profile-sync-decision.ts`; design decision 12 of
+`openspec/changes/stage-3-agents-offline-capacity/design.md`). A change to the
+bundle's shipped files therefore reaches existing employees at their next start:
+while their copy still equals the copy the platform placed, the platform replaces
+the whole package directory with the seed's. Once a record exists, a copy the
+employee changed or removed is left alone, and the skip is audited once per seed
+(`instance.profile-synced`). The administrator's profile reset restores the seed
+copy and deletes the employee's sync records, so the next start records it anew.
+
 `preinstalled-version-pin`: the bundle's `package.json` version stays `0.3.0`
 until every existing volume has a platform sync record; Agent versions change
-only in `agents.json`. The start-up sync planned by design decision 12
-(`openspec/changes/stage-3-agents-offline-capacity/design.md`, not yet
-implemented) will treat a volume without a sync record as an original copy only
-when the package's `package.json` version in it equals the seed's; after a
-package version change, such volumes would be skipped.
+only in `agents.json`. A volume without a sync record counts as an original copy
+only when its copy's `package.json` version equals the seed's; after a package
+version change, every such volume would be skipped at each start.
+`images/dsh-user/preinstalled-versions.json` lists every preinstalled package's
+version, and `images/dsh-user/preinstalled-versions.test.mjs` fails `pnpm test`
+unless it matches each `plugins/<id>/package.json` version or Dockerfile pin, so
+a version change always shows in review.
 
 ## Runtime environment
 

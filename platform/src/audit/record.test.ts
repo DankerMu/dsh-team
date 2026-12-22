@@ -15,6 +15,7 @@ const CLOSED_EVENT_TYPES = [
   'password.changed',
   'account.disabled',
   'account.enabled',
+  'account.deleted',
   'password.reset',
   'admin.created',
   'admin.promoted',
@@ -253,6 +254,18 @@ describe('recordAuditEvent', () => {
     });
     expect(db.prepare(SELECT_AUDIT).all()).toEqual([
       expectedRow('login.failed', 1_700_000_006_000, '{}', { actorEmail: 'unknown@example.com' }),
+    ]);
+  });
+
+  it('stores only {} for account.deleted, whatever nested details the caller passes', () => {
+    recordAuditEvent(db, {
+      type: 'account.deleted',
+      createdAt: 1_700_000_006_500,
+      ...METADATA,
+      details: { password: SECRETS.password, nested: { token: SECRETS.token, deeper: { a: 1 } } },
+    });
+    expect(db.prepare(SELECT_AUDIT).all()).toEqual([
+      expectedRow('account.deleted', 1_700_000_006_500, '{}', METADATA),
     ]);
   });
 

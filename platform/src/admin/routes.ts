@@ -14,6 +14,7 @@ import { ragflowConnectionRoutes } from './ragflow-connection.ts';
 import { retrievalConfigRoutes } from './retrieval-config.ts';
 import { documentServerConfigRoutes } from './document-server-config.ts';
 import { accountStatusRoutes } from './account-status.ts';
+import { accountDeleteRoutes } from './account-delete.ts';
 import { passwordResetRoutes } from './password-reset.ts';
 import { instanceActionRoutes } from './instance-actions.ts';
 import { auditEventRoutes } from './audit-events.ts';
@@ -285,6 +286,13 @@ export const adminRoutes: FastifyPluginCallback<{
     ...(service === undefined ? {} : { service }),
   });
   app.register(instanceActionRoutes, {
+    database,
+    resolveSourceAddress,
+    pending,
+    ...(service === undefined ? {} : { service }),
+  });
+  // Registered without a service too: the contract lists it, and it answers 503.
+  app.register(accountDeleteRoutes, {
     database,
     resolveSourceAddress,
     pending,
