@@ -3749,14 +3749,14 @@ Risk packs: selected - 数据库迁移（真实文件库、完整台账、历史
 
 - 事实（只读核对）：
   - 迁移是 `platform/src/db/migrations/` 里的编号 SQL 文件，文件名匹配 `^(\d+)-.+\.sql$`，按数值升序在一个事务里应用并写 `schema_migrations`（`migrate.ts:6,37,83-96`）；台账里有而目录里没有的版本被忽略（`migrate.ts:83-88`）。当前最高是 `9-agent-settings.sql`。迁移 10 是第一个两位数编号；目录外没有按字符串排序或假定一位数的写法，只有迁移 9 用例里的 `/^[1-8]-.+\.sql$/`（`platform/test/db.integration.test.ts:461`），它不匹配 `10-`。
-  - `users.id` 是 `TEXT NOT NULL PRIMARY KEY`；已有的按用户表（`platform_sessions`、`instances`）都写 `REFERENCES users (id)`，不带级联；`open.ts:22` 打开 `foreign_keys`。
+  - `users.id` 是 `TEXT NOT NULL PRIMARY KEY`；已有的按用户表（`platform_sessions`、`instances`）都写 `REFERENCES users (id)`，不带级联；`open.ts:24` 打开 `foreign_keys`。
   - 最近的先例：迁移 9 加 `agent-settings.ts`（句柄作第一个参数、语句在函数内 `prepare`、测试从 `./index.ts` 导入）。`knip.json` 把 `src/**/*.test.ts` 列为入口，所以只被单元测试使用的导出不算死代码。
   - `plugin-catalog` 导入 `db`（`catalog.ts:4`），所以 `db` 不能反过来导入 `KEBAB_ID`。
   - 规格：`specs/instance-lifecycle/spec.md:5-20`（按用户和包记下上次放下的副本摘要；先提交待完成记录，替换完成后在同一事务里写放下记录并清除待完成；重置配置成功后删除该用户全部记录）；design 决定 12（`design.md:171-186`，「有记录」指 `placed_sha256` 非空）；Migration Plan 第 2 条（`design.md:381`，迁移只前进）；决定 21 与 35.1（账号删除在一个事务里删同步记录和账号行）；20.1 的决定函数输入「记录」、输出「新记录」。
 - 表（`platform/src/db/migrations/10-profile-packages.sql`）：
   - `profile_packages(user_id TEXT NOT NULL REFERENCES users (id), package TEXT NOT NULL, placed_sha256 TEXT, skipped_seed_sha256 TEXT, pending_seed_sha256 TEXT, PRIMARY KEY (user_id, package))`，不带级联，与其他按用户表一致；不预置任何行。
   - `package` 存目录标识（`images/dsh-user/catalog.json` 的 `id`，如 `office-agents`），与 `instance.profile-synced` 审计细节的 `package` 同一取值；CHECK 非空串。
-  - 三个摘要列可空；非空时 CHECK 为 64 位小写十六进制。表级 CHECK：三列至少一列非空（一行存在就是记了点什么）。
+  - 三个摘要列可空；非空时 CHECK 为 64 位小写十六进制，写法 `x IS NULL OR (typeof(x) = 'text' AND length(x) = 64 AND x NOT GLOB '*[^0-9a-f]*')`。表级 CHECK：三列至少一列非空（一行存在就是记了点什么）。
   - `skipped_seed_sha256` 记的是已经审计过跳过的那个种子摘要（「同一种子摘要只记一次跳过」）；`pending_seed_sha256` 是待完成替换的种子摘要。
 - 读写函数（新文件 `platform/src/db/profile-packages.ts`，经 `index.ts` 导出）。状态怎么转移由 20.1 的纯函数决定并给出整条新记录，这里只存取，不在两处各写一遍转移规则：
   - `ProfilePackageRecord`：`{ placedSha256, skippedSeedSha256, pendingSeedSha256 }`，各为 `string | null`。
@@ -3767,9 +3767,11 @@ Risk packs: selected - 数据库迁移（真实文件库、完整台账、历史
   - 不存在的 `userId` 由外键拒绝（SQLite 的错误原样抛出），不另查用户表。
   - 只导出这三个函数和记录类型；不加按单个包读取、分步写入之类还没有调用方的函数。
 - 单元测试（`platform/src/db/profile-packages.test.ts`，`:memory:` 加 `applyMigrations`，从 `./index.ts` 导入，先红后绿）：
-  - 没有记录时读到空数组；写入后读回；两个包按 `package` 升序返回；另一个用户的记录读不到。
+  - 没有记录时读到空数组；写入后读回；两个包按 `package` 升序返回。
+  - 主键是用户加包：两个用户各写一行同一个 `office-agents`，两行共存、各读各的；直接 `INSERT` 重复的 `(user_id, package)` 被拒绝。
   - 覆盖写：先写 `{ placed, skipped }`，再写 `{ pending }`，读回只剩 `pending`，另两列为 `null`。
-  - 删除只删该用户的记录，另一个用户的不变；对没有记录的用户删除不报错。
+  - 删除只删该用户的记录，另一个用户同一个包的记录不变；对没有记录的用户删除不报错。
+  - 测试从 `./index.ts` 导入并使用 `ProfilePackageRecord` 类型，否则这个导出会被 `pnpm dead-code` 判为未使用。
   - 校验：`packageId` 为空串、带 scope 的 npm 名（`@dsh-team/office-agents`）、含大写各一例；摘要 63 位、65 位、大写十六进制、含非十六进制字符、非字符串各一例；三列全 `null` 一例。每例抛 `TypeError`、消息不含输入、表里没有新行。
   - 不存在的用户：写入抛错，表里没有新行。
   - 表的 CHECK 各自生效：直接 `INSERT` 空 `package`、形状不对的摘要（三列各一例）、三列全空，都被拒绝。
@@ -3779,6 +3781,7 @@ Risk packs: selected - 数据库迁移（真实文件库、完整台账、历史
 - 固定点一并更新（否则这些用例和脚本会失败）：
   - 台账 1–9 改为 1–10：`platform/src/db/migrate.test.ts:151`、`platform/src/db/schema.test.ts:267-276`、`platform/test/db.integration.test.ts:347,447,484`、`platform/test/admin-agent-catalog.integration.test.ts:112`、`admin-document-server-config.integration.test.ts:110`、`admin-plugin-catalog.integration.test.ts:81`、`admin-ragflow-config.integration.test.ts:58`、`scripts/e2e-scenario.sh:110`。迁移 9 用例对 `agent_settings` 的断言不变，只有它最后的台账随发行目录变成 1–10。
   - 表名清单加 `profile_packages`（按名称排序）：`scripts/e2e-scenario.sh:96-105`、`platform/test/platform-image.docker.test.ts:47`（只在 giap-vps 车道运行）。
+  - 名字里写着「through 9」「version-9 ledger」的测试标题（`migrate.test.ts:146`、`db.integration.test.ts:455`、四个 `admin-*` 集成测试）跟着台账一起改，不留过时的版本号。
   - 改完后再 grep 一遍台账和表名清单，确认没有遗漏。
 - 必须保持：已有表和行不变；迁移只建一张表；旧版本的平台遇到台账里的 10 会忽略它和这张没人用的表（迁移只前进，回滚靠恢复升级前的备份，33.3）。
 - 文档：模块没有 README，表和函数的含义写在迁移文件的注释和函数的 JSDoc 里；`platform/src/orchestrator/README.md` 和 `docs/DEPLOY.md` 的同步说明属于 25.1。
