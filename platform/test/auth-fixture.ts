@@ -4,6 +4,7 @@ import type { PlatformConfig } from '../src/config.ts';
 import type { DatabaseHandle, Settings } from '../src/db/index.ts';
 import { applyMigrations, openDatabase, writeSettings } from '../src/db/index.ts';
 import type { GatewayUpstreamResolver } from '../src/gateway/index.ts';
+import type { InstanceService } from '../src/orchestrator/index.ts';
 
 export const SOURCE = '192.0.2.20';
 export const PUBLIC_ORIGIN = 'http://127.0.0.1:8080';
@@ -216,6 +217,7 @@ export async function withApp(
     documentServer?: PlatformConfig['documentServer'];
     /** `performance.now()` deadline of the teardown close; never the case's step deadline. */
     teardownDeadline?: number;
+    instanceService?: InstanceService;
   } = {},
 ): Promise<void> {
   const lines: string[] = [];
@@ -242,6 +244,7 @@ export async function withApp(
         write: (line) => lines.push(line),
       },
       resolveUpstream,
+      options.instanceService,
     );
     await run(app, database, lines);
   } catch (error) {
