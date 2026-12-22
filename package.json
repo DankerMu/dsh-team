@@ -35,7 +35,7 @@
     "test:integration": "pnpm build:web && vitest run --project integration",
     "test:ui": "pnpm build:web && playwright test",
     "test:ui:install": "playwright install --with-deps chromium",
-    "test:cli": "vitest run --project integration platform/test/cli.integration.test.ts",
+    "test:cli": "vitest run --project integration platform/test/cli.integration.test.ts platform/test/cli-delete.integration.test.ts",
     "test:docker": "node scripts/verify-browser-runtime.mjs docker",
     "verify:docker": "node scripts/trusted-docker-run.mjs",
     "lane:vps": "node scripts/vps-lane.mjs run",

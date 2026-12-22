@@ -29,6 +29,7 @@ import {
   waitForDeployment,
 } from './deployment-account-fixture.ts';
 import { verifyCredentialIsolation } from './deployment-credential-isolation-fixture.ts';
+import { verifyDeployedDelete } from './deployment-delete-fixture.ts';
 import { verifyHttpIsolation } from './deployment-http-isolation-fixture.ts';
 import { verifyInternalIsolation } from './deployment-internal-isolation-fixture.ts';
 import { verifyStreamIsolation } from './deployment-stream-isolation-fixture.ts';
@@ -405,6 +406,13 @@ it('drains an active composition helper after its caller disconnects before remo
   }
   if (failures.length > 0)
     throw new AggregateError(failures, 'Deployment failure-path regression failed');
+});
+
+it('deletes a disabled employee through the container CLI and hides the local entry from the published port', async () => {
+  await withDeployment(async (lifecycle, start) => {
+    const { deployment, employee, admin } = await configureDeployment(lifecycle, start);
+    await verifyDeployedDelete(lifecycle, deployment, employee, admin);
+  });
 });
 
 it('preserves accounts, settings, audit and two unrestarted native instances across platform recreation', async () => {
