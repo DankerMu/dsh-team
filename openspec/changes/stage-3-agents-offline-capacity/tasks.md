@@ -5155,31 +5155,31 @@ Risk packs: selected - 破坏性操作的界面约定（确认、输入邮箱、
   - #1002：1280 px 下审计表比容器宽，最后一列「细节」被推出可视区；断言文字照样通过。
 - 审计页（`platform/web/src/audit-page.tsx`）：
   - 事件名表加 `'account.deleted': '删除账号'`，事件筛选随之多一项。被删账号的邮箱按接口返回的脱敏形式原样显示（已是如此，补测试）。
-  - `instance.agent-default-cleared` 的细节显示被清除的 Agent 的中文名：页面内一张标识到中文名的表（上面十项），用自有键判断；标识不在表里时显示标识本身（镜像升级后已不在清单里的历史标识）。`agent` 不是字符串时按现有的封闭值校验规则处理（整页失败，与 `reason`、`code` 的畸形值相同）。细节的优先顺序在现有顺序之后加上 Agent：原因 → 失败码 → 同步 → Agent → 「—」。
-  - 中文名表与 `agents.json` 的一致性：加一条不在浏览器代码里的测试逐项核对（放在允许读取 `plugins/` 的测试里，例如浏览器场景文件或 `platform/test/` 下的集成测试；`platform/web/src` 的测试不得为此引入 Node 内置模块）。
-  - #1002：给审计表一个专属类名，让「细节」和邮箱列可以折行、时间列不再强制不换行，使 1280 px 下表格不超出容器；不改共用的 `.admin table` 规则，其他四个页面的样式不变。
+  - `instance.agent-default-cleared` 的细节显示被清除的 Agent 的中文名：中文名表放在新文件 `platform/web/src/agent-names.ts`（纯数据，不引入 React 或 DOM，导出 `AGENT_NAMES: Record<string, string>`，含清单全部十项，`office-general` 也在内），旁边配 `agent-names.test.ts`。审计页用现有的 `presentation(AGENT_NAMES, agent)` 显示：它按自有键判断，查不到时显示标识本身（镜像升级后已不在清单里的历史标识）。`agent` 不是字符串时按现有的封闭值校验规则处理（整页失败，与 `reason`、`code` 的畸形值相同）。细节的优先顺序在现有顺序之后加上 Agent：原因 → 失败码 → 同步 → Agent → 「—」。
+  - 中文名表与 `agents.json` 的一致性由 `platform/test/agent-names.integration.test.ts` 核对：导入 `../web/src/agent-names.ts`，用 `readFile` 读 `plugins/office-agents/agents.json`，断言 `{id: name}` 与 `AGENT_NAMES` 完全相等（双向，不多不少）。表不能放在 `audit-page.tsx` 里：根 `tsconfig.json` 没有 `jsx` 和 DOM lib 而包含 `platform/test`，测试导入 `.tsx` 会让类型检查失败；`platform/web/src` 下的测试又不能读 `plugins/`。
+  - #1002：给审计表一个专属类名，只对它生效的规则让数据单元格允许在任意位置折行（`overflow-wrap: anywhere`），时间单元格和表头不再强制不换行，使 1280 px 下表格不超出容器（长的对象标识和 IPv6 来源地址也要能折行）；不改共用的 `.admin table` 规则，其他四个页面的样式不变。
 - 实例页：页面代码不改，只加浏览器场景。
 - 账号页（`platform/web/src/admin-page.tsx`）：
   - 只有 `status` 为已禁用的行显示「删除」；可用账号不显示。
-  - 确认框：标题和说明写明会删除该员工的文件和 Session、不可恢复；一个邮箱输入框；输入去首尾空白并转小写后等于该账号邮箱时才能提交，否则提交按钮不可用（按回车也不提交）；取消、Escape 都不发请求并清空输入。
-  - 提交：`DELETE` 该地址，体为 `{"email": <该账号的邮箱>}`；沿用现有的提交栅栏（提交中不可重复、不可交叉其他操作）和「先读完响应体再结算」；无论成败都重读列表。
-  - 结果：200 为成功（现有三个操作仍以 204 为成功，判定按操作区分，不能把 200 当成其他操作的成功，也不能把 204 当成删除成功）；401、403 走现有的权限处理；409 读响应体的 `reason`，在页面内一张封闭的中文表里查到则显示对应文字，查不到（含响应体不是预期形状）显示通用失败文案；400 显示「邮箱与账号不一致」一类的固定文字；404 显示账号已不存在（重读后该行消失）；503 和其他状态显示通用失败文案。失败时不显示成功提示，不自动重试。
-  - 十一个原因的中文（实现方可微调措辞，但每个原因一条、不含内部术语）：`self` 不能删除自己；`last-administrator` 不能删除最后一个管理员；`not-disabled` 账号已被重新启用，请先禁用；`instance-active` 实例尚未停止；`creation-attempt` 实例创建尚未结束；`email-unredactable` 该邮箱过长，暂不支持删除；`lifecycle-unsettled` 实例操作进行中，请稍后重试；`owner-mismatch` 员工卷或网络的归属异常，请联系维护者；`container-present` 员工容器仍然存在；`network-endpoints` 员工网络仍在使用；`operation-in-progress` 该账号有操作正在进行，请稍后重试。
-  - `AdminPage` 和确认框不得超过函数行数和复杂度上限：删除的确认内容和失败文案映射抽成同文件内的独立组件或函数。
+  - 确认框：标题和说明写明会删除该员工的文件和 Session、不可恢复；一个邮箱输入框，打开时焦点在它上面（`autoFocus`，与重置密码的密码框相同；否则焦点留在对话框外，Escape 到不了对话框）；输入去首尾空白并转小写后等于该账号邮箱时才能提交，否则提交按钮不可用；`confirm` 在发请求前自己再判一次是否相符，不只靠按钮禁用（回车和直接派发的 submit 都不发请求）；取消、Escape 都不发请求。邮箱输入在取消、Escape、切换操作、权限被拒和提交结束时清空，与密码输入的清空时机一致。
+  - 提交：`DELETE` 该地址，体为 `{"email": <输入框内容去首尾空白后的值>}`，由服务端规范化后核对（不发页面里存着的账号邮箱：那样服务端的核对永远成立，design 决定 21 要求两边都核对）；沿用现有的提交栅栏（提交中不可重复、不可交叉其他操作）和「先读完响应体再结算」；无论成败都重读列表。
+  - 结果：200 为成功（现有三个操作仍以 204 为成功，判定按操作区分，不能把 200 当成其他操作的成功，也不能把 204 当成删除成功）；401、403 走现有的权限处理；409 读响应体的 `reason`：响应体只经现有的那一次 `arrayBuffer()` 读完，再用 `TextDecoder` 和 `JSON.parse`（放在 try 里）取 `reason`，只有它是字符串并且是页面内中文原因表的自有键时才显示对应文字，其余情况（不是 JSON、形状不符、`constructor` 或 `__proto__` 之类的原型键）显示通用失败文案；400 显示「输入的邮箱与该账号不一致」；404 显示账号已不存在（重读后该行消失）；503 和其他状态显示通用失败文案。成功不另加提示，以重读后的列表为准（与现有三个操作一致）；失败不自动重试；响应体读失败时不算成功，显示通用失败文案并重读。
+  - 十一个原因的中文（实现方可微调措辞，但每个原因一条、不含内部术语）：`self` 不能删除自己；`last-administrator` 不能删除最后一个管理员；`not-disabled` 账号已被重新启用，请先禁用；`instance-active` 实例仍在运行或仍保留容器，请等实例停止后重试；`creation-attempt` 实例创建尚未结束，请稍后重试；`email-unredactable` 该邮箱过长，暂不支持删除；`lifecycle-unsettled` 实例操作进行中，请稍后重试；`owner-mismatch` 员工卷或网络的归属异常，请联系维护者；`container-present` 员工容器仍然存在，请稍后重试；`network-endpoints` 员工网络仍在使用；`operation-in-progress` 该账号有操作正在进行，请稍后重试。
+  - `AdminPage`、`confirm` 和确认框不得超过函数行数和复杂度上限（`confirm` 现在已接近复杂度上限）：请求的方法、地址和体，按操作判定成功，解析 409 原因，以及删除的确认内容，抽成模块级函数或同文件内的独立组件。
 - DOM 单元测试：
   - `audit-page.test.tsx`：`account.deleted` 的事件名和筛选项；脱敏邮箱原样显示；`{agent}` 显示中文名（把锁着「—」的那条断言改为新期望）；不在表里的标识显示标识本身；原型键（如 `toString`、`__proto__`）不被当成表里的标识；`agent` 不是字符串时整页失败；与其他细节同时出现时的优先顺序。
-  - `admin-page.test.tsx`：删除只对已禁用行出现；输入不符时提交按钮不可用且没有请求；大小写和首尾空白不同的输入可以提交；取消和 Escape 不发请求；提交的方法、地址和请求体；200 成功后重读；每个 `reason` 的文字（表驱动）；未知 `reason`、响应体畸形、400、404、503、500 的文字且都重读；删除返回 204 不算成功、禁用返回 200 不算成功；提交中不可重复提交、不可交叉其他操作；现有的禁用、启用、重置密码用例不变。
-- 浏览器场景（`platform/test/*.ui.test.ts`，真实构建的页面和真实后端，都断言零控制台错误并截图）：
-  - 实例页（#822）：种入一行 `error` 且最近错误为 `profile-unrecognized` 全文的实例（照 `admin-instance-states.ui.test.ts` 种 `profile-incompatible` 行的做法），「重置配置」旁显示新提示且全页只出现一次；`stopped` 行带同样的错误文本时不显示提示。
+  - `admin-page.test.tsx`：删除只对已禁用行出现；打开后焦点在邮箱输入框；输入不符时提交按钮不可用，直接派发 submit 也没有请求；大小写和首尾空白不同的输入可以提交；取消和 Escape 不发请求；提交的方法、地址，请求体等于输入值去首尾空白；200 成功后重读；每个 `reason` 的文字（表驱动）；未知 `reason`、`reason` 为 `constructor` 或 `__proto__`、响应体畸形、400、404、503、500 的文字且都重读；删除的 200 和 409 响应体读失败时不算成功、显示通用文案并重读；删除返回 204 不算成功、禁用返回 200 不算成功；提交中不可重复提交、不可交叉其他操作；现有的禁用、启用、重置密码用例不变。
+- 浏览器场景（`platform/test/*.ui.test.ts`，真实构建的页面和真实后端，都截图；除下面写明的那一条 409 之外都断言零控制台错误）：
+  - 实例页（#822）：种入一行 `error` 且最近错误为 `PROFILE_UNRECOGNIZED_ERROR`（`platform/src/orchestrator/index.ts` 导出，不手写全文）的实例（照 `admin-instance-states.ui.test.ts` 种 `profile-incompatible` 行的做法），「重置配置」旁显示新提示且全页只出现一次；`stopped` 行带同样的错误文本时不显示提示。
   - 审计页 `account.deleted`（#822）：种入一条 `account.deleted`（对象邮箱为 `redactEmail` 的结果），该行事件名为「删除账号」、细节为「—」、对象邮箱为脱敏形式；事件筛选里选「删除账号」只剩这一行。
   - 审计页三行同页（#854，规格「新事件的细节显示」）：`instance.profile-synced` `{"package":"office-agents","outcome":"replaced"}`、`instance.agent-default-cleared` `{"agent":"office-slides"}`、`account.deleted` 各一条，细节分别为「office-agents 已替换」「演示文稿」「—」，`account.deleted` 的对象邮箱为脱敏形式。
-  - 审计表布局（#1002）：1280 px 下审计表的 `scrollWidth` 不大于 `clientWidth`，「细节」列在可视区内；截图里能看到「细节」列。
-  - 账号页删除（#840，规格「删除需要输入邮箱」）：一个已禁用的员工，后端带实例服务和假 Engine 并预置该员工的两个卷和网络；可用账号的行没有「删除」；输入不符时提交按钮不可用、没有 `DELETE` 请求；取消后没有请求、列表不变；输入正确邮箱并确认后请求返回 200，列表重读且不再有该账号，假 Engine 里该员工的卷和网络已删除，数据库里账号行不存在、审计多一条 `account.deleted`。再加一个 409 的场景（例如目标账号在确认框打开后被改回可用，得到 `not-disabled` 的中文文字，列表重读后该行显示为可用且没有「删除」）。
+  - 审计表布局（#1002）：1280×800 下，审计页 `.admin-table` 容器（带 `overflow-x: auto` 的那一层；`<table>` 自己不滚动，对它断言是空的）的 `scrollWidth <= clientWidth`，且最后一个 `td` 的右边界不超过该容器的右边界；在 `admin-audit-entry`、`admin-audit-profile-details` 和新的三行场景截图之前各断言一次，其中一个场景种入一条 IPv6 来源地址的记录。390 px 下仍允许容器内横向滚动，不加此断言。现有的 `expectViewportLayout` 只检查整页，抓不到这个问题。
+  - 账号页删除（#840，规格「删除需要输入邮箱」）：一个已禁用的员工，后端带实例服务和假 Engine，预置该员工一行 `stopped`、`container_id` 为空的实例记录以及两个卷和网络（照 `admin-account-delete.integration.test.ts` 的做法写到假 Engine）；可用账号的行没有「删除」；输入不符时提交按钮不可用，在输入框按回车没有 `DELETE` 请求；相符前按 Escape 对话框关闭、没有请求；取消后没有请求；输入不符和取消之后，假 Engine 的卷和网络、账号行和审计快照都不变；输入正确邮箱并确认后请求返回 200，列表重读且不再有该账号，假 Engine 里该员工的卷和网络已删除，数据库里账号行和实例行都不存在，审计多一条 `account.deleted` 且操作者为该管理员。再加一个 409 的场景：确认框打开后用 SQL 把目标改回 `active`，提交得到 `not-disabled` 的中文文字，列表重读后该行显示为可用且没有「删除」；这个场景把该 `DELETE` 地址的 409 作为唯一允许的拒绝交给 `expectHealthy`（浏览器对 409 一定会记一条资源加载错误），除此之外零控制台错误。
 - 必须保持：账号页现有三个操作的行为和文案；审计页的筛选、分页、只读（不发任何变更请求）；实例页不改；其他页面的样式；`platform/src/` 不改。
 - 文档：`platform/web/README.md` 的账号页段落和「Evidence required: Platform UI」补上删除操作、新的审计细节和审计表布局断言。
-- 证据：`pnpm check` 退出 0；`pnpm test:ui` 退出 0（列出新增场景和截图文件名）；`pnpm lint:pr origin/main HEAD` 退出 0；DOM 测试先红；变异体（至少：删除按钮对可用账号也显示、输入不符时仍可提交、把 204 当成删除成功、未知 `reason` 显示成某个已知文字、Agent 表用 `in` 而不是自有键、审计表布局改动去掉后布局断言失败）。编排方在经审查的最终 SHA 上跑 `pnpm lane:vps` 并 `pnpm lane:vps:post`。
+- 证据：`pnpm check` 退出 0；`pnpm test:ui` 退出 0（环境里没有 Chromium 时先 `pnpm test:ui:install`；列出新增场景和截图文件名）；`pnpm lint:pr origin/main HEAD` 退出 0；DOM 测试先红；变异体（至少：删除按钮对可用账号也显示、输入不符时仍可提交、把 204 当成删除成功、未知 `reason` 显示成某个已知文字、Agent 表或原因表用 `in` 而不是自有键、请求体改发页面里存着的账号邮箱、审计表布局改动去掉后布局断言失败）。编排方在经审查的最终 SHA 上跑 `pnpm lane:vps` 并 `pnpm lane:vps:post`。
 - 改动行数：预计超过 400 行，`diff-limit-exempt` 由编排方按授权决定并在 PR 描述写明原因。
-- 边界：`platform/web/`（`audit-page.tsx`、`admin-page.tsx`、样式、测试、README）、`platform/test/` 的浏览器场景及其夹具、核对中文名表的那条测试。
+- 边界：`platform/web/`（`audit-page.tsx`、`admin-page.tsx`、`agent-names.ts`、样式、测试、README）、`platform/test/` 的浏览器场景及其夹具、`platform/test/agent-names.integration.test.ts`。
 
 Review focus (24.1 余下部分与 37.1): 删除只在邮箱相符时可提交，取消和输入不符时零请求；成功与失败的判定按操作区分，失败不虚报成功；409 的原因表封闭、未知值不冒充已知值；提交栅栏覆盖删除；Agent 中文名表用自有键、有后备、与 `agents.json` 有机器核对；审计页仍然只读；审计表布局改动不波及其他页面；浏览器场景用真实后端完成一次真实删除并核对卷、网络、账号行和审计；现有用例没有被削弱。
 
