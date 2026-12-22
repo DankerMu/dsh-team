@@ -59,6 +59,7 @@ export function writeProfilePackage(
 ): void {
   const digests = [record.placedSha256, record.skippedSeedSha256, record.pendingSeedSha256];
   if (
+    typeof packageId !== 'string' ||
     !PACKAGE_ID.test(packageId) ||
     !digests.every(isDigest) ||
     digests.every((digest) => digest === null)

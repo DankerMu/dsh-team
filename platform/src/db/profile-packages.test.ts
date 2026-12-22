@@ -120,6 +120,9 @@ describe('profile packages', () => {
     ['an empty package id', '', placedOnly(PLACED)],
     ['a scoped npm package name', '@dsh-team/office-agents', placedOnly(PLACED)],
     ['an uppercase package id', 'Office-Agents', placedOnly(PLACED)],
+    ['a numeric package id', 123, placedOnly(PLACED)],
+    ['a null package id', null, placedOnly(PLACED)],
+    ['an undefined package id', undefined, placedOnly(PLACED)],
     ['a 63-character digest', 'office-agents', placedOnly('a'.repeat(63))],
     ['a 65-character digest', 'office-agents', placedOnly('a'.repeat(65))],
     ['an uppercase hexadecimal digest', 'office-agents', placedOnly('A'.repeat(64))],
@@ -144,7 +147,7 @@ describe('profile packages', () => {
       let thrown: unknown;
 
       try {
-        writeProfilePackage(db, ALICE, id, record as unknown as ProfilePackageRecord);
+        writeProfilePackage(db, ALICE, id as string, record as unknown as ProfilePackageRecord);
       } catch (error) {
         thrown = error;
       }
