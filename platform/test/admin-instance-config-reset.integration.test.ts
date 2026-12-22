@@ -3,11 +3,12 @@ import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { expect, it } from 'vitest';
 import { buildApp } from '../src/app.ts';
-import { openDatabase } from '../src/db/index.ts';
+import { openDatabase, writeProfilePackage } from '../src/db/index.ts';
 import {
   createDockerClient,
   createInstanceService,
   PROFILE_INCOMPATIBLE_ERROR,
+  PROFILE_UNRECOGNIZED_ERROR,
 } from '../src/orchestrator/index.ts';
 import { accountStatusFixture } from './account-status-fixture.ts';
 import { administrator } from './admin-config-fixture.ts';
@@ -175,6 +176,85 @@ it('reset of a profile-incompatible error row lists it stopped without the hint 
         .prepare("SELECT target FROM audit_events WHERE event_type='instance.config-reset'")
         .all(),
     ).toEqual([{ target: START_USER }]);
+  } finally {
+    await f.close();
+  }
+});
+
+it('reset of a profile-unrecognized error row deletes only that user’s sync records', async () => {
+  const f = await accountStatusFixture();
+  try {
+    const other = 'mnopqrstuvwx';
+    const digest = 'd'.repeat(64);
+    f.database
+      .prepare("INSERT INTO instances(user_id,status,last_error) VALUES (?,'error',?)")
+      .run(START_USER, PROFILE_UNRECOGNIZED_ERROR);
+    writeProfilePackage(f.database, START_USER, 'office-agents', {
+      placedSha256: null,
+      skippedSeedSha256: null,
+      pendingSeedSha256: digest,
+    });
+    writeProfilePackage(f.database, other, 'office-agents', {
+      placedSha256: digest,
+      skippedSeedSha256: digest,
+      pendingSeedSha256: null,
+    });
+    f.daemon.overrides.set(`GET /volumes/dsh-team-home-${START_USER}`, {
+      status: 200,
+      document: { Name: `dsh-team-home-${START_USER}`, Labels: { 'dsh-team.user': START_USER } },
+    });
+    const tables = () =>
+      Object.fromEntries(
+        f.database
+          .prepare<[], { name: string }>(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT IN ('instances','audit_events','profile_packages')",
+          )
+          .all()
+          .map(({ name }) => [name, f.database.prepare(`SELECT * FROM "${name}"`).all()]),
+      );
+    const records = (user: string) =>
+      f.database.prepare('SELECT * FROM profile_packages WHERE user_id=?').all(user);
+    const listed = async () => {
+      const response = await f.app.inject({
+        method: 'GET',
+        url: '/_platform/api/admin/instances',
+        remoteAddress: SOURCE,
+        headers: { cookie: f.admin.cookie },
+      });
+      expect(response.statusCode).toBe(200);
+      const { items } = response.json<{ items: { userId: string }[] }>();
+      return items.find((item) => item.userId === START_USER);
+    };
+    expect(records(START_USER).length).toBeGreaterThan(1);
+    const others = records(other);
+    const before = tables();
+    const audits = f.database.prepare('SELECT * FROM audit_events').all();
+    expect(await listed()).toMatchObject({
+      status: 'error',
+      lastErrorCode: 'profile-unrecognized',
+    });
+
+    const reset = await f.app.inject({
+      method: 'POST',
+      url: `/_platform/api/admin/instances/${START_USER}/reset-config`,
+      remoteAddress: SOURCE,
+      headers: jsonRequestHeaders({ cookie: f.admin.cookie }),
+      payload: '{}',
+    });
+
+    expect(reset.statusCode).toBe(204);
+    expect(records(START_USER)).toEqual([]);
+    expect(records(other)).toEqual(others);
+    expect(tables()).toEqual(before);
+    expect(f.database.prepare('SELECT * FROM audit_events').all()).toEqual([
+      ...audits,
+      expect.objectContaining({ event_type: 'instance.config-reset', target: START_USER }),
+    ]);
+    expect(await listed()).toMatchObject({
+      status: 'stopped',
+      lastErrorCode: null,
+      lastError: PROFILE_UNRECOGNIZED_ERROR,
+    });
   } finally {
     await f.close();
   }

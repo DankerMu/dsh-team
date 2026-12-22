@@ -57,6 +57,8 @@ async function fixture() {
     ...context,
     setAccount(value: { readonly email: string; readonly status: string } | undefined) {
       if (value === undefined) {
+        // Like account deletion, the user's sync records go first (no cascade).
+        context.database.prepare('DELETE FROM profile_packages WHERE user_id = ?').run(START_USER);
         context.database.prepare('DELETE FROM users WHERE id = ?').run(START_USER);
       } else {
         context.database

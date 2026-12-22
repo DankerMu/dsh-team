@@ -5,22 +5,14 @@ import type { Settings } from '../db/index.ts';
 import {
   generateManagedConfig,
   hasCompleteModelSettings,
-  ProfileIncompatibleError,
-  readManagedComposition,
   writeManagedConfig,
 } from '../managed-config/index.ts';
-import type { ManagedComposition } from '../managed-config/index.ts';
 import { DockerHttpError } from './client.ts';
 import type { DockerClient } from './client.ts';
 import { ensureUserVolumes } from './volumes.ts';
 import { instanceAddressLayout } from './subnet.ts';
 import { containerId, object, ownedContainer, resolvedImageId } from './identity.ts';
-import {
-  HomeHelperUnconfirmedError,
-  readSeccompPolicy,
-  requireAbsent,
-  runHomeHelper,
-} from './home-helper.ts';
+import { HomeHelperUnconfirmedError, readSeccompPolicy, requireAbsent } from './home-helper.ts';
 import { requireUnpublished, upstreamHost, verifiedPlatform } from './transport.ts';
 import type { TransportContext } from './transport.ts';
 import {
@@ -57,52 +49,13 @@ import {
   recoverCreationAttempt,
 } from './creation-attempt.ts';
 import type { CreationAttempt } from './creation-attempt.ts';
-import { recordProfileIncompatible } from './start-failure.ts';
-import { recordClearedDefault } from './start-default.ts';
 import { isRegistryEnvironmentName } from './registry-environment.ts';
 import { catalogInput } from './start-catalog.ts';
+import { syncedComposition } from './profile-sync.ts';
 
-// Composition may load the installed Web profile; a hung helper must not retain home access.
+// Sync and composition may load the installed Web profile; a hung helper must not retain home access.
 const START_TIMEOUT_MS = 60_000;
 const CLEANUP_TIMEOUT_MS = 10_000;
-
-/**
- * A profile rejection is persisted before any network/container exists; the failure is rethrown.
- * A personal default the helper cleared is audited once the helper is gone, before any network.
- */
-async function composition(
-  input: StartUserContainerInput,
-  user: Record<string, unknown>,
-  helper: Omit<Parameters<typeof runHomeHelper>[0], 'role'>,
-  { bundleIds, employeeBundleIds, overlay }: ReturnType<typeof catalogInput>,
-  setStage: (stage: string) => void,
-): Promise<ManagedComposition> {
-  const disabled = overlay.agentStates.filter(({ enabled }) => !enabled).map(({ id }) => id);
-  const rejected = { incompatible: false };
-  let read: Awaited<ReturnType<typeof readManagedComposition>>;
-  try {
-    // The helper reports only closed categories, so the rejection is observed inside it.
-    read = await runHomeHelper({ ...helper, role: 'managed-composition' }, (execute) =>
-      readManagedComposition(execute, bundleIds, employeeBundleIds, disabled).catch(
-        (error: unknown) => {
-          rejected.incompatible = error instanceof ProfileIncompatibleError;
-          throw error;
-        },
-      ),
-    );
-  } catch (error) {
-    if (rejected.incompatible) {
-      try {
-        recordProfileIncompatible(input, user);
-      } catch {
-        // The original start failure below stays the reported outcome either way.
-      }
-    }
-    throw error;
-  }
-  recordClearedDefault(input, user, read.clearedDefault, setStage);
-  return read.composition;
-}
 
 function validateModelEnvironment(name: string, key: string): void {
   if (
@@ -723,8 +676,8 @@ export async function startUserContainer(
     stage = 'owned volumes';
     const volumes = await ensureUserVolumes(client, userId);
     stage = 'managed composition';
-    const helper = { client, cleanupClient, userId, home: volumes.home, imageId: image, seccomp };
-    const observed = await composition(input, user, helper, catalog, (next) => (stage = next));
+    const helper = { client, cleanupClient, home: volumes.home, imageId: image, seccomp, signal };
+    const observed = await syncedComposition(input, user, helper, catalog, (to) => (stage = to));
     stage = 'network allocation';
     const cleanup = cleanupClient;
     network = await allocate(userId, () =>
