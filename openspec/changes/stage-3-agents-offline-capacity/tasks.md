@@ -3844,7 +3844,8 @@ Risk packs: selected - 关键路径（`platform/src/orchestrator/`，PR 描述�
   - 待完成优先于其他行：`pending` 与 `placed` 同时非空且种子等于 `placed` 时仍是 `replace`；待完成摘要与当前种子不同时 `pending.pendingSeedSha256` 是当前种子；只有 `pending` 的行（`placed` 为空）也是 `replace`。`copy` 为不存在、未计算、已计算三种时结果相同。
   - 「重试仍失败即 `profile-unrecognized`」在本层的体现：有待完成记录时 `retry` 为真，第 3、4 条的 `replace` 的 `retry` 为假。
   - 「未计算」：第 2 条在 `copy.sha256` 为 `null` 时直接 `keep`；第 3 条和第 4 条版本相同的情况返回 `need-copy`；第 4 条版本不同时不要摘要，直接 `skip`。
-  - 「同一种子只记一次跳过」：把第一次 `skip` 输出的记录作为下一次的输入，同一种子得到 `record: null`；换一个种子摘要后再次得到非空记录，`skippedSeedSha256` 是新种子。有记录和无记录两种跳过各做一遍。
+  - 「同一种子只记一次跳过」：把第一次 `skip` 输出的记录作为下一次的输入，同一种子得到 `record: null`；换一个种子摘要后再次得到非空记录，`skippedSeedSha256` 是新种子。有记录和无记录两种跳过各做一遍，并且四个跳过出口（有记录副本不同、有记录副本不存在、无记录版本不同、无记录副本不存在）各走一遍，免得某一个出口丢掉去重而没有测试失败。
+  - 版本按字符串全等比较：无记录、副本版本比种子新且只差补丁号（如种子 `0.3.0`、副本 `0.3.1`）→ `skip`，证明不是按大小或按主次版本比较。
   - 去重不抑制判定：记录为 `{ placed: A, skipped: B }`、种子为 B 时，副本摘要未计算 → `need-copy`，副本摘要等于 A → `replace`；记录只有 `skipped: B`、种子为 B、版本相同时，摘要未计算 → `need-copy`。
   - 只有跳过标记的行按无记录处理（标记等于当前种子和不等于当前种子各做一遍，结果相同）：版本相同且摘要相同 → `keep`，记录里 `skippedSeedSha256` 为 `null`；版本相同且摘要不同 → `replace`，`pending` 保留旧的 `skippedSeedSha256`，`placed` 里为 `null`。
   - 「待完成记录重试」的完整一轮：从第 3 条的 `replace` 取 `pending` 作为下一次输入 → `replace`、`retry: true`；再取它的 `placed` 作为输入、种子不变 → `keep`、`record: null`。
