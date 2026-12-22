@@ -88,7 +88,7 @@ it('rejects anonymous and employee callers on both methods before touching store
   });
 });
 
-it('rejects every invalid save over TCP, then saves, reads back and audits two disabled specialists on the version-9 ledger', async () => {
+it('rejects every invalid save over TCP, then saves, reads back and audits two disabled specialists on the version-10 ledger', async () => {
   await withListeningApp(async (base, app, database, lines) => {
     const user = await registerAccount(app, 'agents-admin@example.com');
     database.prepare("UPDATE users SET role = 'admin' WHERE id = ?").run(user.id);
@@ -109,7 +109,7 @@ it('rejects every invalid save over TCP, then saves, reads back and audits two d
         .all('agent-catalog.updated');
     expect(
       database.prepare('SELECT version FROM schema_migrations ORDER BY version').all(),
-    ).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9].map((version) => ({ version })));
+    ).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((version) => ({ version })));
 
     const initial = await read();
     expect(enabledStates(initial)).toEqual(expectedStates());
