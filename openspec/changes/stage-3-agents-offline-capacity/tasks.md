@@ -3716,6 +3716,23 @@ Review focus (18.1): 宿主校验与 `pluginCatalog` 同一做法、失败即抛
 Suggested fixture level: expanded - 改员工可见的失败表现，客户端拦截点由探测确定
 Minimal mergeable slice: 18.1 单独合入；18.2 随后
 
+Fixture (18.2, #814): fixture level compact（只改一份员工文档；issue 建议的 expanded 针对的是 18.1 的客户端改动，已随 #813 合入并在真实镜像上验证）。
+
+Risk packs: selected - Documentation（`docs/EMPLOYEE_GUIDE.md`「办公 Agent」一节新增一小节；每个事实对着规格和已合入的用例）。not selected - 其余全部（不改代码、测试、配置）。
+
+- 新增小节放在十个 Agent 的列表之后、「Office 在线编辑的提示」之前，只写员工看得到的表现，每一条的依据：
+  - 综合办公不能停用；停用和重新启用在实例下次启动时生效：规格 `specs/admin-console/spec.md:5`。
+  - Agent 菜单里不再有被停用的 Agent：`specs/managed-config/spec.md:7`（预设停用行）及其「运行中重新勾选 bundle」场景。
+  - 个人默认指向被停用的 Agent 时，新会话改用综合办公：`specs/instance-lifecycle/spec.md:22,50-53`（15.2）。
+  - 旧会话历史可读；输入框不能输入并显示「该 Agent 已被管理员停用」；不换成别的 Agent：`specs/office-agents/spec.md:173-186`，18.1 的 `a2w` 证据（PR #993：提示在可见文字和占位属性里，发送尝试 `typed: false`）。
+  - 改用综合办公时，回答开头写明「<名称>已被管理员停用，由综合办公直接处理」后自己完成：`specs/office-agents/spec.md:72-75`，17.3 的真实模型用例。
+  - 重新启用并再次启动后原会话可继续，历史不变：`specs/office-agents/spec.md:188-191`，17.1 的第三次启动。
+- 不写：管理员后台怎么操作、审计、覆盖层、错误码、模型名、九个专业 Agent 全部停用时的告知句、办公 Agent bundle 被关闭的情形。
+- 证据：`pnpm fmt:check`、`pnpm lint:agents` 退出 0；PR 的 Runtime evidence 写 review-only 及理由（文档改动，所述表现已由 #993、17.1、17.3 的运行证据证明）。
+- 边界：只改 `docs/EMPLOYEE_GUIDE.md`。
+
+Review focus (18.2): 每句话都有上面的依据，没有超出已证明的表现；措辞是员工能照着理解的操作和现象；没有内部术语（预设、覆盖层、Session 标识）。
+
 ## 19. 同步记录存储（`platform/src/db/`）
 
 依赖：第 12 组（迁移 9 在前）。
