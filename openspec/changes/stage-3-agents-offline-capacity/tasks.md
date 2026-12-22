@@ -4020,10 +4020,10 @@ Minimal mergeable slice: 23.1–23.2 同一 PR（替换、失败码和老卷证�
 
 Fixture (23.1–23.2, #819): fixture level expanded（关键路径；启动前改写员工卷内容并新增失败码）。
 
-Risk packs: selected - 关键路径（`platform/src/orchestrator/`，PR 描述写明，人工逐行白盒审查）；员工卷写入（助手在家目录卷里删除并复制包目录，不得碰其他内容，不得跟随符号链接）；中途失败的一致性（待完成记录、放下记录与卷内容的先后）；启动时延（每次启动的助手容器数和 60 秒上限）；封闭结果（助手不回报文件内容或路径）；审计与失败码；账号在启动途中变化；现有启动测试和 Docker 用例；二进制测试夹具。not selected - 数据库迁移（表由 19.1 交付）；判定规则本身（20.1 已交付，本任务不改 `profile-sync-decision.ts` 的规则）；页面（#1000 已交付）；跳过与失败的 Docker 用例（23.3、23.4）；真实模型。
+Risk packs: selected - 关键路径（`platform/src/orchestrator/`，PR 描述写明，人工逐行白盒审查）；员工卷写入（助手在家目录卷里删除并复制包目录，不得碰其他内容，不得跟随符号链接）；中途失败的一致性（待完成记录、放下记录与卷内容的先后）；启动时延（每次启动的助手容器数和 60 秒上限）；封闭结果（助手不回报文件内容或路径）；审计与失败码；账号在启动途中变化；现有启动测试和 Docker 用例；二进制测试夹具。not selected - 数据库迁移（表由 19.1 交付）；判定规则本身（20.1 已交付，本任务不改 `profile-sync-decision.ts` 的规则）；页面（由 #1000 的 PR #1001 交付；本 PR 只能在 #1001 合入 main 之后合入，编排方合并前核对实例页的 `validError` 已接受 `profile-unrecognized`）；跳过与失败的 Docker 用例（23.3、23.4）；真实模型。
 
 - 事实（只读核对）：
-  - 助手：`runHomeHelper`（`platform/src/orchestrator/home-helper.ts`）每次调用创建一个一次性容器（`dsh-team-compose-<userId>-<invocation>`，当前镜像，用户 1001，`network=none`，只挂家目录卷到 `/data/home`），跑一段 `node --input-type=module -e <脚本>`，退出码为 0 时把 stdout 整体交回（上限 1 MiB），非 0 时抛 `Home helper failed` 且不交回 stdout；无论成败都删除容器。助手够不到 SQLite，没有 stdin。
+  - 助手：`runHomeHelper`（`platform/src/orchestrator/home-helper.ts`）每次调用创建一个一次性容器（`dsh-team-compose-<userId>-<invocation>`，当前镜像，用户 1001，`network=none`，只挂家目录卷到 `/data/home`），跑一段 `node --input-type=module -e <脚本>`，退出码为 0 时把 stdout 整体交回（stdout 与 stderr 合计上限 1 MiB），非 0 时抛 `Home helper failed` 且不交回 stdout；无论成败都删除容器。助手够不到 SQLite，没有 stdin。
   - 组合：`start.ts` 的 `composition()` 在 `managed composition` 阶段调一次 `runHomeHelper`，脚本由 `platform/src/managed-config/read.ts` 的 `readManagedComposition(execute, …)` 生成并解析；`{"profileIncompatible":true}` 变成 `ProfileIncompatibleError`，`composition()` 据此调 `recordProfileIncompatible`。组合脚本在输出前可能清除员工的个人默认（有写入），所以一次启动里它只能成功运行一次。
   - `start.ts` 按 ESLint 的口径离 800 行上限只剩几行，`startUserContainer` 也贴着 200 行的函数上限。
   - 失败码：`platform/src/orchestrator/start-failure.ts` 的 `recordProfileIncompatible` 在一个事务里核对账号仍是同一个活跃账号（`sameActiveEmail`）、写 error 行、写 `instance.start-failed` `{code}`；`lastErrorCode()` 只认 `profile-incompatible`。22.1 已让审计和实例列表的 schema 接受 `profile-unrecognized`（常量 `PROFILE_UNRECOGNIZED` 由 `platform/src/audit` 导出）。
@@ -4032,66 +4032,75 @@ Risk packs: selected - 关键路径（`platform/src/orchestrator/`，PR 描述�
   - 目录：`images/dsh-user/catalog.json` 八项，每项有 `id` 和 `package`（npm 包名）；启动输入里已有 `input.pluginCatalog`。审计写入按当前目录的 `id` 校验 `package`。
   - 重置：`profile-restore.ts` 的 `RESTORE_PROFILES` 先删后拷，再把目标恢复为 uid 1001 可写；成功后只有一条 `UPDATE instances` 把 error 行改回 stopped，没有事务。
 - 助手的几次运行（与 design 决定 11 原文「不另起容器」不同，本提交同时改写该句；原因：规格要求替换前先提交待完成记录，而助手是一次性的）：
-  - **测量**：每次启动的第一次助手运行。脚本先测量并在 stdout 第一行输出测量结果；平台随脚本传入每个包「已知已同步的摘要」（该包没有待完成记录时的 `placed_sha256`，否则为空）。只有当每个包的副本形状可识别、种子摘要等于传入的摘要时，脚本才在同一个容器里接着运行组合脚本，把组合输出放在第二行之后；否则输出测量行后以 0 退出。这个「是否已同步」的判断只决定要不要顺带读组合，不是判定规则：平台仍对每个包调用 `decideProfileSync`。带着组合输出回来而平台的决定里有 `need-copy` 或 `replace` 时，按助手输出非法处理（启动失败，不使用这份组合）。
+  - **测量**：每次启动的第一次助手运行。脚本先测量并在 stdout 第一行输出测量结果；平台随脚本传入每个包「已知已同步的摘要」：用判定函数推出（以该包的 `placed_sha256` 当作种子摘要、副本不存在去调用 `decideProfileSync`，结果为 `keep` 且不带记录时传 `placed_sha256`，否则传空），不在编排里另写一遍规则。只有当每个包的副本形状可识别、种子摘要等于传入的摘要时，脚本才在同一个容器里接着运行组合脚本，组合输出从第二行起；否则输出测量行后以 0 退出。这个「是否已同步」的判断只决定要不要顺带读组合，不是判定规则：平台仍对每个包调用 `decideProfileSync`。带着组合输出回来而平台的决定里有 `need-copy` 或 `replace` 时，按助手输出非法处理（启动失败，不使用这份组合；这只在实现有缺陷时出现，此时组合脚本已清除的个人默认不会被审计）。
+  - 机制：组合脚本的文本仍由 `readManagedComposition(execute, …)` 生成和解析；编排传入的 `execute` 在脚本前接上测量脚本，取回 stdout 后把第一行留给自己、其余交回。`readManagedComposition` 会把 `execute` 的任何拒绝换成 `Invalid managed composition`，所以测量结果经闭包取回，编排自己区分「未同步、没有组合输出」和真正的失败。
   - **副本摘要**：只在有包的决定为 `need-copy` 时运行，只算被点名的包。
   - **替换**：只在有包的决定为 `replace` 时运行一次，按清单逐包替换；任一包失败则以非 0 退出。
   - **组合**：测量没有顺带读组合时，同步完成后按现有方式单独运行一次。
-  - 结果：已同步的卷每次启动仍只有一个助手容器；新卷的第一次启动三个（测量、副本摘要、组合）；升级后的第一次启动四个；有员工自管包的卷每次启动三个（20.1 已定：跳过去重只省审计和写入，不省判定）。
+  - 结果：已同步的卷每次启动仍只有一个助手容器；新卷的第一次启动三个（测量、副本摘要、组合）；升级后的第一次启动四个；带待完成记录的重试三个（测量、替换、组合）；有记录、种子已变而员工副本还在的自管包每次启动三个（20.1 已定：跳过去重只省审计和写入，不省判定）；只有「无记录、版本不同」或「副本不存在」的跳过时每次两个。
+  - 阶段名：第一次助手运行（测量，可能顺带组合）和单独的组合运行都是 `managed composition`，现有断言不变；副本摘要、判定与写入、替换是 `profile sync`。
 - 测量脚本的规则（新文件，脚本文本与输出解析放在一起，见「模块」）：
-  - 一律用 `lstat`，不跟随符号链接。从 `/data/home` 往下到包目录的每一级（`profiles`、`profiles/web`、`node_modules`、作用域目录、包目录）只要存在就必须是真实目录。
-  - `profiles` 或 `profiles/web` 不是真实目录：整个 profile 无法识别。
-  - 某个包：`node_modules` 或作用域目录或包目录不存在 → 副本不存在；其中一级存在但不是真实目录 → 该包无法识别；包目录里的 `package.json` 不是常规文件，或内容不能解析成 JSON 对象 → 该包无法识别；否则回报版本：`version` 是不超过 64 个字符的可打印 ASCII 字符串时回报它，否则回报「无版本」。
-  - 种子一侧：每个包的种子目录必须是目录、`package.json` 可解析且 `version` 是非空字符串，否则脚本以非 0 退出（镜像缺陷，不是员工 profile 的问题）。
-  - 包摘要（种子和员工副本用同一个函数）：遍历包目录下所有条目，每条一行 `<相对路径>\0<类型>\0<载荷>\n`，相对路径以 `/` 分隔，类型和载荷为：目录 `d` 和空串，常规文件 `f` 和文件字节的 sha256 十六进制，符号链接 `l` 和 `readlink` 的目标（不跟随），其他 `o` 和空串；所有行按相对路径的 UTF-16 码元顺序排序后拼接，取 sha256 的小写十六进制。不计权限位、属主和时间。
+  - 一律用 `lstat`，不跟随符号链接。从 `/data/home` 往下到包目录的每一级（`profiles`、`profiles/web`、`node_modules`、作用域目录、包目录）逐级检查。
+  - `profiles` 或 `profiles/web` 不存在或不是真实目录：整个 profile 无法识别。
+  - 某个包：`node_modules` 或作用域目录或包目录不存在 → 副本不存在；其中一级存在但不是真实目录 → 该包无法识别；包目录里的 `package.json` 不是常规文件，或内容不能解析成 JSON 对象 → 该包无法识别；否则回报版本：`version` 是不超过 64 个字符的可打印 ASCII 字符串时回报它，否则回报「无版本」。员工副本一侧的任何读取错误（权限、无法解码的文件名等）都回报为该包无法识别，脚本仍以 0 退出。
+  - 种子一侧：每个包的种子目录必须是目录、`package.json` 可解析且 `version` 是不超过 64 个字符的非空可打印 ASCII 字符串，种子一侧的任何读取错误或不满足都使脚本以非 0 退出（镜像缺陷，不是员工 profile 的问题）。
+  - 包摘要（种子和员工副本用同一个函数，按字节定义）：用 `readdirSync(dir, { encoding: 'buffer' })` 遍历包目录下的所有条目（不含包目录本身），每条一行 `<相对路径字节的十六进制> <类型> <载荷>\n`，相对路径各级之间是一个 `/` 字节；类型和载荷为：目录 `d` 和空串，常规文件 `f` 和文件字节的 sha256 十六进制，符号链接 `l` 和 `readlink` 目标字节的十六进制（不跟随），其他 `o` 和空串；所有行按相对路径字节的 `Buffer.compare` 顺序排序后拼接，取 sha256 的小写十六进制。不计权限位、属主和时间（新卷由 Docker 复制出来的副本、刚重置的副本都与种子摘要相等）。
   - 输出只有封闭结果：profile 是否可识别；每个包的 npm 包名、种子摘要、种子版本、副本状态（不存在、无法识别、或版本）。不输出路径、文件名或文件内容；全部是 ASCII。
-- 副本摘要脚本：对点名的包重新做同样的逐级检查（不满足则以非 0 退出），输出每个包的摘要。
-- 替换脚本：对清单里每个包，先确认从 `/data/home` 到包目录父级的每一级是真实目录（缺失的父级创建出来），再删除目标（`rmSync` 不跟随链接）、从种子复制、恢复为 uid 1001 可写。「复制并恢复可写」与 `RESTORE_PROFILES` 用同一段脚本文本，仓库里只有一份实现。只动清单里的包目录。
+- 副本摘要脚本：对点名的包重新做同样的逐级检查，输出每个包的摘要；检查不满足或员工副本一侧读取出错时回报该包无法识别（以 0 退出），平台按失败表第一行处理，仍在任何替换之前。
+- 替换脚本：对清单里每个包，先确认从 `/data/home` 到包目录父级的每一级是真实目录（`node_modules` 和作用域目录缺失时创建出来；任一级存在但不是真实目录时以非 0 退出，不跟随），再删除目标（`rmSync` 不跟随链接）、从种子复制、恢复为 uid 1001 可写。「复制并恢复可写」与 `RESTORE_PROFILES` 用同一段脚本文本，仓库里只有一份实现。只动清单里的包目录。
 - 平台对助手输出的校验：键集合、包集合和顺序与请求一致，摘要匹配 `^[0-9a-f]{64}$`，版本是受限字符串；不满足时启动失败（阶段 `profile sync`），不算「无法识别」。
 - 启动里的顺序（新阶段名 `profile sync`，在 `owned volumes` 之后；组合仍是 `managed composition`；都在创建网络之前）：
   1. 读该用户的同步记录，跑测量。
-  2. profile 无法识别，或某个**没有待完成记录**的包无法识别：按失败表记 `profile-unrecognized`，不做任何替换和记录写入。有待完成记录的包不看形状（上次替换可能留下半个目录），直接重新替换。
-  3. 对每个包调用 `decideProfileSync`：副本不存在传 `copy: null`；「无版本」传一个不可能等于种子版本的值（空串）；有 `need-copy` 时跑副本摘要后再决定一次。包的先后按目录顺序。
+  2. profile 无法识别，或某个包无法识别：按失败表记 `profile-unrecognized`，不做任何替换和记录写入。有待完成记录的包只免去 `package.json` 的检查（上次替换中途失败只会留下不完整的真实目录或什么都不留），直接重新替换；它的任一级路径存在但不是真实目录（含符号链接）时仍是无法识别，平台不自动修复。
+  3. 对每个包调用 `decideProfileSync`：副本不存在传 `copy: null`；「无版本」传一个不可能等于种子版本的值（空串）；有 `need-copy` 时跑副本摘要后再决定一次。包的先后按目录顺序。记录里不属于当前目录的包被忽略，不删除。
   4. 写入 `keep` 和 `skip` 带回的非空记录；`skip` 带回非空记录时同一事务写一条 `instance.profile-synced` `{package: <目录标识>, outcome: 'skipped'}`。
   5. 有 `replace` 时：一个事务写入所有待替换包的 `pending` 记录并提交，然后跑替换；成功后一个事务写入这些包的 `placed` 记录并各写一条 `{package, outcome: 'replaced'}`。
   6. 读组合（第 1 步已带回则直接用）。`profile-incompatible` 的处理不变。
   - 每个写记录或审计的事务都先用 `sameActiveEmail` 核对账号，不一致时不写并让启动失败。审计的对象为该员工（`targetEmail`、`target`），没有操作者。npm 包名与目录标识的对应取自 `input.pluginCatalog`。
 - 失败表：
 
-  | 情况                                                      | 结果                                                                                                    |
-  | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-  | profile 或无待完成记录的包无法识别                        | error 行，最近错误为 `profile-unrecognized` 加固定说明，同事务 `instance.start-failed` `{code}`；不替换 |
-  | 替换运行失败、超时或清理未确认，清单里没有重试的包        | 启动失败（`Container startup failed during profile sync`）；`pending` 保留，`placed` 不更新，不写失败码 |
-  | 替换运行失败、超时或清理未确认，清单里有 `retry` 为真的包 | 同上，另按第一行记 `profile-unrecognized`                                                               |
-  | 测量或副本摘要运行失败，或输出非法                        | 启动失败（阶段 `profile sync`），不写记录和失败码                                                       |
-  | 账号在途中变化                                            | 启动失败，不写                                                                                          |
+  | 情况                                                                                            | 结果                                                                                                    |
+  | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+  | profile 无法识别，或某个包无法识别（测量或副本摘要回报）                                        | error 行，最近错误为 `profile-unrecognized` 加固定说明，同事务 `instance.start-failed` `{code}`；不替换 |
+  | 替换容器已经启动，但运行没有成功交回（非 0 退出，或启动期限在等待期间到期），清单里没有重试的包 | 启动失败（`Container startup failed during profile sync`）；`pending` 保留，`placed` 不更新，不写失败码 |
+  | 同上，清单里有 `retry` 为真的包                                                                 | 同上，另按第一行记 `profile-unrecognized`                                                               |
+  | 替换容器启动之前出错（创建、核对、调用方取消等），卷没有被碰过                                  | 启动失败（阶段 `profile sync`）；`pending` 保留，不写失败码，即使清单里有重试的包                       |
+  | 测量运行失败或测量行非法                                                                        | 启动失败（阶段 `managed composition`），不写记录和失败码                                                |
+  | 副本摘要运行失败或输出非法                                                                      | 启动失败（阶段 `profile sync`），不写记录和失败码                                                       |
+  | 账号在途中变化                                                                                  | 启动失败，不写                                                                                          |
 
   抛出的启动错误不包含失败码字符串（与 `profile-incompatible` 相同）。
 
 - 失败码写入：把 `recordProfileIncompatible` 就地改成按失败码写入的同一个函数（不新增第二个写入函数），两个码各有固定的最近错误全文；`profile-unrecognized` 的全文为失败码一行加一行固定英文说明，不取自 profile。`lastErrorCode()` 在首行等于两个码之一时返回该码。
 - 重置配置：`restoreUserProfiles` 成功后在同一个事务里删除该用户的全部同步记录（含待完成）并执行原有的状态更新；实例已是 stopped 时同样删除。助手失败或核对失败时记录不动。
-- 模块：编排放进 `platform/src/orchestrator/` 的新文件（各带同目录测试），`start.ts` 只改调用处，不超过行数上限；`profile-sync-decision.ts` 的规则不改。脚本文本不放进 `platform/src/managed-config/`。
+- 模块：编排放进 `platform/src/orchestrator/` 的新文件（各带同目录测试）；`start.ts` 不超过行数上限，为此可以把 `composition()` 移进新文件，`start.ts` 只留调用；`profile-sync-decision.ts` 的规则不改。脚本文本不放进 `platform/src/managed-config/`。
 - 单元测试（先红后绿）：
-  - 脚本：像 `platform/src/managed-config/read.test.ts` 那样在本机用 `node` 真正运行脚本，对着临时目录里的种子和员工树（脚本里的三个根路径可由测试替换，生产值不变）。覆盖：摘要对同一棵树稳定、对内容、路径、类型的变化敏感、对权限位不敏感，并与测试里独立写出的期望值相等；副本不存在；每一级为符号链接或常规文件时的结果，且链接目标不被读取或修改（目标里放一个哨兵文件，前后比对）；`package.json` 缺失、是符号链接、不是 JSON、不是对象；无版本、超长版本、非 ASCII 版本；种子缺陷以非 0 退出；已同步时接着跑后续脚本、未同步时不跑；替换后目标与种子摘要相等且可写，清单外的包、`package.json`、`cordis.yml`、其他 `node_modules` 条目不变；替换目标本身是符号链接时只删链接；替换中途失败以非 0 退出。输出里没有哨兵路径和内容。
-  - 编排（假 Docker 守护进程）：决定表的每个动作各一例，核对助手运行次数和顺序、记录行、审计行；`pending` 在替换运行开始之前已提交（在替换容器的请求到达时读库断言）；替换失败时 `pending` 保留、`placed` 不变、没有网络和员工容器请求；带 `pending` 的启动重新替换成功；带 `pending` 的启动替换再失败得到 `profile-unrecognized` 的行和审计；无法识别的两种来源；无法识别时没有任何替换请求；有待完成记录的包即使形状无法识别也被替换；跳过只审计一次；账号变化时不写；输出非法的每一类；组合被顺带读回时只有一个助手容器；带回组合却需要替换时失败。错误消息不含失败码。
-  - `start-failure.test.ts`：按失败码写入的两种全文；`lastErrorCode` 表加新码的行（带后续行和不带各一、近似串为 null）。`profile-restore.test.ts`：重置删除该用户的全部记录、不动其他用户的记录和其他表；失败时不删。
-  - 现有启动测试：夹具集中提供默认（已同步）的测量结果和对应记录，目标是不改任何现有用例的断言；确实需要改的逐条列在报告里并说明原因。
+  - 脚本：像 `platform/src/managed-config/read.test.ts` 那样在本机用 `node` 真正运行脚本，对着临时目录里的种子和员工树（脚本里的三个根路径可由测试替换，生产值不变）。覆盖：摘要对同一棵树稳定、对内容、路径、类型的变化敏感、对权限位不敏感，并与测试里独立写出的期望值相等；副本不存在；每一级为符号链接或常规文件时的结果，且链接目标不被读取或修改（目标里放一个哨兵文件，前后比对）；`package.json` 缺失、是符号链接、不是 JSON、不是对象；无版本、超长版本、非 ASCII 版本；种子缺陷以非 0 退出；已同步时接着跑后续脚本、未同步时不跑；替换后目标与种子摘要相等且可写，清单外的包、`package.json`、`cordis.yml`、其他 `node_modules` 条目不变；替换目标本身是符号链接时只删链接；`node_modules` 或作用域目录是符号链接时替换脚本和副本摘要脚本都不跟随（哨兵文件前后不变）；员工副本里有不可读的文件或目录、无法解码的文件名时回报无法识别而不是失败；替换中途失败以非 0 退出。输出里没有哨兵路径和内容。
+  - 拼接：用一个只捕获脚本文本的 `execute` 取得 `readManagedComposition` 真实生成的组合脚本，前面接上测量脚本，在本机运行：已同步时进程走到组合脚本（stderr 为 `Invalid managed composition`，不是 SyntaxError）；未同步时 stdout 恰为测量行、退出码为 0。这条用例防止两段脚本的顶层名字冲突。
+  - 编排（假 Docker 守护进程）：按规格场景逐条覆盖，核对助手运行次数和顺序、记录行、审计行：升级后的替换；已同步不动；员工改过的包跳过且第二次启动不再审计；无记录且版本不同；有记录而员工已卸载；同一次启动一条 `replaced` 加一条 `skipped`；新卷第一次启动写八条 `placed`、没有审计。`pending` 在替换运行开始之前已提交（在替换容器的请求到达时读库断言）；替换失败时 `pending` 保留、`placed` 不变、没有网络和员工容器请求；带 `pending` 的启动重新替换成功；带 `pending` 的启动替换再失败得到 `profile-unrecognized` 的行和审计；替换容器启动之前出错时即使有重试的包也不写失败码；无法识别的各个来源（profile、测量回报的包、副本摘要回报的包）；同一次启动里一个包无法识别、另一个需要替换时没有任何替换请求；有 `pending` 的包缺 `package.json` 时被替换；有 `pending` 的包目录是符号链接时得到 `profile-unrecognized`；账号变化分别发生在写 `keep`/`skip`、提交 `pending`、写 `placed`、写失败码之前时各一例，都不写；输出非法的每一类；组合被顺带读回时只有一个助手容器；带回组合却需要替换时失败。错误消息不含失败码。
+  - `start-failure.test.ts`：按失败码写入的两种全文；`lastErrorCode` 表加新码的行（带后续行和不带各一、近似串为 null）。`profile-restore.test.ts`：重置删除该用户的全部记录（数据里有一行只有 `pending` 的记录）、不动其他用户的记录和其他表；失败时不删。
+  - 现有启动测试：假守护进程今天对每个助手回放同一个字符串，不够用。改为按脚本种类分别回答：测量回答回显请求里传入的摘要（为空时用一个固定摘要），副本摘要回答同一个固定摘要，组合回答沿用 `setComposition`；夹具为默认的启动用户预先写入与固定摘要一致的 `placed` 记录，使它的启动仍是一个助手容器。目标是不改现有用例的断言；没有记录的其他用户第一次启动会多两个助手并写入 `placed` 记录，受影响的断言逐条列在报告里并说明原因，不得为此放宽断言。
 - 集成测试（`platform/test/admin-instance-config-reset.integration.test.ts`）：重置后该用户的同步记录被删、其他表不变；实例列表对最近错误为 `profile-unrecognized` 的 error 行返回 `lastErrorCode: 'profile-unrecognized'`。
 - Docker 用例「老卷升级」（23.2，新文件 `platform/test/profile-sync-upgrade.docker.test.ts`，真实编排器和真实镜像）：
   - 夹具 `platform/test/fixtures/office-agents-stage2.tar` 由 `git archive 985c0476 plugins/office-agents` 生成并提交；测试先核对它的 sha256，不符即失败；生成命令和摘要写进 `platform/test/README.md`。
   - 新用户用当前镜像第一次启动：就绪后八个包各有一条 `placed` 记录、没有 `pending` 和 `skipped`、没有 `instance.profile-synced` 审计。
   - 留下证据对象：工作卷里的标记文件、一个 Session、`node_modules` 下一个不属于目录的包目录（员工自装 bundle 的替身）、profile 的 `package.json` 和 `cordis.yml` 的字节。停止实例。
-  - 测试自有的一次性容器把卷里 `@dsh-team/office-agents` 换成归档内容（去掉 `plugins/office-agents/` 前缀，版本仍为 0.3.0），并删除该用户的同步记录。
-  - 再次启动：就绪；审计恰有一条该用户的 `instance.profile-synced` `{package: 'office-agents', outcome: 'replaced'}`，没有 `skipped`；卷里该包的摘要等于种子的摘要；预设列表里有十个办公 Agent；标记文件、Session、替身包目录、`node_modules` 里除该包外的条目、profile 的 `package.json` 和 `cordis.yml` 与替换前相同（DSH 自己在启动时改写的文件须有证据说明，不得笼统排除）。
-  - 记录同步耗时：从第一个 `dsh-team-compose-` 容器创建到该用户网络创建的时间，写进用例的输出证据，并断言小于 60 秒。
+  - 测试自有的一次性容器把卷里 `@dsh-team/office-agents` 换成归档内容（去掉 `plugins/office-agents/` 前缀，版本仍为 0.3.0；归档是仓库目录的 8 个文件，比阶段 2 镜像实际交付的多，对「同版本、不同内容」没有影响），并删除该用户的同步记录。
+  - 再次启动：就绪；审计恰有一条该用户的 `instance.profile-synced` `{package: 'office-agents', outcome: 'replaced'}`，没有 `skipped`（恰有一条 `replaced` 同时说明 DSH 运行没有改动其他七个包）；卷里该包与种子逐文件相同，用测试自己的比对方法（如 `profile-seed-fixture` 的树比对），不用生产脚本验证自己；预设列表里有十个办公 Agent；标记文件、Session、替身包目录、`node_modules` 里除该包外的条目、profile 的 `package.json` 和 `cordis.yml` 与替换前相同（DSH 自己在启动时改写的文件须有证据说明，不得笼统排除）。
+  - 记录同步耗时：从第一个 `dsh-team-compose-` 容器创建到该用户网络创建的时间，写进用例的输出证据（只记录，不设紧的上限；整个启动本来就受 60 秒期限约束）。
   - 第三次启动（已同步）：不新增审计，记录不变，只创建一个 `dsh-team-compose-` 容器。
-  - 其他会在已有或改动过的卷上启动实例的 Docker 用例（`volume-upgrade`、`agent-default-clear`、`profile-restore` 等）：实现方逐个阅读，说明同步会不会给它们增加审计行、记录行或助手容器，需要时更新断言并列在报告里。Docker 用例只由编排方在 giap-vps 上运行。
-- 必须保持：`profile-incompatible` 的全部行为；组合脚本和 `readManagedComposition` 的协议不变（`platform/src/managed-config/` 不改）；个人默认清除及其审计；助手的隔离设置、清理和未确认清理的拒绝；员工自装 bundle、profile 的依赖记录、插件开关、员工 patch、`storages/`、工作卷和 Session 不被同步触碰；平台不记录 profile 内容。
+  - 现有 Docker 用例（只由编排方在 giap-vps 上运行，实现方靠阅读判断并在报告里逐个说明）：
+    - `volume-upgrade.docker.test.ts`：阶段 1 的卷里 `@dsh-team/office-agents` 和 `@dsh-team/zh-locale` 与当前种子同版本、不同内容，另外六个包不存在。没有记录时同步会在读组合之前替换这两个包，用例期望的 `profile-incompatible` 很可能不再出现，而它是这个失败码唯一的真实镜像证据。编排方的决定：保留用例的前提，在第一次用当前镜像启动之前由测试为该用户写入同步记录，让这两个包走「有记录、种子不等于记录、副本不等于记录」的跳过（`placed_sha256` 用与副本和种子都不同的固定摘要），不存在的六个包按「无记录、副本不存在」跳过；用例的审计断言加上这八条 `skipped`，其余期望不变。重置之后的启动按「无记录、版本相同」建立记录，不新增审计。没有记录的阶段 1 卷会怎样不在本任务证明，写进 PR 的「未测试」。
+    - `deployment.docker.test.ts` 的 FIFO 场景：新卷第一次启动在读组合的助手之前先有测量和副本摘要两个助手，它们很快退出并被删除；捕获逻辑改为等待阻塞在 FIFO 上的那个组合助手，不能因为前面的助手已经消失而失败。
+    - `agent-default-clear`、`profile-restore`：新卷第一次启动多两个助手，不新增审计；核对它们没有按助手容器个数或审计总数断言。
+    - 其他经编排器启动实例、或夹具往 `node_modules` 里写东西的用例（如 permission-tiers、model-refusal 的夹具）：逐个核对同步会不会把夹具写入的内容当成员工改动或替换掉，需要时调整夹具并说明。
+- 必须保持：`profile-incompatible` 的判定和写入；组合脚本和 `readManagedComposition` 的协议不变（`platform/src/managed-config/` 不改）；个人默认清除及其审计；助手的隔离设置、清理和未确认清理的拒绝；员工自装 bundle、profile 的依赖记录、插件开关、员工 patch、`storages/`、工作卷和 Session 不被同步触碰；平台不记录 profile 内容。
 - 文档：`design.md` 决定 11 改写「不另起容器」一句（本提交）；`platform/test/README.md` 写夹具的生成命令；`platform/src/orchestrator/README.md` 只改因本 PR 变成错误的句子，完整说明属于 25.1。
 - 证据：`pnpm check` 退出 0；`pnpm lint:pr origin/main HEAD` 退出 0；新用例先红的输出；变异体结果。编排方在 giap-vps 上跑 `pnpm lane:vps`（含新 Docker 用例）并贴出同步耗时。
 - 改动行数：预计超过 400 行；tasks.md 的契约行禁止拆分 23.1–23.2，`diff-limit-exempt` 标签由用户决定，编排方在第一次推送前询问。归档夹具是二进制，`scripts/pr-diff-lines.sh` 不计。
 - 边界：`platform/src/orchestrator/`（新文件、`start.ts` 的调用处、`start-failure.ts`、`profile-restore.ts`、`index.ts` 及各自测试）、`platform/test/` 的夹具与上述用例、`platform/test/README.md`、必要时 `platform/src/orchestrator/README.md`。不改 `platform/src/managed-config/`、`platform/src/audit/`、`platform/src/admin/`、`platform/src/db/`、`platform/web/`、`images/`。
 
-Review focus (23.1–23.2): 助手脚本不跟随任何符号链接、只动清单里的包目录；`pending` 提交先于卷写入、`placed` 只在替换成功后写；失败表的每一行；无法识别在任何替换之前判定，带待完成记录的包除外；判定规则没有在助手或编排里重复；已同步的启动只有一个助手容器，且带回组合时不可能还需要替换；每个事务都核对账号；错误消息和日志不含失败码和 profile 内容；`recordProfileIncompatible` 是就地改造而不是并行实现；`start.ts` 没有超限；现有启动测试没有被削弱。
+Review focus (23.1–23.2): 助手脚本不跟随任何符号链接、只动清单里的包目录、员工一侧的读取错误不变成通用失败；`pending` 提交先于卷写入、`placed` 只在替换成功后写；失败表的每一行；无法识别在任何替换之前判定，带待完成记录的包只免去 `package.json` 检查；判定规则没有在助手或编排里重复；已同步的启动只有一个助手容器，且带回组合时不可能还需要替换；每个事务都核对账号；错误消息和日志不含失败码和 profile 内容；`recordProfileIncompatible` 是就地改造而不是并行实现；`start.ts` 没有超限；现有启动测试没有被削弱。
 
 ## 24. 实例页与审计页显示新细节（`platform/web/`）
 
