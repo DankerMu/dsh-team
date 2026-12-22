@@ -116,8 +116,10 @@ describe('decideProfileSync', () => {
   });
 
   it.each([
-    ['with a record', row(A), copyOf(C), A],
-    ['without a record', null, null, null],
+    ['with a record, copy differs', row(A), copyOf(C), A],
+    ['with a record, copy absent', row(A), null, A],
+    ['without a record, copy absent', null, null, null],
+    ['without a record, copy of another version', null, copyOf(C, OLD), null],
   ] as const)(
     'writes and audits a skip once per seed digest %s',
     (_title, record, copy, placed) => {
@@ -130,6 +132,13 @@ describe('decideProfileSync', () => {
       expect(newSeed).toEqual(skipped(row(placed, D)));
     },
   );
+
+  it('compares versions as exact strings, so a newer patch copy is skipped', () => {
+    expect(decide(null, copyOf(C, '0.3.1'))).toEqual({
+      action: 'skip',
+      record: { placedSha256: null, skippedSeedSha256: B, pendingSeedSha256: null },
+    });
+  });
 
   it('still decides on a row whose skip marker equals the seed', () => {
     expect(decide(row(A, B), copyOf(null))).toEqual(NEED_COPY);
