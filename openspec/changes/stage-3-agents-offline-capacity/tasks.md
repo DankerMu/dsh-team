@@ -4111,7 +4111,7 @@ Risk packs: selected - 真实 Docker 用例（只能由编排方在 giap-vps 上
   - 23.2 的用例 `platform/test/profile-sync-upgrade.docker.test.ts` 已在 giap-vps 通过。它的辅助函数都是文件内局部的：按助手脚本种类记录创建请求的 `observedClient`、`startWindow`、`records`、`syncAudits`、`instanceRpc`、`officePresets`，以及不依赖生产摘要的目录树快照脚本 `PYTHON_TREE`。`jscpd.json` 只排除 `*.test.ts`。
   - `volumeProbe`（`platform/test/container-start-docker-fixture.ts`）以镜像默认用户 uid 1001 跑一次性容器，没有指定用户的参数。
   - `stopUserContainer` 之后实例行为 `stopped` 且 `container_id` 为空；`recordProfileFailure` 只写这种无容器的 stopped/error 行（或没有行）。
-  - 判定（`profile-sync-decision.ts`）：有记录且 `placed` 等于种子时结果是「不动」，不产生跳过。要得到「有记录、种子不等于记录」，测试把该行的 `placed_sha256` 改成一个不等于种子摘要的 64 位十六进制值，表示「平台上次放下的是另一个镜像的副本」；测试无法在一次运行里更换镜像。
+  - 判定（`profile-sync-decision.ts`）：有记录且 `placed` 等于种子时结果是「不动」，不产生跳过。要得到「有记录、种子不等于记录」，测试把该行的 `placed_sha256` 改成一个不等于种子摘要的 64 位小写十六进制值（即下文的 `OLD`），表示「平台上次放下的是另一个镜像的副本」；测试无法在一次运行里更换镜像。
   - 包的注册在 `profiles/web/package.json`：`dependencies[<npm 包名>]` 和 `dsh.profile.bundles`（`images/dsh-user/catalog-check.mjs`）。
   - 本用例中 `knowledge-base` 为 `employee` 状态（没有设置行，`platform/src/plugin-catalog/` 的默认），覆盖层不插入也不配置它（`generate.ts` 对 employee 状态跳过；`published-loopback` 下 `knowledgeBaseRows` 为空），没有任何运行时代码引用它；`dsh-better-sidebar` 则被始终插入的 `office-hints` 客户端依赖。组合只在 `dsh.profile.bundles` 列出却解析不到的 bundle 上拒绝（`read.ts` 的 `skippedBundles`），成员和目录都去掉后不会出现。这是从代码推出的结论，没有真实镜像证据：此前没有 Docker 用例在去掉预装包目录后经编排器启动过实例；车道上就绪失败时停止并报告。残余：network 模式下 `knowledgeBaseRows` 无论状态都会发出 `knowledge-base` 的配置行，本用例覆盖不到。
   - 替换脚本（`profile-sync-scripts.ts` 的 `REPLACE_TREE`）在删除之前先对目标下每个目录 `chmod`；助手以非 root 的 uid 1001 运行，exec 后没有有效能力位，对不属于自己的目录 `chmod` 得到 EPERM（模式不变也一样），脚本以 1 退出。测量脚本和副本摘要脚本只读，root 所有但 0755/0644 的条目读得到。
