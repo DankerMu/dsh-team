@@ -182,6 +182,54 @@ it('clears the typed email when another action is chosen', async () => {
   expect(request).toHaveBeenCalledTimes(1);
 });
 
+/** A real pointer click focuses the button first; jsdom's click() alone does not. */
+async function clickRow(view: HTMLDivElement, email: string, label: string): Promise<void> {
+  const row = [...view.querySelectorAll('tbody tr')].find((entry) =>
+    entry.textContent.includes(email),
+  );
+  const found = [...(row?.querySelectorAll('button') ?? [])].find(
+    (entry) => entry.textContent === label,
+  );
+  if (found === undefined) throw new Error(`Missing ${label} for ${email}`);
+  await settle(() => {
+    found.focus();
+    found.click();
+  });
+}
+
+it('moves the focus to an empty email input when delete replaces an open reset dialog', async () => {
+  const { view, request } = await ready();
+  await clickRow(view, DISABLED.email, '重置密码');
+  await draft(view, '#reset-password', 'typed-secret');
+  expect(document.activeElement).toBe(element(view, '#reset-password', HTMLInputElement));
+
+  await clickRow(view, DISABLED.email, '删除');
+
+  const input = element(view, '#delete-email', HTMLInputElement);
+  expect(document.activeElement).toBe(input);
+  expect(input.value).toBe('');
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+it('moves the focus to the new dialog when delete is chosen on another disabled row', async () => {
+  const second = { ...DISABLED, id: 'secondrow123', email: 'second@example.com' };
+  const request = vi
+    .fn<typeof fetch>()
+    .mockResolvedValue(receipt({ ...LIST, items: [ACTIVE, DISABLED, second], total: 3 }));
+  const { view } = await renderSettledAccountPage(<AdminPage />, '/_platform/admin', request);
+  await clickRow(view, DISABLED.email, '删除');
+  await draft(view, '#delete-email', DISABLED.email);
+
+  await clickRow(view, second.email, '删除');
+
+  const input = element(view, '#delete-email', HTMLInputElement);
+  expect(document.activeElement).toBe(input);
+  expect(input.value).toBe('');
+  expect(element(view, 'dialog', HTMLDialogElement).textContent).toContain(second.email);
+  expect(element(view, 'dialog', HTMLDialogElement).textContent).not.toContain(DISABLED.email);
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
 it.each(REASONS)('shows the reason %s as 「%s」 and reloads the list', async (reason, text) => {
   const { view, request } = await deleteWith(
     conflict({ statusCode: 409, error: 'Conflict', message: 'private message', reason }),
@@ -212,6 +260,7 @@ it.each([
   const { view, request } = await deleteWith(conflict(body));
 
   expect(alertText(view)).toBe(GENERIC);
+  expect(request.mock.calls[2]?.[0]).toBe(LIST_URL);
   expect(request).toHaveBeenCalledTimes(3);
 });
 
@@ -243,6 +292,7 @@ it.each([200, 409])(
 
     expect(alertText(view)).toBe(GENERIC);
     expect(view.querySelector('dialog')).toBeNull();
+    expect(request.mock.calls[2]?.[0]).toBe(LIST_URL);
     expect(request).toHaveBeenCalledTimes(3);
   },
 );

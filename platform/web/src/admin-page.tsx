@@ -412,6 +412,8 @@ function AccountView({
         )}
         {selection !== null && (
           <AccountConfirmation
+            // A new target or action remounts the dialog so its input takes the focus again.
+            key={`${selection.account.id}:${selection.action}`}
             selection={selection}
             entry={entry}
             setEntry={setEntry}
