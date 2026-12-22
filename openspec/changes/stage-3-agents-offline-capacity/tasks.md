@@ -5072,7 +5072,7 @@ Governing invariant: 删除成功返回时，该用户标识在 `users`、`platf
   - 审计页对不认识的事件名显示原值，不会整页失败；`account.deleted` 的中文名属于 #822。审计 HTTP 查询只有 `eventType`、`email`、时间和分页，没有按对象标识筛选。
 - 模块与文件：
   - `platform/src/audit/`：`record.ts` 的事件表加 `'account.deleted': []`。新文件（如 `redact.ts`，带同名测试）导出两个函数并经 `index.ts` 导出：`redactEmail(email)` 返回脱敏形式；`redactAuditEmails(database, email)` 把 `actor_email` 等于该邮箱的行和 `target_email` 等于该邮箱的行各自改为脱敏形式（两条 `UPDATE`，各只改自己那一列，精确匹配），返回脱敏形式。后者不自带事务，`database.inTransaction` 为假时直接抛出，文档注释写明只能在账号删除的事务里调用，是审计不可修改的唯一例外。
-  - `platform/src/admin/account-delete.ts`（新，带同名测试）：单一的删除实现和路由。实现是一个不依赖 HTTP 的函数（下称「删除函数」），输入为数据库、`InstanceService`、单飞集合 `pending`、目标用户标识、确认邮箱、操作者授权回调（返回当前仍是可用管理员的 `{id, email}`，不是则抛出，路由映射为 401 或 403；HTTP 实现按会话令牌复查，与 `account-status.ts` 的 `authorize` 相同；36.1 的部署命令传空，表示没有操作者）、来源地址（可空）和当前时间；成功返回被删的用户标识，拒绝时抛带封闭原因的错误。删除函数自己做单飞：第一步把用户标识加入 `pending`，已存在时以 `operation-in-progress` 拒绝，在 `finally` 里移除。路由只做请求体校验和状态码映射。36.1 和 37.1 不得另写删除逻辑；36.1 的内部入口必须拿到同一个集合（届时把集合的创建上移到能同时交给两者的位置）。
+  - `platform/src/admin/account-delete.ts`（新，带同名测试）：单一的删除实现和路由。实现是一个不依赖 HTTP 的函数（下称「删除函数」），输入为数据库、`InstanceService`、单飞集合 `pending`、目标用户标识、确认邮箱、操作者授权回调（返回当前仍是可用管理员的 `{id, email}`，不是则抛出，路由映射为 401 或 403；HTTP 实现按会话令牌复查，与 `account-status.ts` 的 `authorize` 相同；36.1 的部署命令传空，表示没有操作者）、来源地址（可空）和当前时间；成功返回被删的用户标识，拒绝时抛带封闭原因的错误。删除函数自己做单飞：第一步把用户标识加入 `pending`，已存在时以 `operation-in-progress` 拒绝，在 `finally` 里移除。路由只做 `userId` 与请求体校验、缺少 `InstanceService` 时的 503 和状态码映射。36.1 和 37.1 不得另写删除逻辑；36.1 的内部入口必须拿到同一个集合（届时把集合的创建上移到能同时交给两者的位置）。
   - `platform/src/admin/routes.ts`：注册新路由，传入同一个 `pending` 和 `service`。
   - `platform/src/admin/README.md`、`schemas/openapi.json`（只经 `pnpm contract:write`）、`smoke/`。
   - 不改 `platform/src/orchestrator/`。读 `creation_attempts` 和读、删 `instances` 行用 `admin/` 里的 SQL（`instance-actions.ts` 已有直接读 `instances` 的先例）；`orchestrator/index.ts` 已导出可用的读取函数时用它。
@@ -5093,12 +5093,12 @@ Governing invariant: 删除成功返回时，该用户标识在 `users`、`platf
     - `lifecycle-unsettled`、`owner-mismatch`、`container-present`、`network-endpoints`：34.1 的拒绝原因原样透出。
     - `operation-in-progress`：`pending` 里已有该用户（与启用、禁用、重启、重置互斥）。
   - 503：没有 `InstanceService`。500：其他失败（含 34.1 的非拒绝失败和事务失败），固定体，不带内部信息。413、415 照现有路由。
-  - 检查顺序（都在第一个 Docker 请求之前）：`userId` 格式和请求体形状（400）→ 没有 `InstanceService`（503）→ 单飞 → 操作者复查（非空时，401 或 403）→ 目标存在（404）→ 确认邮箱（400）→ `self` → `last-administrator` → `not-disabled` → `instance-active` → `creation-attempt` → `email-unredactable`。操作者复查必须在这里做一次：入口钩子在读请求体之前执行，读完请求体之后操作者可能已被降级或禁用，而下一步的资源移除不可恢复。先查 `self` 再查 `not-disabled`，管理员删除自己（仍可用）得到的是 `self`。
+  - 检查顺序（都在第一个 Docker 请求之前）：`userId` 格式和请求体形状（400）→ 没有 `InstanceService`（503）→ 单飞 → 操作者复查（非空时，401 或 403）→ 目标存在（404）→ 确认邮箱（400）→ `self`（仅操作者非空时；操作者为空时跳过）→ `last-administrator` → `not-disabled` → `instance-active` → `creation-attempt` → `email-unredactable`。操作者复查必须在这里做一次：入口钩子在读请求体之前执行，读完请求体之后操作者可能已被降级或禁用，而下一步的资源移除不可恢复。先查 `self` 再查 `not-disabled`，管理员删除自己（仍可用）得到的是 `self`。
 - 删除函数的步骤：
-  1. 单飞，然后上述前提检查（含操作者复查；一次事务内的读取，结果只用来尽早拒绝）。
+  1. 单飞，然后从「操作者复查」起的前提检查（一次事务内的读取，结果只用来尽早拒绝）。`userId` 格式和请求体形状的 400、没有 `InstanceService` 的 503 由路由在调用删除函数之前给出，不占单飞。
   2. `await service.removeUserResources(userId)`。`UserResourcesRefusedError` 映射为 409 和它的 `reason`；其他错误原样失败（路由给 500），不进入第 3 步。
   3. 一个 SQLite 事务（`.immediate()`，照 `account-status.ts`，避免先读后写的事务在并发写入时得到 `SQLITE_BUSY`）：
-     - 重查：操作者授权回调（非空时）再调一次；目标仍存在、邮箱仍等于确认邮箱、仍为已禁用；`self`、`last-administrator`；实例行仍满足前提；仍没有创建记录。任一不满足则不提交，以对应的状态码或原因失败（已移除的资源不恢复，之后可以重试）。
+     - 重查：操作者授权回调（非空时）再调一次；目标仍存在、邮箱仍等于确认邮箱、仍为已禁用；`self`（仅操作者非空时）、`last-administrator`（总是检查）；实例行仍满足前提；仍没有创建记录。任一不满足则不提交，以对应的状态码或原因失败（已移除的资源不恢复，之后可以重试）。
      - 删除：`deleteUserSessions`、该用户的 `instances` 行、`deleteProfilePackages`、`users` 行（按这个顺序，外键要求账号行最后删）。创建记录不发 `DELETE`：重查已确认没有行，而这张表有行即未结清；万一有行，外键会让事务失败。
      - 审计：`redactAuditEmails(database, 账号邮箱)`；然后 `recordAuditEvent` 写 `account.deleted`，`actorEmail` 为操作者邮箱（操作者为空时不带），`targetEmail` 为脱敏形式，`target` 为用户标识，`sourceAddress` 照其他管理操作，细节为空对象。
      - 任何一步抛出则整个事务回滚。
