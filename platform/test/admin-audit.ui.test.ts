@@ -1,5 +1,9 @@
 import { expect, test, type Page, type Response } from '@playwright/test';
-import { PROFILE_INCOMPATIBLE, recordAuditEvent } from '../src/audit/index.ts';
+import {
+  PROFILE_INCOMPATIBLE,
+  PROFILE_UNRECOGNIZED,
+  recordAuditEvent,
+} from '../src/audit/index.ts';
 import {
   expectNoBrowserStorage,
   expectNoScriptVisibleCookie,
@@ -71,6 +75,68 @@ test('administrator opens the built audit page and sees a real stored event', as
     await expectNoBrowserStorage(page);
     await expectNoScriptVisibleCookie(page);
     await screenshot('admin-audit-entry');
+    expectHealthy([]);
+  });
+});
+
+test('administrator sees the real unrecognized profile code and both sync outcomes as fixed text', async ({
+  page,
+  playwright,
+}, testInfo) => {
+  await withAdminUi(playwright, page, async ({ baseUrl, database, target }) => {
+    const rows = [
+      {
+        owned: 'audit-unrecognized-failure',
+        type: 'instance.start-failed',
+        details: { code: PROFILE_UNRECOGNIZED },
+        event: '实例启动失败',
+        detail: 'profile 结构无法识别',
+      },
+      {
+        owned: 'audit-sync-replaced',
+        type: 'instance.profile-synced',
+        details: { package: 'office-agents', outcome: 'replaced' },
+        event: '同步预装包',
+        detail: 'office-agents 已替换',
+      },
+      {
+        owned: 'audit-sync-skipped',
+        type: 'instance.profile-synced',
+        details: { package: 'dsh-better-sidebar', outcome: 'skipped' },
+        event: '同步预装包',
+        detail: 'dsh-better-sidebar 已跳过',
+      },
+    ];
+    for (const [index, { owned, type, details }] of rows.entries())
+      recordAuditEvent(database, {
+        type,
+        createdAt: 1_900_000_000_000 + index,
+        targetEmail: target.email,
+        target: owned,
+        details,
+      });
+    const before = readAuditSnapshot(database);
+    const { url, actionResponses, otherMutations, screenshot, expectHealthy } = observeAuditUi(
+      page,
+      testInfo,
+      baseUrl,
+    );
+
+    const entry = await page.goto(`${baseUrl}/_platform/admin/audit`, {
+      waitUntil: 'networkidle',
+    });
+
+    expect(entry?.status()).toBe(200);
+    for (const { owned, event, detail } of rows) {
+      const row = page.getByRole('row').filter({ hasText: owned });
+      await expect(row.locator('td').nth(1)).toHaveText(event);
+      await expect(row.locator('td').last()).toHaveText(detail);
+    }
+    await expect(page.locator('body')).not.toContainText(PROFILE_UNRECOGNIZED);
+    expect(actionResponses).toEqual([{ url, status: 200 }]);
+    expect(otherMutations).toEqual([]);
+    expectAuditUnchanged(database, before);
+    await screenshot('admin-audit-profile-details');
     expectHealthy([]);
   });
 });

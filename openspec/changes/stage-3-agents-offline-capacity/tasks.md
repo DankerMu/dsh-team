@@ -3961,7 +3961,7 @@ Minimal mergeable slice: atomic - 写入、投影和枚举同一 PR，否则查�
 
 Fixture (22.1, #818): fixture level expanded（扩大封闭审计事件、HTTP 细节和实例列表的公开枚举）。
 
-Risk packs: selected - 封闭写入边界（未知事件、非法细节不落行、不回显输入）；公开 HTTP 契约（`schemas/openapi.json` 的两个枚举和 details 的两个新字段）；存量数据的读取（目录变化后旧的 `package` 仍可读；非法存量细节安全 500）；下游调用方（23.1 写入事件和失败码并让 `lastErrorCode()` 认识新码、24.1 显示；实例页和审计页今天遇到未知失败码会整页失败，所以 23.1 不得先于 24.1 里接受 `profile-unrecognized` 的那部分合入，已记在 #819 和 #822）。not selected - 关键路径（本任务不改 `platform/src/orchestrator/`，见「边界」）；数据库迁移（不改表）；写入方（23.1 才写 `instance.profile-synced` 和 `profile-unrecognized` 行）；页面显示（24.1）；`account.deleted`（35.1）；真实模型。
+Risk packs: selected - 封闭写入边界（未知事件、非法细节不落行、不回显输入）；公开 HTTP 契约（`schemas/openapi.json` 的两个枚举和 details 的两个新字段）；存量数据的读取（目录变化后旧的 `package` 仍可读；非法存量细节安全 500）；下游调用方（23.1 写入事件和失败码并让 `lastErrorCode()` 认识新码、24.1 显示；实例页和审计页今天遇到未知失败码会整页失败，所以 23.1 不得先于 24.1 里接受 `profile-unrecognized` 的那部分合入，已记在 #819 和 #822，后来拆成 #1000）。not selected - 关键路径（本任务不改 `platform/src/orchestrator/`，见「边界」）；数据库迁移（不改表）；写入方（23.1 才写 `instance.profile-synced` 和 `profile-unrecognized` 行）；页面显示（24.1）；`account.deleted`（35.1）；真实模型。
 
 - 事实（只读核对）：
   - 写入：`platform/src/audit/record.ts` 的 `EVENT_DETAIL_FIELDS` 是封闭事件表，每个事件列出允许的细节字段（`DetailField`：名字、是否必填、校验函数、缺失时的错误）；`projectDetails` 只拷贝校验过的字符串。带细节的事件现有三个：`instance.stopped`（`reason` 必填）、`instance.start-failed`（`code` 可选）、`instance.agent-default-cleared`（`agent` 必填，按当前 Agent 清单校验）。`PROFILE_INCOMPATIBLE` 是唯一的失败码，`validateFailureCode` 只接受它。`record.ts` 已经导入 `plugin-catalog`，所以按插件目录校验不新增依赖边。
@@ -4008,7 +4008,7 @@ Review focus (22.1): `profile-unrecognized` 只定义一次并被各处引用；
 
 ## 23. 同步助手与启动接线（`platform/src/orchestrator/`，关键路径）
 
-依赖：第 7、8、10 组（十个预设）、第 20–22 组。
+依赖：第 7、8、10 组（十个预设）、第 20–22 组，以及第 24 组里先于本组的页面部分（#1000）：实例页和审计页必须先接受 `profile-unrecognized`，本组才能写出这个码。
 
 - [ ] 23.1 在 `managed-composition` 家目录助手里读组合之前计算每个预装包的封闭结果，按 20.1 的决定替换：替换前在 SQLite 写入待完成记录，替换完成后更新放下记录并清除待完成；形状无法识别或重试仍失败时以 `profile-unrecognized` 失败并按 `profile-incompatible` 的同一事务写行和审计；「重置配置」成功后删除该用户的全部同步记录（`profile-restore.ts` 调 19.1 的删除函数）；验证：`start-profile-incompatible.test.ts` 同级的单元测试覆盖失败码路径，`instance-config-reset` 集成用例断言记录被删、其他表不变
 - [ ] 23.2 Docker 用例「老卷升级」：测试夹具 `platform/test/fixtures/office-agents-stage2.tar` 由 `git archive 985c0476 plugins/office-agents` 生成并提交（测试核对其 sha256，生成命令写进 `platform/test/README.md`；车道的 `git archive` 树里没有历史，不能在运行时取旧版本）；夹具用当前镜像初始化员工卷后，以测试自有的一次性容器把卷中 `@dsh-team/office-agents` 换成该归档的内容（版本同为 0.3.0），并清空该用户的同步记录；启动后自动得到十个预设，文件、Session、自装 bundle、插件开关不变，审计一条 `replaced`；记录同步阶段耗时作为证据；验证：giap-vps `pnpm test:docker <用例>`
@@ -4020,12 +4020,44 @@ Minimal mergeable slice: 23.1–23.2 同一 PR（替换、失败码和老卷证�
 
 ## 24. 实例页与审计页显示新细节（`platform/web/`）
 
-依赖：第 22、35 组（被删除账号的审计事件由第 35 组写入）；个人默认清除的显示另成一个后续切片，依赖第 15 组和本组，第 15 组暂停时随之暂停。
+依赖：第 22、35 组（被删除账号的审计事件由第 35 组写入）；个人默认清除的显示另成一个后续切片（#854），依赖第 15 组和本组；第 15 组已合入（#807）。
+
+合入顺序（22.1 的 fixture 审查发现）：两个页面今天遇到不认识的启动失败码会整页加载失败，所以 24.1 里只依赖第 22 组的显示拆成 #1000，先于第 23 组合入；其余部分（`account.deleted` 的名称和脱敏邮箱场景、实例页新提示的真实数据浏览器场景）留在 #822，在第 23、35 组之后。
 
 - [ ] 24.1 实例页对 `profile-unrecognized` 显示固定提示；审计页细节显示「profile 结构无法识别」、预装包同步的包和结果、个人默认清除的 Agent（第 15 组已合入时）、被删除账号的脱敏邮箱原样显示；DOM 单元测试；验证：`pnpm test`，`pnpm test:ui` 相应场景零控制台错误并截图
 
 Suggested fixture level: compact - 沿用既有实例页和审计页的显示方式，数据已由第 15、22 组交付
 Minimal mergeable slice: atomic - 显示和它的浏览器场景同一 PR
+
+Fixture (24.1 先于 23.1 的部分, #1000): fixture level compact（沿用两个页面现有的显示方式，数据已由 22.1 交付）。
+
+Risk packs: selected - 浏览器端封闭值校验（页面对接口回应逐项校验，遇到不认识的值整页失败，这一点必须保持）；显示文字固定（不取自错误日志或接口文本）。not selected - 后端（不改 `platform/src/` 的任何文件）；关键路径；真实模型；`account.deleted`（#822）；个人默认清除的细节显示（#854）。
+
+- 事实（只读核对）：
+  - 实例页 `platform/web/src/instance-page.tsx`：`validError` 只接受 `lastErrorCode` 为 `null` 或 `profile-incompatible`，其他值使整个列表判为无效（「加载失败」）；`lastErrorCode === PROFILE_INCOMPATIBLE` 的行在「重置配置」按钮后显示 `<p className="instance-hint">` 固定提示。浏览器代码不能导入后端，失败码在页面里是字面量。
+  - 审计页 `platform/web/src/audit-page.tsx`：`validDetails` 用 `closedField` 校验 `reason` 和 `code`，未知的 `code` 使整页「加载失败」；`detailText` 先看 `reason` 再看 `code`，否则「—」；`{package, outcome}` 和 `{agent}` 今天都显示「—」。`EVENT_NAMES` 同时是筛选下拉的选项表，已有 `agent-catalog.updated`。
+  - 后端在 22.1 之后：审计查询可能返回 `details.code = profile-unrecognized` 和成对的 `details.package`、`details.outcome`；实例列表的 `lastErrorCode` 在 23.1 之前不会是新码（`lastErrorCode()` 还不认识它），所以实例页的新提示在本任务里无法用真实数据在浏览器里出现。
+  - 规格：`specs/admin-console/spec.md` 场景「无法识别的 profile 提示重置配置」和「后台审计页」要求里的细节显示。
+- 实例页：
+  - 新失败码字面量 `profile-unrecognized`；`lastErrorCode` 的类型和 `validError` 接受两个码和 `null`，其他值照旧使列表无效。
+  - 新码的行在「重置配置」按钮旁显示固定提示「该用户的 DSH 配置结构无法识别，需要执行“重置配置”」，位置和元素与现有提示相同；`profile-incompatible` 的提示不变。每行至多一条提示，文字只由失败码决定，不取自 `lastError`。
+- 审计页：
+  - 失败码名称表加 `profile-unrecognized` →「profile 结构无法识别」。
+  - 同步细节：`package` 和 `outcome` 要么都在要么都不在；`package` 必须是字符串，`outcome` 必须是 `replaced` 或 `skipped`（用 `closedField` 的写法，不认原型上的键）。只有一半、`package` 不是字符串、`outcome` 是其他值时，整页「加载失败」，与未知 `code` 的处理一致。
+  - 细节文字：成对时显示「`<package>` 已替换」或「`<package>` 已跳过」（包标识和结果之间一个空格，如「office-agents 已替换」）；先后顺序为 `reason`、`code`、同步细节、「—」。`{agent}` 的行仍显示「—」（#854）。
+  - `EVENT_NAMES` 加 `instance.profile-synced` →「同步预装包」、`instance.agent-default-cleared` →「清除个人默认 Agent」，筛选下拉随之多两项；不加 `account.deleted`。
+- DOM 单元测试（先红后绿，扩展现有用例）：
+  - `platform/web/src/instance-page.test.tsx`：新码的行在「重置配置」按钮的下一个兄弟元素里恰为新提示，该行恰有一个 `.instance-hint` 且文字不含旧提示；同一列表里 `profile-incompatible` 的行恰为旧提示、不含新提示；两条提示在整页各出现一次；无码的行没有提示。新码行的 `lastError` 首行不是失败码（如 `安全日志：启动失败`），证明提示只由 `lastErrorCode` 决定；另有一行 `status: 'stopped'`、`lastErrorCode: null`、`lastError` 首行为 `profile-unrecognized`，该行没有提示。「拒绝畸形列表」的参数化表保留 `other-code` 和数组两行，再加 `['profile-unrecognized']` 和 `lastErrorCode: 'constructor'`（不认原型键）。
+  - `platform/web/src/audit-page.test.tsx`：`{code:'profile-unrecognized'}` 显示「profile 结构无法识别」且页面文字不含 `profile-unrecognized`；`{package:'office-agents',outcome:'replaced'}` 显示「office-agents 已替换」，`{package:'dsh-better-sidebar',outcome:'skipped'}` 显示「dsh-better-sidebar 已跳过」，`{agent:'office-slides'}` 显示「—」。「拒绝畸形 DTO」的表保留 `other-code`，再加：只有 `package`；只有 `outcome`；`{package:'office-agents', outcome:'removed'}`；`{package:'office-agents', outcome:'constructor'}`；`{package:42, outcome:'replaced'}`（后三行另一半合法，证明值本身被校验）。筛选下拉的名称用例加上面两个新事件。
+- 浏览器场景（`platform/test/admin-audit.ui.test.ts`，照「administrator opens the built audit page and sees a real stored event」的写法，数据经 `recordAuditEvent` 真实写入）：一条 `instance.start-failed` `{code: PROFILE_UNRECOGNIZED}`、一条 `instance.profile-synced` `replaced`、一条 `skipped`；页面三行的细节列分别恰为「profile 结构无法识别」「office-agents 已替换」「dsh-better-sidebar 已跳过」，同步行的事件名为「同步预装包」，页面文字不含 `profile-unrecognized`；每行用各自不同的 `target` 定位，不按细节文字筛选；只有一次列表读取、没有变更请求、审计不变；截图；`expectHealthy([])`（零控制台错误）。
+- 本任务不做、并在 PR「未测试」里写明：实例页新提示的浏览器场景（真实接口在 23.1 之前不返回新码；不为它替换接口回应，留给 #822）；规格「新事件的细节显示」的合并场景（三行同页，需要 `account.deleted`，由最后合入的 #854 负责）。
+- 必须保持：两个页面对仍然未知的失败码、畸形细节照旧整页失败；现有提示、现有细节名称、分页、筛选、权限和重试行为不变；不新增请求。
+- 文档：`platform/web/README.md` 的 Evidence required 一段若列举审计页细节的浏览器证据，补上新失败码和同步细节；没有对应句子时不改。
+- 证据：`pnpm check` 退出 0；`pnpm test:ui` 退出 0 并给出新场景的截图路径；`pnpm lint:pr origin/main HEAD` 退出 0；新用例先红的输出。编排方在经审查的最终 SHA 上跑 `pnpm lane:vps` 并 `lane:vps:post`。
+- 改动行数：按 `scripts/pr-diff-lines.sh` 计 400 行以内（含本 fixture）；超过时实现方报告计数。
+- 边界：只改 `platform/web/src/instance-page.tsx`、`audit-page.tsx` 及各自的测试、`platform/test/admin-audit.ui.test.ts`，必要时 `platform/web/README.md`。
+
+Review focus (24.1 先于 23.1 的部分): 两个页面接受新码的同时，对其他未知值仍然整页失败；提示和细节文字是固定中文，不显示失败码原文或 `lastError`；同步细节成对校验，不认原型键；`{agent}` 行仍是「—」；浏览器场景用真实写入的行，没有替换接口回应；没有加入 `account.deleted` 或后端改动。
 
 ## 25. 升级说明：预装包自动同步（`docs/`、模块 README）
 

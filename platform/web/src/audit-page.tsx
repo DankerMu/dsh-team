@@ -28,6 +28,8 @@ const EVENT_NAMES: Record<string, string> = {
   'instance.ready': '实例就绪',
   'instance.stopped': '停止实例',
   'instance.start-failed': '实例启动失败',
+  'instance.profile-synced': '同步预装包',
+  'instance.agent-default-cleared': '清除个人默认 Agent',
 };
 const STOP_NAMES: Record<string, string> = {
   idle: '空闲',
@@ -35,10 +37,12 @@ const STOP_NAMES: Record<string, string> = {
   disabled: '禁用',
   error: '出错',
 };
-// Browser code cannot import the backend; the closed start-failure code is a literal here.
+// Browser code cannot import the backend; the closed start-failure codes are literals here.
 const FAILURE_CODE_NAMES: Record<string, string> = {
   'profile-incompatible': '旧版 profile 不兼容',
+  'profile-unrecognized': 'profile 结构无法识别',
 };
+const SYNC_OUTCOME_NAMES: Record<string, string> = { replaced: '已替换', skipped: '已跳过' };
 interface AuditItem {
   id: number;
   createdAt: number;
@@ -47,7 +51,7 @@ interface AuditItem {
   targetEmail: string | null;
   target: string | null;
   sourceAddress: string | null;
-  details: { reason?: string; code?: string };
+  details: { reason?: string; code?: string; package?: string; outcome?: string };
 }
 interface Filters {
   eventType: string;
@@ -129,12 +133,24 @@ function validDetails(value: unknown): value is AuditItem['details'] {
     value !== null &&
     !Array.isArray(value) &&
     closedField(value, 'reason', STOP_NAMES) &&
-    closedField(value, 'code', FAILURE_CODE_NAMES)
+    closedField(value, 'code', FAILURE_CODE_NAMES) &&
+    validSync(value)
   );
 }
-function detailText({ reason, code }: AuditItem['details']): string {
+// A profile sync names its package and outcome together, or neither.
+function validSync(value: object): boolean {
+  if (!('package' in value)) return !('outcome' in value);
+  return (
+    typeof value.package === 'string' &&
+    'outcome' in value &&
+    closedField(value, 'outcome', SYNC_OUTCOME_NAMES)
+  );
+}
+function detailText({ reason, code, package: name, outcome }: AuditItem['details']): string {
   if (reason !== undefined) return presentation(STOP_NAMES, reason);
-  return code === undefined ? '—' : presentation(FAILURE_CODE_NAMES, code);
+  if (code !== undefined) return presentation(FAILURE_CODE_NAMES, code);
+  if (name === undefined || outcome === undefined) return '—';
+  return `${name} ${presentation(SYNC_OUTCOME_NAMES, outcome)}`;
 }
 function validItem(value: unknown): value is AuditItem {
   if (typeof value !== 'object' || value === null) return false;
