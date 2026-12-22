@@ -126,6 +126,7 @@ const EVENT_DETAIL_FIELDS: Record<string, readonly DetailField[]> = {
   'password.changed': [],
   'account.disabled': [],
   'account.enabled': [],
+  'account.deleted': [],
   'password.reset': [],
   'admin.created': [],
   'admin.promoted': [],
