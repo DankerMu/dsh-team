@@ -5071,8 +5071,8 @@ Governing invariant: 删除成功返回时，该用户标识在 `users`、`platf
   - 实例状态：没有行即「未创建」；`isTerminalInstance` 的判据是 `(status 为 stopped 或 error) 且 container_id 为空`。
   - 审计页对不认识的事件名显示原值，不会整页失败；`account.deleted` 的中文名属于 #822。审计 HTTP 查询只有 `eventType`、`email`、时间和分页，没有按对象标识筛选。
 - 模块与文件：
-  - `platform/src/audit/`：`record.ts` 的事件表加 `'account.deleted': []`。新文件（如 `redact.ts`，带同名测试）导出两个函数并经 `index.ts` 导出：`redactEmail(email)` 返回脱敏形式；`redactAuditEmails(database, email)` 把 `actor_email` 等于该邮箱的行和 `target_email` 等于该邮箱的行各自改为脱敏形式（两条 `UPDATE`，各只改自己那一列，精确匹配），返回脱敏形式。后者不自带事务，文档注释写明只能在账号删除的事务里调用，是审计不可修改的唯一例外。
-  - `platform/src/admin/account-delete.ts`（新，带同名测试）：单一的删除实现和路由。实现是一个不依赖 HTTP 的函数（下称「删除函数」），输入为数据库、`InstanceService`、目标用户标识、确认邮箱、操作者（`{id, email}` 或空，空是给 36.1 的部署命令用的）、来源地址（可空）和当前时间；成功返回被删的用户标识，拒绝时抛带封闭原因的错误。路由只做请求体校验、状态码映射和单飞。36.1 和 37.1 不得另写删除逻辑。
+  - `platform/src/audit/`：`record.ts` 的事件表加 `'account.deleted': []`。新文件（如 `redact.ts`，带同名测试）导出两个函数并经 `index.ts` 导出：`redactEmail(email)` 返回脱敏形式；`redactAuditEmails(database, email)` 把 `actor_email` 等于该邮箱的行和 `target_email` 等于该邮箱的行各自改为脱敏形式（两条 `UPDATE`，各只改自己那一列，精确匹配），返回脱敏形式。后者不自带事务，`database.inTransaction` 为假时直接抛出，文档注释写明只能在账号删除的事务里调用，是审计不可修改的唯一例外。
+  - `platform/src/admin/account-delete.ts`（新，带同名测试）：单一的删除实现和路由。实现是一个不依赖 HTTP 的函数（下称「删除函数」），输入为数据库、`InstanceService`、单飞集合 `pending`、目标用户标识、确认邮箱、操作者授权回调（返回当前仍是可用管理员的 `{id, email}`，不是则抛出，路由映射为 401 或 403；HTTP 实现按会话令牌复查，与 `account-status.ts` 的 `authorize` 相同；36.1 的部署命令传空，表示没有操作者）、来源地址（可空）和当前时间；成功返回被删的用户标识，拒绝时抛带封闭原因的错误。删除函数自己做单飞：第一步把用户标识加入 `pending`，已存在时以 `operation-in-progress` 拒绝，在 `finally` 里移除。路由只做请求体校验和状态码映射。36.1 和 37.1 不得另写删除逻辑；36.1 的内部入口必须拿到同一个集合（届时把集合的创建上移到能同时交给两者的位置）。
   - `platform/src/admin/routes.ts`：注册新路由，传入同一个 `pending` 和 `service`。
   - `platform/src/admin/README.md`、`schemas/openapi.json`（只经 `pnpm contract:write`）、`smoke/`。
   - 不改 `platform/src/orchestrator/`。读 `creation_attempts` 和读、删 `instances` 行用 `admin/` 里的 SQL（`instance-actions.ts` 已有直接读 `instances` 的先例）；`orchestrator/index.ts` 已导出可用的读取函数时用它。
@@ -5083,36 +5083,37 @@ Governing invariant: 删除成功返回时，该用户标识在 `users`、`platf
   - 401 未登录、403 员工：由 `/admin/*` 的现有钩子给出；事务内再复查操作者仍是可用的管理员（照 `account-status.ts` 的 `authorize`），不是则 401 或 403。
   - 404：目标用户标识不存在。
   - 400：规范化后的确认邮箱不等于该账号的邮箱（与请求体形状错误同一个固定 400 体）。
-  - 409：前提不满足，响应体在固定的 `{statusCode, error, message}` 之外带必填的 `reason`，取值封闭，每个取值一条固定的英文 `message`：
+  - 409：前提不满足，响应体在固定的 `{statusCode, error, message}` 之外带必填的 `reason`，取值封闭，每个取值一条固定的英文 `message`。409 的响应 schema 是 `ERROR_SCHEMA` 的三个字段加必填的 `reason` 枚举，`additionalProperties: false`；不得复用 `ERROR_SCHEMA`，否则序列化会把 `reason` 丢掉：
     - `self`：目标是操作者自己。
     - `last-administrator`：目标是管理员角色，且没有另一个管理员角色的账号（按 `role='admin'` 计，不论是否可用；这是规格「最后一个管理员角色的账号」的字面口径，与禁用路由按「可用管理员」计不同，写进注释）。
     - `not-disabled`：目标仍可用。
-    - `instance-active`：实例行存在且不满足 `isTerminalInstance` 的判据（启动中、运行中、出错而仍有容器、已停止却仍有容器）。
+    - `instance-active`：实例行存在且不满足 `status IN ('stopped','error') AND container_id IS NULL`（启动中、运行中、出错而仍有容器、已停止却仍有容器）。这个判据写在 `admin/` 的 SQL 里，注释指向 `platform/src/orchestrator/identity.ts` 的 `isTerminalInstance`：它没有经 `index.ts` 导出，而本任务不改关键路径，所以是有意的一行重复。34.1 只按 Docker 标签查容器、不看实例行，这项检查不多余。
     - `creation-attempt`：存在创建记录（删除函数自己查到，或 34.1 以此拒绝）。
-    - `email-unredactable`：脱敏形式超过 254 个码点（只可能发生在本地部分一两个码点、整体接近上限的邮箱上；审计写入会拒绝它，所以在任何删除之前拒绝。这样的账号目前删不掉，写进 README 的已知限制）。
+    - `email-unredactable`：脱敏形式超过 254 个码点（只可能发生在本地部分不超过三个码点且域名不少于 250 个码点的邮箱上；审计写入会拒绝它，所以在任何删除之前拒绝。这样的账号目前删不掉，写进 README 的已知限制）。
     - `lifecycle-unsettled`、`owner-mismatch`、`container-present`、`network-endpoints`：34.1 的拒绝原因原样透出。
     - `operation-in-progress`：`pending` 里已有该用户（与启用、禁用、重启、重置互斥）。
   - 503：没有 `InstanceService`。500：其他失败（含 34.1 的非拒绝失败和事务失败），固定体，不带内部信息。413、415 照现有路由。
-  - 检查顺序（都在第一个 Docker 请求之前）：请求体形状 → 单飞 → 目标存在（404）→ 确认邮箱（400）→ `self` → `last-administrator` → `not-disabled` → `instance-active` → `creation-attempt` → `email-unredactable`。先查 `self` 再查 `not-disabled`，管理员删除自己（仍可用）得到的是 `self`。
+  - 检查顺序（都在第一个 Docker 请求之前）：`userId` 格式和请求体形状（400）→ 没有 `InstanceService`（503）→ 单飞 → 操作者复查（非空时，401 或 403）→ 目标存在（404）→ 确认邮箱（400）→ `self` → `last-administrator` → `not-disabled` → `instance-active` → `creation-attempt` → `email-unredactable`。操作者复查必须在这里做一次：入口钩子在读请求体之前执行，读完请求体之后操作者可能已被降级或禁用，而下一步的资源移除不可恢复。先查 `self` 再查 `not-disabled`，管理员删除自己（仍可用）得到的是 `self`。
 - 删除函数的步骤：
-  1. 上述前提检查（一次只读事务或一组读取，结果只用来尽早拒绝）。
+  1. 单飞，然后上述前提检查（含操作者复查；一次事务内的读取，结果只用来尽早拒绝）。
   2. `await service.removeUserResources(userId)`。`UserResourcesRefusedError` 映射为 409 和它的 `reason`；其他错误原样失败（路由给 500），不进入第 3 步。
-  3. 一个 SQLite 事务：
-     - 重查：操作者（非空时）仍是可用的管理员；目标仍存在、邮箱仍等于确认邮箱、仍为已禁用；`self`、`last-administrator`；实例行仍满足前提；仍没有创建记录。任一不满足则不提交，以对应的状态码或原因失败（已移除的资源不恢复，之后可以重试）。
+  3. 一个 SQLite 事务（`.immediate()`，照 `account-status.ts`，避免先读后写的事务在并发写入时得到 `SQLITE_BUSY`）：
+     - 重查：操作者授权回调（非空时）再调一次；目标仍存在、邮箱仍等于确认邮箱、仍为已禁用；`self`、`last-administrator`；实例行仍满足前提；仍没有创建记录。任一不满足则不提交，以对应的状态码或原因失败（已移除的资源不恢复，之后可以重试）。
      - 删除：`deleteUserSessions`、该用户的 `instances` 行、`deleteProfilePackages`、`users` 行（按这个顺序，外键要求账号行最后删）。创建记录不发 `DELETE`：重查已确认没有行，而这张表有行即未结清；万一有行，外键会让事务失败。
      - 审计：`redactAuditEmails(database, 账号邮箱)`；然后 `recordAuditEvent` 写 `account.deleted`，`actorEmail` 为操作者邮箱（操作者为空时不带），`targetEmail` 为脱敏形式，`target` 为用户标识，`sourceAddress` 照其他管理操作，细节为空对象。
      - 任何一步抛出则整个事务回滚。
-  4. 单飞集合在 `finally` 里释放。
+  4. 删除函数在 `finally` 里把用户标识移出单飞集合。
 - 时序说明（写进 README）：第 2 步成功到第 3 步提交之间，能阻止卷被重建的只有「账号已禁用」（启动拒绝非可用账号），而启用路由被同一个单飞集合挡住；第 3 步仍然重查。第 3 步失败时账号仍在、卷已不在，再次删除会跳过已不存在的资源并完成。
 - 不做：页面和事件中文名（37.1、#822）；部署命令和它的内部入口（36.1，届时调用同一个删除函数，操作者为空）；按对象标识筛选审计；让 `email-unredactable` 的账号可删；改 `platform/src/orchestrator/`。
 - 测试：
-  - `platform/src/audit/`：`redactEmail` 的例子（多码点、单码点本地部分、首个码点是代理对的字符如 emoji 或扩展区汉字、脱敏形式再脱敏不变）；`redactAuditEmails` 只改等于该邮箱的两列，同一行的时间、事件、`target`、来源地址、细节和另一列不变，其他账号的行逐字段不变（含大小写不同或只是前缀相同的邮箱），行数不变；`account.deleted` 细节为空对象、带任何细节字段时写入失败。
-  - `platform/src/admin/account-delete.test.ts`（照 `account-status.test.ts` 的样式，替身 `InstanceService`）：每个 409 原因各一例，且每例之后 `users`、`platform_sessions`、`instances`、`profile_packages`、`audit_events` 逐行相同、`removeUserResources` 没有被调用（34.1 透出的四个原因和 `creation-attempt` 的 34.1 来源除外：被调用一次，数据库不变）；`last-administrator` 和操作者为空的路径直接调删除函数；请求体的每种 400；确认邮箱不符的 400；404；503；34.1 非拒绝失败得到 500 且数据库不变、之后重试成功；事务中途失败（例如让 `recordAuditEvent` 或某条删除抛出）时全部回滚、账号仍为已禁用、之后重试成功且 `removeUserResources` 第二次仍被调用；第 2 步期间账号被改回可用（替身在 `removeUserResources` 里改库）时第 3 步以 `not-disabled` 失败、什么都不提交；成功路径逐表断言行已删除、别的用户的行不变、审计恰好多一条 `account.deleted` 且字段正确、旧行的两个邮箱列已脱敏；`error` 且没有容器的实例（最近错误为 `profile-unrecognized`）可以删除；没有实例行的账号可以删除；带同步记录（含待完成记录）的账号可以删除。
-  - 真实 TCP 集成测试 `platform/test/admin-account-delete.integration.test.ts`（照 `admin-account-status.integration.test.ts`）：401（未登录）、403（员工）、400、404、409（至少 `not-disabled` 和 `self`）、200；成功后账号列表不再有该员工、另一个员工的行和假 Docker 里的卷与网络不变、被删员工的卷和网络已删除（假 Docker 守护进程需要应答卷和网络的读取与删除时在测试夹具里补上，不为此改生产代码）；同一邮箱重新注册得到不同的用户标识；审计查询按原邮箱只返回新账号的记录（没有 `target` 为旧用户标识的行），不带邮箱筛选时旧用户标识的行仍在且邮箱为脱敏形式，`account.deleted` 的操作者为该管理员、细节为空对象；缺 `Origin` 的请求被现有钩子拒绝。
+  - `platform/src/audit/`：`redactEmail` 的例子（多码点、单码点本地部分、首个码点是代理对的字符如 emoji 或扩展区汉字、脱敏形式再脱敏不变）；`redactAuditEmails` 只改等于该邮箱的两列，同一行的时间、事件、`target`、来源地址、细节和另一列不变，其他账号的行逐字段不变（含大小写不同或只是前缀相同的邮箱），行数不变；`account.deleted` 不带细节和带任意细节字段（含 `password`、嵌套对象）时都只保存 `{}`（规格「细节先投影再序列化」，与其他没有细节字段的事件相同）；把 `account.deleted` 加入 `record.test.ts` 的封闭事件清单（规格的二十九种事件）；`redactAuditEmails` 在事务之外调用时抛出。
+  - `platform/src/admin/account-delete.test.ts`（照 `account-status.test.ts` 的样式，替身 `InstanceService`）：每个 409 原因各一例，且每例之后 `users`、`platform_sessions`、`instances`、`profile_packages`、`audit_events` 逐行相同、`removeUserResources` 没有被调用（34.1 透出的四个原因和 `creation-attempt` 的 34.1 来源除外：被调用一次，数据库不变）；`last-administrator` 和操作者为空的路径直接调删除函数（HTTP 上操作者自己就是另一个管理员角色的账号，这个原因不可达）：操作者为空、目标是已禁用的管理员、唯一的另一个管理员也已禁用时删除成功（证明按 `role='admin'` 计），没有另一个管理员角色的账号时以 `last-administrator` 拒绝；操作者复查在资源移除之前生效：授权回调抛出时 `removeUserResources` 没有被调用；请求体的每种 400；确认邮箱不符的 400；404；503；34.1 非拒绝失败得到 500 且数据库不变、之后重试成功；事务中途失败（例如让 `recordAuditEvent` 或某条删除抛出）时全部回滚、账号仍为已禁用、之后重试成功且 `removeUserResources` 第二次仍被调用；第 2 步期间账号被改回可用（替身在 `removeUserResources` 里改库）时第 3 步以 `not-disabled` 失败、什么都不提交；成功路径逐表断言行已删除、别的用户的行不变、审计恰好多一条 `account.deleted` 且字段正确、旧行的两个邮箱列已脱敏；`error` 且没有容器的实例（最近错误为 `profile-unrecognized`）可以删除；没有实例行的账号可以删除；带同步记录（含待完成记录）的账号可以删除。
+  - 真实 TCP 集成测试 `platform/test/admin-account-delete.integration.test.ts`（照 `admin-account-status.integration.test.ts`）：401（未登录）、403（员工）、400、404、409（至少 `not-disabled` 和 `self`）、200；成功后账号列表不再有该员工、另一个员工的行和假 Docker 里的卷与网络不变、被删员工的卷和网络已删除（假 Docker 守护进程需要应答卷和网络的读取与删除时在测试夹具里补上，不为此改生产代码）；同一邮箱重新注册得到不同的用户标识（卷名由用户标识派生，新标识必然对应新卷，这是规格「全新的空卷」的结构性证明，不另跑 Docker 用例）；审计查询按原邮箱只返回新账号的记录（没有 `target` 为旧用户标识的行），不带邮箱筛选时旧用户标识的行仍在且邮箱为脱敏形式，`account.deleted` 的操作者为该管理员、细节为空对象；缺 `Origin` 的请求被现有钩子拒绝。
   - `smoke/`：新的 hurl 文件（或并入现有管理接口文件），未登录的 `DELETE` 返回 401（现有 smoke 只覆盖未登录路径）。
   - 契约：`pnpm contract:write` 后 `schemas/openapi.json` 含新路由的 200 和 409（带 `reason` 枚举）；加一条契约断言（照 22.1 的做法）核对枚举与实现的原因集合一致。
 - 必须保持：账号状态路由、实例操作路由的行为和它们的单飞；审计写入的其他事件和 254 码点边界；审计查询；注册；`platform/src/orchestrator/` 不动。
-- 文档：`platform/src/admin/README.md` 加这条路由（前提、顺序「先移除资源再提交事务」及原因、可重试、409 原因表、脱敏规则、已知限制、36.1 和 37.1 复用同一实现）。
+- 文档：`platform/src/admin/README.md` 加这条路由（前提、顺序「先移除资源再提交事务」及原因、可重试、409 原因表、脱敏规则、已知限制、36.1 和 37.1 复用同一实现）。已知限制两条：`email-unredactable` 的账号删不掉；脱敏形式本身是可注册的地址（如 `z***@example.com`），按它筛选审计会把真实账号和被删账号的记录混在一起。
+- 留给 36.1：两次并发的部署命令删除仅剩的两个管理员账号时，两者都能通过第 1 步，后提交的一方在第 3 步被 `last-administrator` 拒绝而它的卷已经移除；36.1 的 fixture 决定是限定同一时刻只执行一次删除，还是写进已知限制。
 - 证据：`pnpm check` 退出 0；`pnpm contract:check`、`pnpm smoke`（实现方按 AGENTS.md 起本地服务后运行并停掉）退出 0；`pnpm lint:pr origin/main HEAD` 退出 0；新测试先红的输出；变异体结果（至少：去掉事务内重查、调换「先移除资源再提交」的顺序、脱敏 `UPDATE` 漏掉一列或改成前缀匹配、`last-administrator` 按可用管理员计、漏删一张表）。编排方在经审查的最终 SHA 上跑 `pnpm lane:vps` 并 `pnpm lane:vps:post`。
 - 改动行数：预计超过 400 行；契约行要求 35.1–35.2 同一 PR，`diff-limit-exempt` 由编排方按授权决定并在 PR 描述写明原因。
 - 边界：`platform/src/audit/`、`platform/src/admin/`（`account-delete.ts`、`routes.ts`、README 及测试）、`platform/test/`（新集成测试及所需夹具）、`smoke/`、`schemas/openapi.json`。
