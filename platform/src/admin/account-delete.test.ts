@@ -184,15 +184,38 @@ function direct(
   });
 }
 
-it('covers every closed 409 reason in the cases below', () => {
-  const covered = new Set<string>([
-    ...OWN_CONFLICTS,
-    ...PASSED_THROUGH,
-    'last-administrator',
-    'operation-in-progress',
-  ]);
+it("publishes exactly the closed reasons in the route's 409 schema, all covered below", async () => {
+  await withDeletion(undefined, async ({ app }) => {
+    await app.ready();
+    // @fastify/swagger's document from the running app; only the walked schema path is narrowed.
+    const document = app.swagger() as unknown as {
+      paths: Record<
+        string,
+        Record<
+          string,
+          {
+            responses: Record<
+              string,
+              { content: Record<string, { schema: { properties: { reason: { enum: unknown } } } }> }
+            >;
+          }
+        >
+      >;
+    };
+    const reasons =
+      document.paths['/_platform/api/admin/users/{userId}']?.delete?.responses['409']?.content[
+        'application/json'
+      ]?.schema.properties.reason.enum;
+    const covered = new Set<string>([
+      ...OWN_CONFLICTS,
+      ...PASSED_THROUGH,
+      'last-administrator',
+      'operation-in-progress',
+    ]);
 
-  expect([...covered].sort()).toEqual(Object.keys(MESSAGES).sort());
+    expect(reasons).toEqual(Object.keys(MESSAGES));
+    expect([...covered].sort()).toEqual(Object.keys(MESSAGES).sort());
+  });
 });
 
 it.each([

@@ -118,7 +118,10 @@ it('answers 403, 400, 404 and 409 over TCP without touching the database or Dock
           message: 'Invalid account deletion request',
         },
       });
-    expect(missing.status).toBe(404);
+    expect(missing).toEqual({
+      status: 404,
+      body: { statusCode: 404, error: 'Not Found', message: 'Account not found' },
+    });
     expect(active).toEqual({
       status: 409,
       body: {
@@ -128,7 +131,15 @@ it('answers 403, 400, 404 and 409 over TCP without touching the database or Dock
         reason: 'not-disabled',
       },
     });
-    expect(self.body).toMatchObject({ statusCode: 409, reason: 'self' });
+    expect(self).toEqual({
+      status: 409,
+      body: {
+        statusCode: 409,
+        error: 'Conflict',
+        message: 'Cannot delete your own account',
+        reason: 'self',
+      },
+    });
     expect(originless.status).toBe(403);
     expect(await originless.json()).toEqual({
       statusCode: 403,
@@ -207,6 +218,14 @@ it('deletes a disabled employee, frees the email and keeps its history redacted'
     });
     seedResources(f.daemon, id, '172.30.0.0/28');
     seedResources(f.daemon, BYSTANDER, '172.30.0.16/28');
+    f.database
+      .prepare("INSERT INTO instances(user_id,status,last_error) VALUES (?,'error',?)")
+      .run(BYSTANDER, 'bystander-error');
+    writeProfilePackage(f.database, BYSTANDER, 'office-hints', {
+      placedSha256: 'c'.repeat(64),
+      skippedSeedSha256: null,
+      pendingSeedSha256: null,
+    });
     const bystander = structuredClone(dockerResources(f.daemon, BYSTANDER));
     const others = () =>
       [
@@ -224,6 +243,9 @@ it('deletes a disabled employee, frees the email and keeps its history redacted'
     expect(dockerResources(f.daemon, BYSTANDER)).toEqual(bystander);
     expect(bystander.volumes).toHaveLength(2);
     expect(others()).toEqual(kept);
+    const owned = (rows: unknown[]) =>
+      rows.filter((row) => (row as { user_id?: unknown }).user_id === BYSTANDER);
+    expect(kept.map(owned).map((rows) => rows.length)).toEqual([0, 1, 1]);
     expect(
       [
         'SELECT * FROM platform_sessions WHERE user_id=?',
