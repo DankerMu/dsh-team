@@ -301,6 +301,8 @@ describe('account deletion command', () => {
   }
 
   it('sends one bounded POST with the token and the normalized email to the local entry', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout');
+
     const result = await remove(() => Promise.resolve(json(200, { id: 'target000001' })));
 
     expect(result.status).toBe(0);
@@ -315,7 +317,9 @@ describe('account deletion command', () => {
       headers: { authorization: `Bearer ${result.token}`, 'content-type': 'application/json' },
       body: JSON.stringify({ email: EMAIL }),
     });
-    expect(init?.signal).toBeInstanceOf(AbortSignal);
+    // Above the 10s resource removal bound plus the transactions, as the fixture sets it.
+    expect(timeout.mock.calls).toEqual([[30_000]]);
+    expect(init?.signal).toBe(timeout.mock.results[0]?.value);
     expect(init?.signal?.aborted).toBe(false);
   });
 

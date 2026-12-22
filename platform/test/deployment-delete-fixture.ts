@@ -6,18 +6,7 @@ import { disableEmployee, registerDeploymentEmployee } from './deployment-accoun
 import type { Deployment } from './deployment-fixture.ts';
 import type { UserImageLifecycle } from './user-image-fixture.ts';
 
-/** The compiled CLI inside the platform container without a terminal, as `exec -T` runs it. */
-async function deployedCli(
-  lifecycle: UserImageLifecycle,
-  deployment: Pick<Deployment, 'compose'>,
-  args: readonly string[],
-) {
-  const command = [...deployment.compose, 'exec', '-T', 'platform', 'node', 'platform/dist/cli.js'];
-  // Above the command's own 30s deadline, so a hung deletion fails on its own text first.
-  const result = await lifecycle.commandAsync([...command, ...args], 45_000);
-  if (result.error !== undefined) throw result.error;
-  return { status: result.status, stdout: result.stdout, stderr: result.stderr };
-}
+const CLI = ['exec', '-T', 'platform', 'node', 'platform/dist/cli.js', 'admin', 'delete'];
 
 /**
  * `admin delete` through `docker compose exec -T` against the running service: a disabled employee
@@ -53,16 +42,27 @@ export async function verifyDeployedDelete(
     return { status: response.status, body: await response.text() };
   };
 
-  const deleted = await deployedCli(lifecycle, deployment, ['admin', 'delete', doomed.email]);
-  const refused = await deployedCli(lifecycle, deployment, ['admin', 'delete', employee.email]);
+  // Above the command's own 30s deadline, so a hung deletion fails on its own deadline first.
+  const deleted = await lifecycle.commandAsync(
+    [...deployment.compose, ...CLI, doomed.email],
+    45_000,
+  );
+  // Exit 1 is declared so custody settles this submission; the effects below prove the refusal.
+  // The bounded boundary projects any nonzero compose result to its closed failure category, so
+  // the command's own sentence is not observable here; `pnpm test:cli` covers that fixed text.
+  const refused = lifecycle.command([...deployment.compose, ...CLI, employee.email], 45_000, 1);
   const published = await post('/_platform/local/account-delete');
   const unknown = await post('/_platform/local/unknown');
 
-  expect(deleted).toEqual({ status: 0, stdout: 'Account deleted\n', stderr: '' });
+  // An exit-0 result is returned unprojected; compose's own warnings may share stderr.
+  expect({ status: deleted.status, stdout: deleted.stdout }).toEqual({
+    status: 0,
+    stdout: 'Account deleted\n',
+  });
   expect(refused).toEqual({
     status: 1,
     stdout: '',
-    stderr: 'Account must be disabled before deletion\n',
+    stderr: 'Web Docker operation failed\ncompose-failure: unknown',
   });
   expect(unknown).toEqual({
     status: 404,
