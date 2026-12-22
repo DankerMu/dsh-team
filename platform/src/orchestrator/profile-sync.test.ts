@@ -72,6 +72,7 @@ const audit = (type: string, details = '{}') => ({
   event_type: type,
   target: START_USER,
   target_email: EMAIL,
+  actor_email: null,
   details,
 });
 const synced = (id: string, outcome: string) =>
@@ -128,7 +129,7 @@ async function fixture() {
     audits: () =>
       database
         .prepare<[], Record<string, unknown>>(
-          'SELECT event_type, target, target_email, details FROM audit_events ORDER BY id',
+          'SELECT event_type, target, target_email, actor_email, details FROM audit_events ORDER BY id',
         )
         .all(),
     instance: () =>
@@ -203,6 +204,22 @@ it('keeps a synced start at one helper that measures and composes, passing the p
     CATALOG.map(({ package: name }) => ({ name, known: SYNCED_DIGEST })),
   );
   expect(f.records()).toEqual(rows());
+  expect(f.audits()).toEqual(STARTED);
+});
+
+it('ignores and keeps a record of a package that is no longer in the catalog', async () => {
+  const f = await fixture();
+  f.record('retired-plugin', placed(OLD));
+
+  expect(await f.start()).toMatchObject({ outcome: 'starting' });
+
+  expect(f.helpers()).toEqual(['measure']);
+  expect(scriptInput(f.daemon.requests, 'MEASURED_PACKAGES')).toHaveLength(CATALOG.length);
+  expect(f.records()).toEqual(
+    [...rows(), { package: 'retired-plugin', placed: OLD, skipped: null, pending: null }].sort(
+      (left, right) => left.package.localeCompare(right.package),
+    ),
+  );
   expect(f.audits()).toEqual(STARTED);
 });
 
