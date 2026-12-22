@@ -3961,7 +3961,7 @@ Minimal mergeable slice: atomic - 写入、投影和枚举同一 PR，否则查�
 
 Fixture (22.1, #818): fixture level expanded（扩大封闭审计事件、HTTP 细节和实例列表的公开枚举）。
 
-Risk packs: selected - 封闭写入边界（未知事件、非法细节不落行、不回显输入）；公开 HTTP 契约（`schemas/openapi.json` 的两个枚举和 details 的两个新字段）；存量数据的读取（目录变化后旧的 `package` 仍可读；非法存量细节安全 500）；下游调用方（23.1 写入事件和失败码并让 `lastErrorCode()` 认识新码、24.1 显示；实例页和审计页今天遇到未知失败码会整页失败，所以 23.1 不得先于 24.1 里接受 `profile-unrecognized` 的那部分合入，已记在 #819 和 #822）。not selected - 关键路径（本任务不改 `platform/src/orchestrator/`，见「边界」）；数据库迁移（不改表）；写入方（23.1 才写 `instance.profile-synced` 和 `profile-unrecognized` 行）；页面显示（24.1）；`account.deleted`（35.1）；真实模型。
+Risk packs: selected - 封闭写入边界（未知事件、非法细节不落行、不回显输入）；公开 HTTP 契约（`schemas/openapi.json` 的两个枚举和 details 的两个新字段）；存量数据的读取（目录变化后旧的 `package` 仍可读；非法存量细节安全 500）；下游调用方（23.1 写入事件和失败码并让 `lastErrorCode()` 认识新码、24.1 显示；实例页和审计页今天遇到未知失败码会整页失败，所以 23.1 不得先于 24.1 里接受 `profile-unrecognized` 的那部分合入，已记在 #819 和 #822，后来拆成 #1000）。not selected - 关键路径（本任务不改 `platform/src/orchestrator/`，见「边界」）；数据库迁移（不改表）；写入方（23.1 才写 `instance.profile-synced` 和 `profile-unrecognized` 行）；页面显示（24.1）；`account.deleted`（35.1）；真实模型。
 
 - 事实（只读核对）：
   - 写入：`platform/src/audit/record.ts` 的 `EVENT_DETAIL_FIELDS` 是封闭事件表，每个事件列出允许的细节字段（`DetailField`：名字、是否必填、校验函数、缺失时的错误）；`projectDetails` 只拷贝校验过的字符串。带细节的事件现有三个：`instance.stopped`（`reason` 必填）、`instance.start-failed`（`code` 可选）、`instance.agent-default-cleared`（`agent` 必填，按当前 Agent 清单校验）。`PROFILE_INCOMPATIBLE` 是唯一的失败码，`validateFailureCode` 只接受它。`record.ts` 已经导入 `plugin-catalog`，所以按插件目录校验不新增依赖边。
@@ -4020,7 +4020,7 @@ Minimal mergeable slice: 23.1–23.2 同一 PR（替换、失败码和老卷证�
 
 ## 24. 实例页与审计页显示新细节（`platform/web/`）
 
-依赖：第 22、35 组（被删除账号的审计事件由第 35 组写入）；个人默认清除的显示另成一个后续切片，依赖第 15 组和本组，第 15 组暂停时随之暂停。
+依赖：第 22、35 组（被删除账号的审计事件由第 35 组写入）；个人默认清除的显示另成一个后续切片（#854），依赖第 15 组和本组；第 15 组已合入（#807）。
 
 合入顺序（22.1 的 fixture 审查发现）：两个页面今天遇到不认识的启动失败码会整页加载失败，所以 24.1 里只依赖第 22 组的显示拆成 #1000，先于第 23 组合入；其余部分（`account.deleted` 的名称和脱敏邮箱场景、实例页新提示的真实数据浏览器场景）留在 #822，在第 23、35 组之后。
 
@@ -4031,7 +4031,7 @@ Minimal mergeable slice: atomic - 显示和它的浏览器场景同一 PR
 
 Fixture (24.1 先于 23.1 的部分, #1000): fixture level compact（沿用两个页面现有的显示方式，数据已由 22.1 交付）。
 
-Risk packs: selected - 浏览器端封闭值校验（页面对接口回应逐项校验，遇到不认识的值整页失败，这一点必须保持）；显示文字固定（不取自错误日志或接口文本）。not selected - 后端（不改 `platform/src/` 里 `web/` 以外的任何文件）；关键路径；真实模型；`account.deleted`（#822）；个人默认清除的细节显示（#854）。
+Risk packs: selected - 浏览器端封闭值校验（页面对接口回应逐项校验，遇到不认识的值整页失败，这一点必须保持）；显示文字固定（不取自错误日志或接口文本）。not selected - 后端（不改 `platform/src/` 的任何文件）；关键路径；真实模型；`account.deleted`（#822）；个人默认清除的细节显示（#854）。
 
 - 事实（只读核对）：
   - 实例页 `platform/web/src/instance-page.tsx`：`validError` 只接受 `lastErrorCode` 为 `null` 或 `profile-incompatible`，其他值使整个列表判为无效（「加载失败」）；`lastErrorCode === PROFILE_INCOMPATIBLE` 的行在「重置配置」按钮后显示 `<p className="instance-hint">` 固定提示。浏览器代码不能导入后端，失败码在页面里是字面量。
@@ -4047,10 +4047,10 @@ Risk packs: selected - 浏览器端封闭值校验（页面对接口回应逐项
   - 细节文字：成对时显示「`<package>` 已替换」或「`<package>` 已跳过」（包标识和结果之间一个空格，如「office-agents 已替换」）；先后顺序为 `reason`、`code`、同步细节、「—」。`{agent}` 的行仍显示「—」（#854）。
   - `EVENT_NAMES` 加 `instance.profile-synced` →「同步预装包」、`instance.agent-default-cleared` →「清除个人默认 Agent」，筛选下拉随之多两项；不加 `account.deleted`。
 - DOM 单元测试（先红后绿，扩展现有用例）：
-  - `platform/web/src/instance-page.test.tsx`：新码的行在「重置配置」按钮的下一个兄弟元素里恰为新提示，页面里没有旧提示，新提示在整页只出现一次；同一列表里 `profile-incompatible` 的行仍是旧提示，无码的行没有提示。「拒绝畸形列表」的参数化表保留 `other-code` 和数组两行，再加 `['profile-unrecognized']`。
-  - `platform/web/src/audit-page.test.tsx`：`{code:'profile-unrecognized'}` 显示「profile 结构无法识别」且页面文字不含 `profile-unrecognized`；`{package:'office-agents',outcome:'replaced'}` 显示「office-agents 已替换」，`{package:'dsh-better-sidebar',outcome:'skipped'}` 显示「dsh-better-sidebar 已跳过」，`{agent:'office-slides'}` 显示「—」。「拒绝畸形 DTO」的表保留 `other-code`，再加：只有 `package`；只有 `outcome`；`outcome: 'removed'`；`outcome: 'constructor'`；`package: 42`。筛选下拉的名称用例加上面两个新事件。
-- 浏览器场景（`platform/test/admin-audit.ui.test.ts`，照「administrator opens the built audit page and sees a real stored event」的写法，数据经 `recordAuditEvent` 真实写入）：一条 `instance.start-failed` `{code: PROFILE_UNRECOGNIZED}`、一条 `instance.profile-synced` `replaced`、一条 `skipped`；页面三行的细节列分别恰为「profile 结构无法识别」「office-agents 已替换」「dsh-better-sidebar 已跳过」，同步行的事件名为「同步预装包」，页面文字不含 `profile-unrecognized`；只有一次列表读取、没有变更请求、审计不变；截图；`expectHealthy([])`（零控制台错误）。
-- 本任务不做、并在 PR「未测试」里写明：实例页新提示的浏览器场景（真实接口在 23.1 之前不返回新码；不为它替换接口回应，留给 #822）；规格「新事件的细节显示」的合并场景（需要 `account.deleted` 和 #854）。
+  - `platform/web/src/instance-page.test.tsx`：新码的行在「重置配置」按钮的下一个兄弟元素里恰为新提示，该行恰有一个 `.instance-hint` 且文字不含旧提示；同一列表里 `profile-incompatible` 的行恰为旧提示、不含新提示；两条提示在整页各出现一次；无码的行没有提示。新码行的 `lastError` 首行不是失败码（如 `安全日志：启动失败`），证明提示只由 `lastErrorCode` 决定；另有一行 `status: 'stopped'`、`lastErrorCode: null`、`lastError` 首行为 `profile-unrecognized`，该行没有提示。「拒绝畸形列表」的参数化表保留 `other-code` 和数组两行，再加 `['profile-unrecognized']` 和 `lastErrorCode: 'constructor'`（不认原型键）。
+  - `platform/web/src/audit-page.test.tsx`：`{code:'profile-unrecognized'}` 显示「profile 结构无法识别」且页面文字不含 `profile-unrecognized`；`{package:'office-agents',outcome:'replaced'}` 显示「office-agents 已替换」，`{package:'dsh-better-sidebar',outcome:'skipped'}` 显示「dsh-better-sidebar 已跳过」，`{agent:'office-slides'}` 显示「—」。「拒绝畸形 DTO」的表保留 `other-code`，再加：只有 `package`；只有 `outcome`；`{package:'office-agents', outcome:'removed'}`；`{package:'office-agents', outcome:'constructor'}`；`{package:42, outcome:'replaced'}`（后三行另一半合法，证明值本身被校验）。筛选下拉的名称用例加上面两个新事件。
+- 浏览器场景（`platform/test/admin-audit.ui.test.ts`，照「administrator opens the built audit page and sees a real stored event」的写法，数据经 `recordAuditEvent` 真实写入）：一条 `instance.start-failed` `{code: PROFILE_UNRECOGNIZED}`、一条 `instance.profile-synced` `replaced`、一条 `skipped`；页面三行的细节列分别恰为「profile 结构无法识别」「office-agents 已替换」「dsh-better-sidebar 已跳过」，同步行的事件名为「同步预装包」，页面文字不含 `profile-unrecognized`；每行用各自不同的 `target` 定位，不按细节文字筛选；只有一次列表读取、没有变更请求、审计不变；截图；`expectHealthy([])`（零控制台错误）。
+- 本任务不做、并在 PR「未测试」里写明：实例页新提示的浏览器场景（真实接口在 23.1 之前不返回新码；不为它替换接口回应，留给 #822）；规格「新事件的细节显示」的合并场景（三行同页，需要 `account.deleted`，由最后合入的 #854 负责）。
 - 必须保持：两个页面对仍然未知的失败码、畸形细节照旧整页失败；现有提示、现有细节名称、分页、筛选、权限和重试行为不变；不新增请求。
 - 文档：`platform/web/README.md` 的 Evidence required 一段若列举审计页细节的浏览器证据，补上新失败码和同步细节；没有对应句子时不改。
 - 证据：`pnpm check` 退出 0；`pnpm test:ui` 退出 0 并给出新场景的截图路径；`pnpm lint:pr origin/main HEAD` 退出 0；新用例先红的输出。编排方在经审查的最终 SHA 上跑 `pnpm lane:vps` 并 `lane:vps:post`。
