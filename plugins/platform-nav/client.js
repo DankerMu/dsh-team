@@ -186,10 +186,10 @@
   function blockDisabledSessions(ctx) {
     const disabled = disabledAgents();
     if (disabled.length === 0) return;
-    ctx.inject(['conversation'], ({ conversation }) => {
+    ctx.inject(['conversation'], (scoped) => {
       const scan = () => {
         for (const id of disabledSessionIds(ctx.sessions.list.getSnapshot(), disabled))
-          conversation.blocks.set(id, { reason: NOTICE });
+          scoped.conversation.blocks.set(id, { reason: NOTICE });
       };
       ctx.sessions.list.subscribe(scan);
       scan();
