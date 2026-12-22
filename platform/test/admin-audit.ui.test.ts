@@ -3,6 +3,7 @@ import {
   PROFILE_INCOMPATIBLE,
   PROFILE_UNRECOGNIZED,
   recordAuditEvent,
+  redactEmail,
 } from '../src/audit/index.ts';
 import {
   expectNoBrowserStorage,
@@ -15,6 +16,44 @@ import {
   readAuditSnapshot,
   expectAuditUnchanged,
 } from './admin-ui-fixture.ts';
+
+interface AuditTableBox {
+  scrollWidth: number;
+  clientWidth: number;
+  right: number;
+  lastCellRights: number[];
+}
+
+// The `.admin-table` container is the layer that scrolls; the page-level layout check cannot see it.
+async function expectAuditTableFits(page: Page): Promise<void> {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const box = await page.locator('.admin-table').evaluate((element: unknown): AuditTableBox => {
+    // Chromium supplies the DOM element; the root Node config intentionally has no DOM lib.
+    const container = element as {
+      scrollWidth: number;
+      clientWidth: number;
+      getBoundingClientRect(): { right: number };
+      querySelectorAll(selector: string): Iterable<{ getBoundingClientRect(): { right: number } }>;
+    };
+    return {
+      scrollWidth: container.scrollWidth,
+      clientWidth: container.clientWidth,
+      right: container.getBoundingClientRect().right,
+      lastCellRights: [...container.querySelectorAll('tbody td:last-child')].map(
+        (cell) => cell.getBoundingClientRect().right,
+      ),
+    };
+  });
+  const measured = JSON.stringify(box);
+  expect(box.scrollWidth, `audit table must fit its container: ${measured}`).toBeLessThanOrEqual(
+    box.clientWidth,
+  );
+  expect(box.lastCellRights.length, measured).toBeGreaterThan(0);
+  for (const right of box.lastCellRights)
+    expect(right, `last cell must end inside its container: ${measured}`).toBeLessThanOrEqual(
+      box.right,
+    );
+}
 
 test('administrator opens the built audit page and sees a real stored event', async ({
   page,
@@ -74,6 +113,7 @@ test('administrator opens the built audit page and sees a real stored event', as
     expectAuditUnchanged(database, before);
     await expectNoBrowserStorage(page);
     await expectNoScriptVisibleCookie(page);
+    await expectAuditTableFits(page);
     await screenshot('admin-audit-entry');
     expectHealthy([]);
   });
@@ -136,7 +176,141 @@ test('administrator sees the real unrecognized profile code and both sync outcom
     expect(actionResponses).toEqual([{ url, status: 200 }]);
     expect(otherMutations).toEqual([]);
     expectAuditUnchanged(database, before);
+    await expectAuditTableFits(page);
     await screenshot('admin-audit-profile-details');
+    expectHealthy([]);
+  });
+});
+
+test('administrator sees a real account deletion by name with its redacted email and filters to it', async ({
+  page,
+  playwright,
+}, testInfo) => {
+  await withAdminUi(playwright, page, async ({ baseUrl, database, admin, target }) => {
+    database.prepare('DELETE FROM audit_events').run();
+    const deleted = 'deleted-browser@example.com';
+    recordAuditEvent(database, {
+      type: 'instance.stopped',
+      createdAt: 1_900_000_000_000,
+      targetEmail: target.email,
+      target: 'audit-decoy-stop',
+      details: { reason: 'admin' },
+    });
+    recordAuditEvent(database, {
+      type: 'account.deleted',
+      createdAt: 1_900_000_000_001,
+      actorEmail: admin.email,
+      targetEmail: redactEmail(deleted),
+      target: 'audit-deleted-user',
+      details: {},
+    });
+    const before = readAuditSnapshot(database);
+    const filtered = `${baseUrl}/_platform/api/admin/audit-events?page=1&pageSize=20&eventType=account.deleted`;
+    const { url, actionRequests, otherMutations, screenshot, expectHealthy } = observeAuditUi(
+      page,
+      testInfo,
+      baseUrl,
+      [filtered],
+    );
+    await page.goto(`${baseUrl}/_platform/admin/audit`, { waitUntil: 'networkidle' });
+
+    const row = page.getByRole('row').filter({ hasText: 'audit-deleted-user' });
+    await expect(row.locator('td')).toHaveText([
+      /./,
+      '删除账号',
+      admin.email,
+      'd***@example.com',
+      'audit-deleted-user',
+      '—',
+      '—',
+    ]);
+    await expect(page.locator('body')).not.toContainText(deleted);
+    await screenshot('admin-audit-account-deleted');
+    await expect(page.locator('#audit-type option[value="account.deleted"]')).toHaveText(
+      '删除账号',
+    );
+    await page.getByLabel('事件类型').selectOption({ label: '删除账号' });
+    const response = page.waitForResponse(filtered);
+    await page.getByRole('button', { name: '筛选', exact: true }).click();
+    await expectResponseIds(await response, [2]);
+    await expectIds(page, [2]);
+    await expect(page.locator('tbody tr td:nth-child(2)')).toHaveText(['删除账号']);
+    await screenshot('admin-audit-account-deleted-filter');
+    expect(actionRequests).toEqual([
+      { url, method: 'GET' },
+      { url: filtered, method: 'GET' },
+    ]);
+    expect(otherMutations).toEqual([]);
+    expectAuditUnchanged(database, before);
+    expectHealthy([]);
+  });
+});
+
+test('administrator sees the synced package, the cleared Agent by name and a deleted account side by side', async ({
+  page,
+  playwright,
+}, testInfo) => {
+  await withAdminUi(playwright, page, async ({ baseUrl, database, admin, target }) => {
+    database.prepare('DELETE FROM audit_events').run();
+    const deleted = 'deleted-three-rows@example.com';
+    const ipv6 = '2001:0db8:85a3:0000:0000:8a2e:0370:7334';
+    recordAuditEvent(database, {
+      type: 'instance.profile-synced',
+      createdAt: 1_900_000_000_000,
+      targetEmail: target.email,
+      target: 'audit-new-sync',
+      details: { package: 'office-agents', outcome: 'replaced' },
+    });
+    recordAuditEvent(database, {
+      type: 'instance.agent-default-cleared',
+      createdAt: 1_900_000_000_001,
+      targetEmail: target.email,
+      target: 'audit-new-agent',
+      details: { agent: 'office-slides' },
+    });
+    recordAuditEvent(database, {
+      type: 'account.deleted',
+      createdAt: 1_900_000_000_002,
+      actorEmail: admin.email,
+      targetEmail: redactEmail(deleted),
+      target: 'audit-new-deleted-user',
+      // The longest textual IPv6 form must wrap inside the table, not widen it.
+      sourceAddress: ipv6,
+      details: {},
+    });
+    const before = readAuditSnapshot(database);
+    const { url, actionResponses, otherMutations, screenshot, expectHealthy } = observeAuditUi(
+      page,
+      testInfo,
+      baseUrl,
+    );
+
+    await page.goto(`${baseUrl}/_platform/admin/audit`, { waitUntil: 'networkidle' });
+
+    await expectIds(page, [3, 2, 1]);
+    await expect(page.locator('tbody tr td:nth-child(2)')).toHaveText([
+      '删除账号',
+      '清除个人默认 Agent',
+      '同步预装包',
+    ]);
+    await expect(page.locator('tbody tr td:nth-child(4)')).toHaveText([
+      'd***@example.com',
+      'employee-browser@example.com',
+      'employee-browser@example.com',
+    ]);
+    await expect(page.locator('tbody tr td:nth-child(6)')).toHaveText([ipv6, '—', '—']);
+    await expect(page.locator('tbody tr td:last-child')).toHaveText([
+      '—',
+      '演示文稿',
+      'office-agents 已替换',
+    ]);
+    await expect(page.locator('body')).not.toContainText(deleted);
+    await expect(page.locator('tbody')).not.toContainText('office-slides');
+    expect(actionResponses).toEqual([{ url, status: 200 }]);
+    expect(otherMutations).toEqual([]);
+    expectAuditUnchanged(database, before);
+    await expectAuditTableFits(page);
+    await screenshot('admin-audit-new-event-details');
     expectHealthy([]);
   });
 });

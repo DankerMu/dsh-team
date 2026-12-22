@@ -395,7 +395,7 @@ function AuditFilters({
 function AuditRows({ items }: { items: AuditItem[] }) {
   return (
     <div className="admin-table">
-      <table aria-label="审计记录">
+      <table className="audit-table" aria-label="审计记录">
         <thead>
           <tr>
             {['时间', '事件', '操作者邮箱', '对象邮箱', '对象', '来源地址', '细节'].map((name) => (
