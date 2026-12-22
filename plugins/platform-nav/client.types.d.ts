@@ -12,7 +12,23 @@ interface PlatformNavReact {
   ): unknown;
 }
 
+/** The scoped service `ctx.inject(['conversation'], …)` hands its callback. */
+interface PlatformNavConversationScope {
+  conversation: {
+    /** A blocked Session's composer is disabled and shows `reason` as its placeholder. */
+    blocks: { set(sessionId: string, block: { reason: string }): void };
+  };
+}
+
 interface PlatformNavContext {
+  /** `@deepseek-ai/dsh-api-session-controller`'s list store; a snapshot is `{ ids, byId }`. */
+  sessions: {
+    list: { getSnapshot(): unknown; subscribe(listener: () => void): unknown };
+  };
+  inject(
+    names: ['conversation'],
+    callback: (scoped: PlatformNavConversationScope) => void,
+  ): unknown;
   slots: {
     inject(name: 'sidebar.footer.action', install: () => () => void): void;
     register(

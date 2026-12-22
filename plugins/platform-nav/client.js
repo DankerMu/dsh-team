@@ -2,7 +2,7 @@
 /**
  * Classic-script sidebar footer entry linking DSH back to the platform pages, the locked display
  * of administrator-forced bundles on the released plugin page, and of better-sidebar's two HTML
- * preview sandbox switches.
+ * preview sandbox switches, and the blocked composer of a Session whose Agent is disabled.
  */
 (() => {
   /** @param {string} key */
@@ -144,6 +144,58 @@
     }).observe(document.body, { childList: true, subtree: true });
   }
 
+  const NOTICE = '该 Agent 已被管理员停用';
+
+  /** The page global's disabled Agent ids; anything else counts as none (the host half validates). */
+  function disabledAgents() {
+    const ids = pageValue('disabledAgents');
+    return Array.isArray(ids) ? ids.filter((id) => typeof id === 'string') : [];
+  }
+
+  /** @param {unknown} value @param {string} key */
+  function field(value, key) {
+    return typeof value === 'object' && value !== null ? Reflect.get(value, key) : undefined;
+  }
+
+  /**
+   * The listed Session ids, in list order, whose `agentPreset` projection names a disabled Agent.
+   * A malformed snapshot, row or projection blocks nothing.
+   * @param {unknown} snapshot `sessions.list` snapshot `{ ids, byId }`
+   * @param {readonly string[]} disabled
+   * @returns {string[]}
+   */
+  function disabledSessionIds(snapshot, disabled) {
+    const ids = field(snapshot, 'ids');
+    if (!Array.isArray(ids)) return [];
+    const byId = field(snapshot, 'byId');
+    return ids.filter((id) => {
+      if (typeof id !== 'string') return false;
+      const preset = field(field(field(byId, id), 'projectionValues'), 'agentPreset');
+      return typeof preset === 'string' && disabled.includes(preset);
+    });
+  }
+
+  /**
+   * Blocks the composer of every listed Session whose Agent the administrator disabled, with the
+   * Chinese notice as its placeholder (the 11.1(d) probe's `conversation.blocks.set`). Decided only
+   * from the page global, never from an error code. Every scan blocks again without remembering
+   * what it blocked, so a block cleared elsewhere or a re-provided `conversation` is blocked anew;
+   * the list is fixed for the page, and a re-enabled Agent arrives with the next instance start.
+   * @param {PlatformNavContext} ctx
+   */
+  function blockDisabledSessions(ctx) {
+    const disabled = disabledAgents();
+    if (disabled.length === 0) return;
+    ctx.inject(['conversation'], (scoped) => {
+      const scan = () => {
+        for (const id of disabledSessionIds(ctx.sessions.list.getSnapshot(), disabled))
+          scoped.conversation.blocks.set(id, { reason: NOTICE });
+      };
+      ctx.sessions.list.subscribe(scan);
+      scan();
+    });
+  }
+
   window.__ModuleLoader__.load({
     id: '@dsh-team/platform-nav',
     factory: (requireClient) => {
@@ -278,7 +330,7 @@
       }
 
       return {
-        inject: ['slots'],
+        inject: ['slots', 'sessions'],
         apply(ctx) {
           // Sort after the shipped Cordis action (order 0) so its badge keeps its place.
           ctx.slots.inject('sidebar.footer.action', () =>
@@ -288,6 +340,7 @@
             ),
           );
           lockSwitches();
+          blockDisabledSessions(ctx);
         },
       };
     },

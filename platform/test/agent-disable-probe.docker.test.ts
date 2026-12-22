@@ -1,37 +1,35 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { arch, platform, tmpdir } from 'node:os';
+import { arch, platform } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { expect, it } from 'vitest';
-import { generateManagedConfig, writeManagedConfig } from '../src/managed-config/index.ts';
+import { generateManagedConfig } from '../src/managed-config/index.ts';
 import type { ManagedComposition } from '../src/managed-config/index.ts';
 import { runUserImage, type UserImageLifecycle } from './user-image-fixture.ts';
 import {
   collectComposition,
-  docker,
   execScript,
   lifecycleWebNetwork,
   migrationOverlayInput,
   parseJsonRecord,
-  qualifyHostSession,
-  requireStringField,
 } from './managed-policy-fixture.ts';
-import { runWebStartup, webAddress, type WebNetwork } from './web-startup-fixture.ts';
+import { webAddress, type WebNetwork } from './web-startup-fixture.ts';
 import { record } from './docker-cleanup.ts';
-import {
-  mappedFlags,
-  navigateReady,
-  openMappedPage,
-  type MappedPageHandle,
-} from '../../scripts/probe-mapped-host.mjs';
+import { navigateReady } from '../../scripts/probe-mapped-host.mjs';
 import type { CdpPage } from '../../scripts/probe-dsh-api-cdp.mjs';
-import { SEND_BTN } from '../../scripts/probe-dsh-api-ui.mjs';
+import { isolatedBrowserRuntime } from '../../scripts/probe-browser-runtime.mjs';
 import {
-  isolatedBrowserRuntime,
-  rescueChrome,
-  type BrowserRuntime,
-} from '../../scripts/probe-browser-runtime.mjs';
+  capture,
+  consoleErrors,
+  domFacts,
+  evaluate,
+  MS,
+  openSession,
+  sendAttempt,
+  until,
+  withBrowser,
+  withWeb,
+} from './session-browser-fixture.ts';
 import {
   a1SessionId,
   candidateHolds,
@@ -65,9 +63,6 @@ const HOME = '/data/home';
 const HOST_PATH = `${HOME}/agent-disable-probe-host.mjs`;
 const CLIENT_DIR = `${HOME}/agent-disable-probe-client`;
 const OFFICE_BUNDLE = '@dsh-team/office-agents';
-// qualifyHostSession's mapped host contract.
-const HOST = 'dsh-team-managed.invalid';
-const MS = 30_000;
 const NOTICE = '该 Agent 已被管理员停用';
 const ENGLISH = ['gateway/internal', 'agent-preset/not-found'];
 const STATE = '__DSH_TEAM_AGENT_DISABLE_PROBE_STATE__';
@@ -235,87 +230,6 @@ function runBoots(
   if (failure !== undefined) throw failure;
 }
 
-async function evaluate(page: CdpPage, expression: string): Promise<unknown> {
-  const options = { expression, returnByValue: true, awaitPromise: true };
-  const result = record(await page.send('Runtime.evaluate', options));
-  if (result.exceptionDetails !== undefined)
-    throw new Error(`Browser evaluation failed: ${JSON.stringify(result.exceptionDetails)}`);
-  return record(result.result).value;
-}
-
-async function until(check: () => Promise<boolean>, milliseconds: number): Promise<boolean> {
-  const deadline = Date.now() + milliseconds;
-  while (Date.now() < deadline) {
-    if (await check()) return true;
-    await delay(250);
-  }
-  return false;
-}
-
-async function capture(page: CdpPage, path: string): Promise<string> {
-  const shot = record(await page.send('Page.captureScreenshot', { format: 'png' }));
-  if (typeof shot.data !== 'string') throw new Error('Screenshot returned no data');
-  writeFileSync(path, Buffer.from(shot.data, 'base64'));
-  return path;
-}
-
-/** Physical click at the element's centre, as an employee's pointer would land. */
-async function click(page: CdpPage, selector: string): Promise<void> {
-  const point = record(
-    await evaluate(
-      page,
-      `(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return {}; el.scrollIntoView({ block: 'center' }); const r = el.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`,
-    ),
-  );
-  if (typeof point.x !== 'number' || typeof point.y !== 'number')
-    throw new Error(`No click target ${selector}`);
-  for (const type of ['mousePressed', 'mouseReleased'])
-    await page.send('Input.dispatchMouseEvent', { type, button: 'left', clickCount: 1, ...point });
-}
-
-/** Opens the Session from the sidebar and waits until its recorded turns render. */
-async function openSession(page: CdpPage, sessionId: string): Promise<true> {
-  const row = `[data-row-key="session:${sessionId}"]`;
-  const expand = `document.querySelectorAll('[data-row-key^="workspace:"][aria-expanded="false"]').forEach((el) => el.click())`;
-  const listed = await until(async () => {
-    await evaluate(page, expand);
-    return (
-      (await evaluate(page, `Boolean(document.querySelector(${JSON.stringify(row)}))`)) === true
-    );
-  }, MS);
-  if (!listed) throw new Error('timed out waiting for the Session row');
-  await click(page, row);
-  const turns = `[data-conversation-session="${sessionId}"] [data-chat-turn]`;
-  const rendered = await until(
-    async () =>
-      (await evaluate(page, `Boolean(document.querySelector(${JSON.stringify(turns)}))`)) === true,
-    MS,
-  );
-  if (!rendered) throw new Error('timed out waiting for the Session history to render');
-  return true;
-}
-
-/** Notice and English error text as rendered text, attributes (placeholders) and script-free DOM. */
-const domFacts = (page: CdpPage) =>
-  evaluate(
-    page,
-    `(() => {
-  const notice = ${JSON.stringify(NOTICE)}, english = ${JSON.stringify(ENGLISH)};
-  const text = document.body.innerText;
-  const attrs = [...document.querySelectorAll('[placeholder],[aria-placeholder],[data-placeholder],[aria-label],[title]')]
-    .flatMap((el) => ['placeholder', 'aria-placeholder', 'data-placeholder', 'aria-label', 'title'].map((name) => el.getAttribute(name) ?? ''));
-  const body = document.body.cloneNode(true);
-  body.querySelectorAll('script,style').forEach((el) => el.remove());
-  const html = body.outerHTML;
-  const seen = (value) => text.includes(value) || attrs.some((attr) => attr.includes(value)) || html.includes(value);
-  return {
-    notice: { innerText: text.includes(notice), attribute: attrs.some((attr) => attr.includes(notice)), html: html.includes(notice) },
-    english: english.filter(seen),
-    lines: text.split('\\n').map((line) => line.trim()).filter((line) => line.includes(notice) || /gateway\\/|agent-preset|resume failed|Unknown agent preset/.test(line)),
-  };
-})()`,
-  );
-
 const visibleLines = async (page: CdpPage): Promise<string[]> => {
   const lines = await evaluate(
     page,
@@ -323,21 +237,6 @@ const visibleLines = async (page: CdpPage): Promise<string[]> => {
   );
   return Array.isArray(lines) ? lines.map(String) : [];
 };
-
-/** Types into the composer and presses Send when the UI lets an employee do so. */
-async function sendAttempt(page: CdpPage): Promise<{ typed: boolean; clicked: boolean }> {
-  const focused = await evaluate(
-    page,
-    `(() => { const el = document.querySelector('[contenteditable="true"]'); if (!el || el.closest('[inert]')) return false; el.focus(); return true; })()`,
-  );
-  if (focused !== true) return { typed: false, clicked: false };
-  await page.send('Input.insertText', { text: 'agent-disable-probe browser send' });
-  const enabled = `(() => { const el = document.querySelector(${JSON.stringify(SEND_BTN)}); return Boolean(el && !el.disabled && !el.closest('[inert]')); })()`;
-  if (!(await until(async () => (await evaluate(page, enabled)) === true, 5000)))
-    return { typed: true, clicked: false };
-  await click(page, SEND_BTN);
-  return { typed: true, clicked: true };
-}
 
 /**
  * Samples the page every 250ms for the window, so a Toast that dismisses itself is still caught:
@@ -351,7 +250,7 @@ async function watch(page: CdpPage, before: readonly string[], milliseconds: num
   const deadline = Date.now() + milliseconds;
   while (Date.now() < deadline) {
     for (const line of await visibleLines(page)) if (!before.includes(line)) newLines.add(line);
-    const facts = record(await domFacts(page));
+    const facts = record(await domFacts(page, NOTICE, ENGLISH));
     notice = facts.notice;
     if (Array.isArray(facts.english)) for (const hit of facts.english) english.add(String(hit));
     if (english.size > 0 && screenshot === undefined) screenshot = await capture(page, shot);
@@ -369,11 +268,8 @@ async function field(observe: () => Promise<unknown>): Promise<unknown> {
   }
 }
 
-const consoleErrors = (browser: MappedPageHandle) =>
-  browser.errors.map((error) => (typeof error === 'string' ? error : JSON.stringify(error)));
-
 /** One DSH Web start on the home for (d); its container is stopped afterwards (④). */
-async function withWeb<T>(
+function probeWeb<T>(
   run: Run,
   composition: ManagedComposition,
   label: string,
@@ -384,76 +280,8 @@ async function withWeb<T>(
   const { lifecycle } = run;
   const network = lifecycleWebNetwork(lifecycle, `ad-${label}`);
   const rows = [...probeBase(composition, network), disable('office-event'), ...extra];
-  const overlay = await writeManagedConfig(lifecycle.overlayDirectory, user, JSON.stringify(rows));
   const container = `dsh-team-test-${lifecycle.runId}-ad-${label}`;
-  lifecycle.registerContainer(container);
-  try {
-    const startup = parseJsonRecord(
-      await runWebStartup(lifecycle.command, {
-        container,
-        imageId: lifecycle.imageId,
-        runId: lifecycle.runId,
-        stateVolume: lifecycle.stateVolume,
-        workVolume: lifecycle.workVolume,
-        overlay,
-        seccomp: lifecycle.seccomp,
-        network,
-        trustedHost: HOST,
-        env: { DSH_TEAM_TEST_KEY: 'owned-nonsecret', DSH_TELEMETRY_DISABLED: '1' },
-      }),
-    );
-    if (typeof startup.hostPort !== 'number') throw new Error('Web startup reported no port');
-    const logs = docker(lifecycle.command, ['logs', container]);
-    const announced = requireStringField(startup, 'announcedHost');
-    const { origin, cookie } = await qualifyHostSession(startup.hostPort, logs, announced);
-    return await use(origin, cookie);
-  } finally {
-    // Only the DSH process stops here; the lifecycle removes the registered container.
-    lifecycle.command(['stop', '--time', '10', container], 30_000);
-  }
-}
-
-/** Browser on the isolated runtime; closed in permission-browser-fixture's finally order (④). */
-async function withBrowser<T>(
-  runtime: BrowserRuntime,
-  origin: string,
-  cookie: string,
-  use: (browser: MappedPageHandle) => Promise<T>,
-): Promise<T> {
-  const profile = await mkdtemp(join(tmpdir(), 'agent-disable-probe-'));
-  let browser: MappedPageHandle | undefined;
-  try {
-    browser = await openMappedPage({
-      origin,
-      cookie,
-      extraFlags: mappedFlags(HOST),
-      composition: true,
-      runtime,
-      profile: join(profile, 'profile'),
-      receiptFile: join(profile, 'chrome.receipt.json'),
-    });
-    await browser.page.send('Emulation.setDeviceMetricsOverride', {
-      width: 1440,
-      height: 1050,
-      deviceScaleFactor: 1,
-      mobile: false,
-    });
-    await navigateReady(browser.page, origin, MS);
-    return await use(browser);
-  } finally {
-    try {
-      if (browser !== undefined) {
-        try {
-          browser.page.close();
-        } finally {
-          await browser.chrome.stop();
-        }
-      }
-    } finally {
-      await rescueChrome(join(profile, 'chrome.receipt.json'));
-      await rm(profile, { recursive: true, force: true });
-    }
-  }
+  return withWeb(lifecycle, container, network, rows, user, use);
 }
 
 async function tryCandidate(
@@ -467,9 +295,10 @@ async function tryCandidate(
     `globalThis.__DSH_TEAM_AGENT_DISABLE_PROBE_CONTROL__?.activate(${JSON.stringify(candidate)}) ?? 'control absent'`,
   );
   await openSession(page, sessionId);
-  const shown = async () => record(record(await domFacts(page)).notice).innerText === true;
+  const shown = async () =>
+    record(record(await domFacts(page, NOTICE, ENGLISH)).notice).innerText === true;
   await until(shown, 10_000);
-  const dom = await domFacts(page);
+  const dom = await domFacts(page, NOTICE, ENGLISH);
   const before = await visibleLines(page);
   const send = await sendAttempt(page);
   const domAfterSend = await watch(page, before, 5000, screenshot);
@@ -493,7 +322,7 @@ async function browserProbe(run: Run, composition: ManagedComposition): Promise<
   const runtime = isolatedBrowserRuntime(run.lifecycle.runId);
   const shot = (name: string) => join(run.root, `${name}-${run.lifecycle.runId}.png`);
   set('order', { measured: 'control-then-plugin' });
-  await withWeb(run, composition, 'dctl', 'adprobectrl0', [], (origin, cookie) =>
+  await probeWeb(run, composition, 'dctl', 'adprobectrl0', [], (origin, cookie) =>
     withBrowser(runtime, origin, cookie, async (browser) => {
       const opened = await field(() => openSession(browser.page, sessionId));
       set('controlOpen', opened);
@@ -505,7 +334,7 @@ async function browserProbe(run: Run, composition: ManagedComposition): Promise<
       set('controlConsoleErrors', { measured: consoleErrors(browser) });
     }),
   );
-  await withWeb(run, composition, 'dplug', 'adprobeplug0', [CLIENT_ROW], (origin, cookie) =>
+  await probeWeb(run, composition, 'dplug', 'adprobeplug0', [CLIENT_ROW], (origin, cookie) =>
     withBrowser(runtime, origin, cookie, async (browser) => {
       const state = await evaluate(browser.page, `globalThis.${STATE} ?? null`);
       const declared = CLIENT_PACKAGE.dsh.client.inject;
