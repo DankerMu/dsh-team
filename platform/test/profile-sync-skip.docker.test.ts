@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { expect, it } from 'vitest';
-import { record, runNetworkAcceptance } from './container-start-docker-fixture.ts';
+import { runNetworkAcceptance } from './container-start-docker-fixture.ts';
 import {
   deleteRecord,
   expectAudits,
@@ -132,8 +132,12 @@ function editedScenario(lifecycle: UserImageLifecycle): Promise<string> {
       note: ['f', sha256(NOTE_BODY)],
     });
     placeOld(scenario, id);
+    expect(await scenario.snapshot(`${SIDEBAR}/${NOTE}`)).toEqual({
+      root: ['f', sha256(NOTE_BODY)],
+      tree: null,
+      entries: null,
+    });
     const before = await scenario.snapshot(SIDEBAR);
-    expect(record(before.tree)[NOTE]).toEqual(['f', sha256(NOTE_BODY)]);
     const expected = withRecord(scenario, id, {
       placed_sha256: OLD,
       skipped_seed_sha256: scenario.seed(id),
@@ -201,7 +205,7 @@ function uninstalledScenario(lifecycle: UserImageLifecycle): Promise<string> {
       removed: true,
     });
     placeOld(scenario, id);
-    const absent = { root: null, tree: null };
+    const absent = { root: null, tree: null, entries: null };
     expect(await scenario.snapshot(KNOWLEDGE)).toEqual(absent);
     const expected = withRecord(scenario, id, {
       placed_sha256: OLD,

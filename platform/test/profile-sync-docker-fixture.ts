@@ -213,11 +213,13 @@ export async function officePresets(rpc: Rpc): Promise<unknown[]> {
     .sort();
 }
 
-const EMAIL_DOMAIN = 'profile-sync.example.test';
+export const EMAIL_DOMAIN = 'profile-sync.example.test';
 
 /**
- * One package directory (path relative to /data/home) as `root` (its own entry, never followed)
- * and, for a directory, `tree`; both null when nothing exists at the path.
+ * One path relative to /data/home as `root` (its own entry, never followed) and, for a
+ * directory, `tree`, the digest of its whole listing, and `entries`, the listing's size; never
+ * the listing itself, which for a package with a nested node_modules outgrows the 1 MiB `docker
+ * logs` read of a one-shot container. All three are null when nothing exists at the path.
  */
 const SNAPSHOT_SCRIPT = String.raw`${PYTHON_TREE}
 relative = sys.argv[1]
@@ -226,9 +228,11 @@ if relative.startswith('/') or '..' in relative.split('/'):
 path = '/data/home/' + relative
 if os.path.lexists(path):
     root = entry(path)
-    print(json.dumps({'root': root, 'tree': tree(path) if root[0] == 'd' else None}, sort_keys=True))
+    listing = tree(path) if root[0] == 'd' else None
+    print(json.dumps({'root': root, 'tree': None if listing is None else digest(listing),
+                      'entries': None if listing is None else len(listing)}))
 else:
-    print(json.dumps({'root': None, 'tree': None}))
+    print(json.dumps({'root': None, 'tree': None, 'entries': None}))
 `;
 
 type RecordColumns = Record<

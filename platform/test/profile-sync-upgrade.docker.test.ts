@@ -14,6 +14,7 @@ import {
 import {
   AUTHORITY,
   CATALOG_IDS,
+  EMAIL_DOMAIN,
   instanceRpc,
   observedClient,
   OFFICE_PRESETS,
@@ -40,7 +41,6 @@ const ARCHIVE_FILES = [
   'skills/official-writing/SKILL.md',
   'tsconfig.json',
 ];
-const EMAIL_DOMAIN = 'profile-sync.example.test';
 const SESSION_TITLE = 'Session kept across the preinstalled package sync';
 const MARKER = '/data/work/profile-sync-marker.txt';
 const MARKER_BODY = 'workspace file kept across the preinstalled package sync\n';

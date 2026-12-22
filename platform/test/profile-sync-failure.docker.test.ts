@@ -145,7 +145,11 @@ function symlinkScenario(lifecycle: UserImageLifecycle): Promise<string> {
       decoyEqualsSeed: true,
     });
     const link = await scenario.snapshot(OFFICE);
-    expect(link).toEqual({ root: ['l', Buffer.from(LINK).toString('hex')], tree: null });
+    expect(link).toEqual({
+      root: ['l', Buffer.from(LINK).toString('hex')],
+      tree: null,
+      entries: null,
+    });
     const decoy = await scenario.snapshot(DECOY);
     expect(decoy.root).toEqual(['d', '']);
 
@@ -212,8 +216,11 @@ function interruptedScenario(lifecycle: UserImageLifecycle): Promise<string> {
       file: [0, 0, 0o644],
     });
     deleteRecord(scenario, id);
+    expect(await scenario.snapshot(`${OFFICE}/${HELD}`)).toMatchObject({
+      root: ['d', ''],
+      entries: 1,
+    });
     const before = await scenario.snapshot(OFFICE);
-    expect(record(before.tree)[HELD]).toEqual(['d', '']);
     const row = instanceRow(scenario);
 
     const failed = await rejectedStart(scenario);
