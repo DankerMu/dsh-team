@@ -4102,6 +4102,61 @@ Risk packs: selected - 关键路径（`platform/src/orchestrator/`，PR 描述�
 
 Review focus (23.1–23.2): 助手脚本不跟随任何符号链接、只动清单里的包目录、员工一侧的读取错误不变成通用失败；`pending` 提交先于卷写入、`placed` 只在替换成功后写；失败表的每一行；无法识别在任何替换之前判定，带待完成记录的包只免去 `package.json` 检查；判定规则没有在助手或编排里重复；已同步的启动只有一个助手容器，且带回组合时不可能还需要替换；每个事务都核对账号；错误消息和日志不含失败码和 profile 内容；`recordProfileIncompatible` 是就地改造而不是并行实现；`start.ts` 没有超限；现有启动测试没有被削弱。
 
+Fixture (23.3–23.4, #820、#821): fixture level expanded（真实镜像上的启动前同步；用例改写员工卷和同步记录后经真实编排器启动）。
+
+Risk packs: selected - 真实 Docker 用例（只能由编排方在 giap-vps 上运行，实现方不能运行，每个期望值必须能从生产代码推出）；员工卷写入（夹具改写卷内容，同步不得动被跳过的包和符号链接的目标）；审计与失败码；中途失败的一致性（待完成记录与卷内容）；现有 Docker 用例（23.2 的用例因抽取共用夹具而改动，断言不得变化）；测试夹具的 root 权限。not selected - 生产代码（本 PR 不改 `platform/src/`；用例暴露出生产缺陷时停止并报告，不在本 PR 里修）；页面；数据库迁移；判定规则本身。
+
+- 交付方式：23.3 和 23.4 在同一个 PR 里交付（编排方按用户 2026-12-22 的授权决定，原因写在 #820、#821 和 PR 描述）：两者都只加 Docker 用例，共用同一批从 23.2 用例抽出的夹具，一次车道同时验证；各自仍是独立的测试文件。
+- 事实（只读核对）：
+  - 23.2 的用例 `platform/test/profile-sync-upgrade.docker.test.ts` 已在 giap-vps 通过。它的辅助函数都是文件内局部的：按助手脚本种类记录创建请求的 `observedClient`、`startWindow`、`records`、`syncAudits`、`instanceRpc`、`officePresets`，以及不依赖生产摘要的目录树快照脚本 `PYTHON_TREE`。`jscpd.json` 只排除 `*.test.ts`。
+  - `volumeProbe`（`platform/test/container-start-docker-fixture.ts`）以镜像默认用户 uid 1001 跑一次性容器，没有指定用户的参数。
+  - `stopUserContainer` 之后实例行为 `stopped` 且 `container_id` 为空；`recordProfileFailure` 只写这种无容器的 stopped/error 行（或没有行）。
+  - 判定（`profile-sync-decision.ts`）：有记录且 `placed` 等于种子时结果是「不动」，不产生跳过。要得到「有记录、种子不等于记录」，测试把该行的 `placed_sha256` 改成一个不等于种子摘要的 64 位小写十六进制值（即下文的 `OLD`），表示「平台上次放下的是另一个镜像的副本」；测试无法在一次运行里更换镜像。
+  - 包的注册在 `profiles/web/package.json`：`dependencies[<npm 包名>]` 和 `dsh.profile.bundles`（`images/dsh-user/catalog-check.mjs`）。
+  - 本用例中 `knowledge-base` 为 `employee` 状态（没有设置行，`platform/src/plugin-catalog/` 的默认），覆盖层不插入也不配置它（`generate.ts` 对 employee 状态跳过；`published-loopback` 下 `knowledgeBaseRows` 为空），没有任何运行时代码引用它；`dsh-better-sidebar` 则被始终插入的 `office-hints` 客户端依赖。组合只在 `dsh.profile.bundles` 列出却解析不到的 bundle 上拒绝（`read.ts` 的 `skippedBundles`），成员和目录都去掉后不会出现。这是从代码推出的结论，没有真实镜像证据：此前没有 Docker 用例在去掉预装包目录后经编排器启动过实例；车道上就绪失败时停止并报告。残余：network 模式下 `knowledgeBaseRows` 无论状态都会发出 `knowledge-base` 的配置行，本用例覆盖不到。
+  - 替换脚本（`profile-sync-scripts.ts` 的 `REPLACE_TREE`）在删除之前先对目标下每个目录 `chmod`；助手以非 root 的 uid 1001 运行，exec 后没有有效能力位，对不属于自己的目录 `chmod` 得到 EPERM（模式不变也一样），脚本以 1 退出。测量脚本和副本摘要脚本只读，root 所有但 0755/0644 的条目读得到。
+  - 启动前的普通失败（不带失败码）经 `failedStartup` 抛出 `Container startup failed during <阶段>`，不写实例行和审计；实现方读代码核实这一点，与此不符时停止并报告。
+- 共用夹具：新文件 `platform/test/profile-sync-docker-fixture.ts`，把上述辅助函数和常量（八个目录标识、十个办公预设标识、目录树快照脚本）从 23.2 的用例**移**过去并导出，三个用例文件都从这里引入；不得留两份。可以再加一个建立场景的函数（打开数据库、建编排器、`start`/`stop`、新账号第一次启动及其前提断言）。23.2 的用例只改引入，`it` 的标题、每条断言和读回的摘要不变。每个导出都有使用方（knip）。
+- `volumeProbe` 增加一个可选的末位参数，指定一次性容器的用户（`--user`）；不传时行为不变。只有场景 E 用 `0`。
+- 每个场景的共同开头（下称「新卷」）：一个 `it`、一次 `runNetworkAcceptance`、一个用户和它自己的卷。新账号在当前镜像上第一次启动并就绪，助手种类为 `measure, digest, composition`，八条记录都有 64 位十六进制的 `placed_sha256`、另外两列为空，没有 `instance.profile-synced` 审计；记下各包的 `placed_sha256` 作为种子摘要 `S(<包>)`；然后 `stopUserContainer({reason:'admin'})`。`OLD` 是测试里写死的一个 64 位**小写**十六进制值（`/^[0-9a-f]{64}$/`；迁移 10 的 CHECK 拒绝大写），测试断言它不等于用到的 `S`。「卷探针」指 `volumeProbe`，除场景 E 外都以 uid 1001 运行。「快照」指用目录树快照脚本对一个目录取的逐项结果（类型和内容摘要，不跟随链接）。「审计」指该用户的 `instance.profile-synced` 行，逐行核对 `actor_email` 为空、`target`、`target_email` 和细节。
+- 23.3，文件 `platform/test/profile-sync-skip.docker.test.ts`，三个 `it`：
+  - **场景 A，员工改过的包被跳过**（规格「员工改过的包被跳过」）：
+    - 前提：新卷；卷探针在 `profiles/web/node_modules/dsh-better-sidebar/` 根下新增一个常规文件（内容和文件名写死）；把该包记录的 `placed_sha256` 改为 `OLD`（影响 1 行）；取该包目录的快照。
+    - 第一次启动：就绪；助手种类 `measure, digest, composition`；审计恰好一条 `{"package":"dsh-better-sidebar","outcome":"skipped"}`；该包记录为 `placed=OLD`、`skipped=S(dsh-better-sidebar)`、`pending` 为空；其余七条记录与新卷时逐列相同。停止后该包目录的快照与启动前相同（新增的文件还在）。
+    - 第二次启动：就绪；助手种类仍是 `measure, digest, composition`；审计仍只有那一条；八条记录不变。
+  - **场景 B，无记录且版本不同**（规格「无记录且版本不同的老卷」）：
+    - 前提：新卷；卷探针把 `dsh-better-sidebar` 的 `package.json` 里的 `version` 改成补丁号加一（探针回报改前和改后的版本，测试断言两者不同且改前等于种子版本），其余字段和文件不动；删除该包的记录（影响 1 行）；取快照。
+    - 第一次启动：就绪；助手种类 `measure, composition`（不需要副本摘要）；审计恰好一条该包的 `skipped`；该包记录为 `placed` 为空、`skipped=S(dsh-better-sidebar)`、`pending` 为空；其余七条不变。停止后快照与启动前相同。
+    - 第二次启动：就绪；助手种类 `measure, composition`；审计和记录不变。
+  - **场景 C，有记录而员工已卸载**（规格「有记录而员工已卸载该包」）：
+    - 包选 `knowledge-base`（npm 包名 `@dsh-team/knowledge-base`），不用规格示例里的 `dsh-better-sidebar`：判定与包无关，而卸载后能启动的依据只有 `knowledge-base` 有（见事实：覆盖层不引用 employee 状态的 `knowledge-base`）。这一点写进用例注释。
+    - 前提：新卷；卷探针删除 `profiles/web/node_modules/@dsh-team/knowledge-base` 目录，并从 `profiles/web/package.json` 的 `dependencies` 和 `dsh.profile.bundles` 里去掉该包（探针回报两处原先都有、现在都没有）；把该包记录的 `placed_sha256` 改为 `OLD`。这是对「卸载」的文件系统模拟，不经 DSH 的插件管理（离线下 `pnpm remove` 没有依据）；写进注释和 README。
+    - 第一次启动：就绪；助手种类 `measure, composition`；审计恰好一条 `{"package":"knowledge-base","outcome":"skipped"}`；该包记录为 `placed=OLD`、`skipped=S(knowledge-base)`、`pending` 为空；其余七条不变。停止后该包目录仍不存在（`lstat` 不存在）。不断言 `profiles/web/package.json` 在 DSH 运行后的内容。
+    - 第二次启动：就绪；助手种类 `measure, composition`；审计和记录不变。
+- 23.4，文件 `platform/test/profile-sync-failure.docker.test.ts`，两个 `it`：
+  - **场景 D，符号链接包目录**（规格「无法识别的 profile」）：
+    - 前提：新卷；卷探针把 `profiles/web/node_modules/@dsh-team/office-agents` 整个移到家目录卷内、`profiles/` 之外的一个目录（下称「诱饵」），在原位置建一个指向诱饵的相对符号链接。诱饵是完整、与种子相同的包副本：任何一步跟随了链接，这个包就会被当成正常存在且已同步，启动不会被拒绝。取诱饵的快照和链接的 `readlink` 值。
+    - 启动：`startUserContainer` 以 `Container startup failed during profile sync` 拒绝（消息全文相等）。助手种类恰好 `measure`，没有网络创建请求。失败的启动没有网络创建事件，不能用 `startWindow`（它会抛 `Start window incomplete`）：直接读本次启动的事件切片，不报告同步耗时；场景 E 的第一次启动相同。
+    - 数据库：实例行 `status='error'`、`container_id` 为空、`last_error` 全文等于测试里独立写出的 `profile-unrecognized\nProfile sync rejected: unrecognized preinstalled package shape`；该用户的 `instance.start-failed` 审计恰好一条，细节 `{"code":"profile-unrecognized"}`，`actor_email` 为空、`target_email` 为该用户邮箱；没有 `instance.profile-synced` 审计；八条记录不变。
+    - Docker：`dsh-team-u-<用户>` 容器、`dsh-team-net-<用户>` 网络都不存在，做法参照 `volume-upgrade.docker.test.ts` 的同类断言；没有遗留的助手容器：`docker ps -a --filter label=dsh-team.user=<用户> --filter label=dsh-team.role=managed-composition` 为空（标签名以 `home-helper.ts` 为准）。
+    - 卷：原位置仍是符号链接且 `readlink` 值不变；诱饵的快照不变。这证明判定没有跟随链接、诱饵没有被改动；「不被读取」在真实卷上观察不到，由 `profile-sync-scripts.test.ts` 的单元用例承担，写进用例注释。
+  - **场景 E，替换中途失败后重试成功**（规格「替换中途失败」「中途失败后下次启动重新替换」）：
+    - 前提：新卷；以 root 运行的卷探针在 `profiles/web/node_modules/@dsh-team/office-agents/` 下建一个 root 所有、模式 0755 的子目录，里面放一个 0644 的常规文件（探针回报自己的 uid 为 0、该子目录的属主为 0）；删除 `office-agents` 的记录（影响 1 行）；取该包目录的快照。此时该包无记录、版本与种子相同、内容不同，判定为替换。
+    - 第一次启动：以 `Container startup failed during profile sync` 拒绝；助手种类恰好 `measure, digest, replace`，没有 `composition`，没有网络创建请求。`office-agents` 的记录为 `placed` 为空、`skipped` 为空、`pending=S(office-agents)`；其余七条不变；没有 `instance.profile-synced` 审计；该用户没有 `instance.start-failed` 审计；实例行与这次启动前逐列相同（不是带失败码的拒绝）；用户容器和网络都不存在，没有遗留的助手容器；包目录的快照与启动前相同（替换脚本在删除任何东西之前失败）。
+    - 修复：以 root 运行的卷探针把那个子目录递归改回 uid 1001、gid 1001（不删除它：留给替换去删）。
+    - 第二次启动：就绪；助手种类 `measure, replace, composition`（待完成记录直接重新替换，不算副本摘要）；审计恰好一条 `{"package":"office-agents","outcome":"replaced"}`；`office-agents` 的记录与新卷时逐列相同（`placed=S(office-agents)`，另外两列为空）；实例里 `agentPresets/list` 列出十个办公预设。停止后该包目录逐文件等于镜像种子，那个子目录不存在，没有不属于 uid 1001 或不可写的条目。
+    - 第三次启动：就绪；助手种类恰好 `measure`；审计和记录不变。
+- 每个 `it` 经 `runNetworkAcceptance` 输出一行读回（各次启动的助手种类、审计条数、关键记录是否符合），供车道证据引用；读回不含摘要以外的 profile 内容。
+- 实现方不能运行 Docker 用例：报告里对每个场景的每个期望值（助手种类、记录三列、审计、实例行、抛出的消息）给出推出它的生产代码位置；推不出或与本 fixture 不符的，停止并报告，不改期望去迁就猜测，也不改生产代码。
+- 必须保持：`platform/src/` 不改；23.2 用例的断言和读回；其他 Docker 用例不改；`volumeProbe` 现有调用方的行为；不新增对运行中 DSH 的写操作（场景只读 `agentPresets/list`）。
+- 文档：`platform/test/README.md` 在 23.2 用例的说明之后加这两个文件的说明（各场景一句，含「卸载是文件系统模拟」和「`placed` 改写表示换过镜像」）。
+- 证据：`pnpm check`、`pnpm dead-code`、`pnpm duplicate-code`（新夹具文件不是 `*.test.ts`，会被扫描）、`pnpm lint:tests`、`pnpm lint:pr origin/main HEAD` 退出 0；`pnpm exec vitest list --project docker` 列出两个新文件的五个用例和 23.2 的用例。编排方在经审查的最终 SHA 上跑 `pnpm lane:vps` 并 `pnpm lane:vps:post`，贴出五个场景的读回。
+- 不覆盖：规格「重新替换仍失败」（待完成记录的重试再次失败得到 `profile-unrecognized`）不在 23.4 的任务行里，由 23.1 的单元测试承担。
+- 改动行数：预计超过 400 行（两个用例文件加上移动的夹具，移动的行在 `scripts/pr-diff-lines.sh` 里按增删各算一次）；只有测试和文档，`diff-limit-exempt` 由编排方按授权决定并在 PR 描述写明原因。
+- 边界：`platform/test/profile-sync-docker-fixture.ts`（新）、`platform/test/profile-sync-skip.docker.test.ts`（新）、`platform/test/profile-sync-failure.docker.test.ts`（新）、`platform/test/profile-sync-upgrade.docker.test.ts`（只改引入）、`platform/test/container-start-docker-fixture.ts`（只加 `volumeProbe` 的可选参数）、`platform/test/README.md`。
+
+Review focus (23.3–23.4): 每个期望值能从生产代码推出，没有靠猜；场景的前提确实走到要测的判定分支（`placed` 改写、删除哪些记录）；跳过的包在卷里逐项不变；符号链接场景的诱饵论证成立且诱饵不变；失败场景里没有网络、容器和遗留助手；重试后包目录等于种子且属主正确；root 探针只用于场景 E、只动该用户自己的卷；抽取夹具是移动而不是复制，23.2 的断言未变；用例之间不共享用户和卷。
+
 ## 24. 实例页与审计页显示新细节（`platform/web/`）
 
 依赖：第 22、35 组（被删除账号的审计事件由第 35 组写入）；个人默认清除的显示另成一个后续切片（#854），依赖第 15 组和本组；第 15 组已合入（#807）。
