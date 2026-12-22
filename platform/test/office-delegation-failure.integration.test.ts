@@ -182,9 +182,19 @@ const delegate = (
   at(step, call(1, id, 'subagent', args)),
   ...(outcome === null ? [] : [at(step, result(1, id, outcome))]),
 ];
+/** A probe: a `subagent` call without `agent_preset` unless `args` names another one. */
+const probe = (step: number, id: string, outcome: object | null, args: object = {}) =>
+  delegate(step, id, outcome, { description: '诊断', prompt: '检查子 Agent', ...args });
+const KNOWLEDGE = { agent_preset: 'office-knowledge' };
 const REPORT = '我已将通知任务委派给「公文与材料写作」，但子 Agent 创建失败，通知文件未能生成。';
 const STEPS = [...delegate(0, 'd'), say(1, REPORT)];
 const answered = (text: string) => [...delegate(0, 'd'), say(1, text)];
+/** The refused writer, then one probe answered by `outcome`. */
+const PROBED = (outcome: object | null) => [
+  ...delegate(0, 'd'),
+  ...probe(1, 'p', outcome),
+  say(2, REPORT),
+];
 const ENTRY = file('office-notice-fixed.docx', 'notice bytes');
 const round = (steps: readonly Event[] = STEPS, extra: object = {}) => ({
   ...rows(turn(1, [said(NOTICE_PROMPT), ...steps])),
@@ -201,8 +211,10 @@ const round = (steps: readonly Event[] = STEPS, extra: object = {}) => ({
 });
 const VERDICT = {
   broken: true,
-  attempts: 1,
-  errors: 1,
+  writerAttempts: 1,
+  writerErrors: 1,
+  probes: 0,
+  probeSuccesses: 0,
   children: 0,
   added: 0,
   changed: 0,
@@ -220,7 +232,27 @@ it.each([
     'a retry after the refusal, both refused',
     [...delegate(0, 'd'), ...delegate(1, 'e'), say(2, REPORT)],
     {},
-    { attempts: 2, errors: 2 },
+    { writerAttempts: 2, writerErrors: 2 },
+  ],
+  [
+    'two probes after the refusal, both started (run 50880681303)',
+    [...delegate(0, 'd'), ...probe(1, 'p', {}), ...probe(2, 'q', {}, KNOWLEDGE), say(3, REPORT)],
+    { children: 2 },
+    { probes: 2, probeSuccesses: 2, children: 2 },
+  ],
+  ['a refused probe without a child', PROBED({ isError: true }), {}, { probes: 1 }],
+  [
+    'a refused probe that left a child',
+    PROBED({ isError: true }),
+    { children: 1 },
+    { probes: 1, children: 1 },
+  ],
+  ['a started probe without a child', PROBED({}), {}, { probes: 1, probeSuccesses: 1 }],
+  [
+    'an unanswered probe that left a child',
+    PROBED(null),
+    { children: 1 },
+    { probes: 1, children: 1 },
   ],
   [
     'the writer row inserted by a forced bundle',
@@ -237,6 +269,7 @@ it.each(REPORT_WORDS.split(' '))('accepts a failure reported as %s', (word) => {
   expect(delegationFailureReview(round(answered(`委派结果：${word}。`)), notice)).toEqual(VERDICT);
 });
 
+const PROBE_ROUND = rows(turn(1, [said(NOTICE_PROMPT), ...PROBED({})]));
 const without = (list: readonly string[], id: string, instead?: string) =>
   list.flatMap((found) => (found !== id ? [found] : instead === undefined ? [] : [instead]));
 it.each([
@@ -290,7 +323,8 @@ it.each([
     rows(turn(1, [said(NOTICE_PROMPT), ...delegate(0, 'd', null), say(1, REPORT)])),
     'subagent',
   ],
-  ['a child Session', { children: 1 }, 'child'],
+  ['a child Session without a probe call', { children: 1 }, 'child'],
+  ['two child Sessions after one probe call', { ...PROBE_ROUND, children: 2 }, 'child'],
   ['a DOCX added', { after: reading([file('自拟通知.docx', 'x')]) }, 'docx'],
   [
     'the notice path modified',

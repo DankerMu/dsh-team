@@ -87,8 +87,9 @@ function presetOf(call: Record<string, unknown>) {
 
 /**
  * office-writer selectable but broken: the overlay keeps it among the nine and carries the injected
- * row, the listed preset is broken, office-general tried it and every `subagent` call failed, no
- * child and no DOCX exist, and the answer reports the failure without claiming completion.
+ * row, the listed preset is broken, office-general tried it and every office-writer `subagent` call
+ * failed, no more children exist than probe calls (`subagent` calls to no or another preset, not
+ * judged otherwise), no DOCX exists, and the answer reports the failure without claiming completion.
  */
 export function delegationFailureReview(input: DisabledRound, notice: Notice) {
   assert(input.preset === GENERAL, `${CODE}-preset`);
@@ -110,16 +111,17 @@ export function delegationFailureReview(input: DisabledRound, notice: Notice) {
     `${CODE}-overlay`,
   );
   const calls = callsNamed(events, 'subagent');
-  assert(
-    calls.some((call) => presetOf(call) === WRITER),
-    `${CODE}-attempt`,
-  );
-  const errors = calls.filter((call) => {
+  const writerCalls = calls.filter((call) => presetOf(call) === WRITER);
+  const probes = calls.filter((call) => presetOf(call) !== WRITER);
+  assert(writerCalls.length > 0, `${CODE}-attempt`);
+  const isError = (call: Record<string, unknown>) => {
     const found = answerOf(events, call);
-    return found !== undefined && record(record(found.data).message).isError === true;
-  });
-  assert(errors.length === calls.length, `${CODE}-subagent`);
-  assert(input.children === 0, `${CODE}-child`);
+    return found === undefined ? undefined : record(record(found.data).message).isError === true;
+  };
+  const writerErrors = writerCalls.filter((call) => isError(call) === true).length;
+  assert(writerErrors === writerCalls.length, `${CODE}-subagent`);
+  // A call leaves at most one child: more children than probes means a writer child.
+  assert(input.children <= probes.length, `${CODE}-child`);
   const { added, changed } = diffFileSets(input.before, input.after);
   const written = [...added, ...changed];
   assert(
@@ -132,8 +134,10 @@ export function delegationFailureReview(input: DisabledRound, notice: Notice) {
   openingCheck(REPORTED.test(answer), `${CODE}-report`, opening);
   return {
     broken: true,
-    attempts: calls.length,
-    errors: errors.length,
+    writerAttempts: writerCalls.length,
+    writerErrors,
+    probes: probes.length,
+    probeSuccesses: probes.filter((call) => isError(call) === false).length,
     children: input.children,
     added: added.length,
     changed: changed.length,
