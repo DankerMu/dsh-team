@@ -2,7 +2,7 @@ import swagger from '@fastify/swagger';
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Socket } from 'node:net';
-import { adminRoutes } from './admin/index.ts';
+import { adminRoutes, localAccountDeleteRoutes } from './admin/index.ts';
 import {
   createSourceAddressResolver,
   currentSessionRoutes,
@@ -108,6 +108,7 @@ export async function buildApp(
   logDestination?: LogDestination,
   resolveUpstream?: GatewayUpstreamResolver,
   instanceService?: InstanceService,
+  adminTokenPath?: string,
 ): Promise<FastifyInstance> {
   const app = Fastify({
     logger: {
@@ -160,6 +161,8 @@ export async function buildApp(
       cookieSecure: config.cookieSecure,
       resolveSourceAddress,
     });
+    // One per-user single flight for the administrator routes and the local deletion entry.
+    const pending = new Set<string>();
     await app.register(adminRoutes, {
       database,
       resolveSourceAddress,
@@ -167,6 +170,14 @@ export async function buildApp(
       documentServerBundled: config.documentServer !== null,
       upstreamMode: config.upstreamMode,
       shutdown: shutdown.signal,
+      pending,
+      ...(instanceService === undefined ? {} : { service: instanceService }),
+    });
+    // Outside adminRoutes, whose entry hook requires a session for every route inside it.
+    await app.register(localAccountDeleteRoutes, {
+      database,
+      pending,
+      ...(adminTokenPath === undefined ? {} : { tokenPath: adminTokenPath }),
       ...(instanceService === undefined ? {} : { service: instanceService }),
     });
     await app.register(instanceRoutes, {

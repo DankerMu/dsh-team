@@ -218,6 +218,8 @@ export async function withApp(
     /** `performance.now()` deadline of the teardown close; never the case's step deadline. */
     teardownDeadline?: number;
     instanceService?: InstanceService;
+    /** Where the local deletion entry writes its token at readiness; none when omitted. */
+    adminTokenPath?: string;
   } = {},
 ): Promise<void> {
   const lines: string[] = [];
@@ -245,6 +247,7 @@ export async function withApp(
       },
       resolveUpstream,
       options.instanceService,
+      options.adminTokenPath,
     );
     await run(app, database, lines);
   } catch (error) {
