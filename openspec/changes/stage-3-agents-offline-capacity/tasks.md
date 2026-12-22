@@ -3667,43 +3667,51 @@ Review focus (17.4): 注入确实让 `office-writer` 留在可选值里（覆盖
 - [ ] 18.1 `platform-nav` 客户端读取覆盖层配置的 `disabledAgents`，打开 Session 时与该 Session 的 `agentPreset` 比对（不识别错误码，见 design 决定 13 和事实核查 1 的 11.1(a)、(d)），显示中文提示「该 Agent 已被管理员停用」；插件单元测试；验证：`pnpm test`，17.1 的 Docker 用例加断言提示文字可见、零意外控制台错误并截图
 - [ ] 18.2 `docs/EMPLOYEE_GUIDE.md` 写明被停用 Agent 的 Session 的表现；验证：`pnpm fmt:check` 通过
 
-Fixture (18.1, #813): fixture level expanded（员工可见的失败表现；客户端注入点已由 11.1(d) 在真实镜像上确定；一处客户端改动，一条 Docker 断言）。
+Fixture (18.1, #813): fixture level expanded（员工可见的失败表现；客户端注入点已由 11.1(d) 在真实镜像上确定；一处客户端改动，17.1 用例里加一次 Web 启动和浏览器断言）。
 
-Risk packs: selected - 浏览器 UI 证据（Docker 真实镜像、截图、零控制台错误）；配置校验（宿主半边对 `disabledAgents` 失败即抛错，与 `pluginCatalog` 同一做法）；客户端注入（manifest 的 `dsh.client.inject` 与模块 `inject` 一致）；已有 Session 的兼容行为（17.1 的 RPC 断言不变）。not selected - 关键路径（见「版本」）、真实模型（不涉及模型）、生成器（`generate.ts:549-556` 已写出 `disabledAgents`，不改）、18.2 的员工指南。
+Risk packs: selected - 浏览器 UI 证据（Docker 真实镜像、截图、零控制台错误）；配置校验（宿主半边对 `disabledAgents` 失败即抛错，与 `pluginCatalog` 同一做法）；客户端注入（manifest 的 `dsh.client.inject` 与模块 `inject` 一致）；已有 Session 的兼容行为（17.1 的三次 RPC 启动及其断言不变）。not selected - 关键路径（见「版本」）、真实模型（不涉及模型）、生成器（`generate.ts:549-556` 已写出 `disabledAgents`，不改）、18.2 的员工指南。
 
 - 事实（只读核对）：
   - 生成器把 `platform-nav` 行的 `config` 写成 `{ admin, pluginCatalog, disabledAgents: [...policy.disabled] }`（`platform/src/managed-config/generate.ts:549-556`；规格 `specs/managed-config/spec.md:101`：按清单顺序，没有时为空数组，不论 bundle 状态都写）。
-  - 宿主半边 `plugins/platform-nav/index.js:35-46` 今天只把 `{ admin, pluginCatalog }` 作为 global `__DSH_TEAM_PLATFORM_NAV__` 推入 `webserver/index-inject`；`pluginCatalog`（`:14-34`）缺省为 `{}`（较旧的只有 admin 的行），存在而形状不对就抛 `TypeError`。
-  - 客户端半边 `client.js` 用 `pageValue(key)` 读这个 global（`:11-15`），模块 `inject: ['slots']`（`:281`）；manifest `dsh.client.inject` 只有 `@deepseek-ai/dsh-client-ui-sidebar`（`package.json`）。
-  - 11.1(d)（`design.md:329`、本文件 :3203-3208）：在真实镜像上成立的做法是客户端模块注入 `sessions`，用 `ctx.inject(['conversation'], cb)` 嵌套取 `conversation`，读 `ctx.sessions.list.getSnapshot()` 的 `ids` 与 `byId[id].projectionValues.agentPreset`，`subscribe` 并立即扫一次，命中时 `conversation.blocks.set(sessionId, { reason })`；manifest 声明 `@deepseek-ai/dsh-api-session-controller` 与 `@deepseek-ai/dsh-client-ui-conversation`。参考实现 `platform/test/agent-disable-probe-client.js:17,32-35,54-75`，Docker 证据 `agent-disable-probe.docker.test.ts`。不加插件的对照启动：打开时没有任何提示，发送后只有英文 Toast `… (gateway/internal)`（`design.md:194`）。
-- 版本：不升 `plugins/platform-nav/package.json` 的 `0.1.0`。`platform-nav` 经过 #431、#509 等四次客户端改动都没有升版本；用户镜像按 `images/dsh-user/Dockerfile:131-133` 的固定文件名单复制 `package.json index.js client.js cordis.patch.yml` 到 `/opt/dsh-team/platform-nav/`，覆盖层直接插入 `/opt/dsh-team/platform-nav/index.js`（规格 `:101`），没有员工副本要同步。所以 `images/dsh-user/preinstalled-versions.json` 不改，本 PR 不触及关键路径。
+  - 宿主半边 `plugins/platform-nav/index.js:40-47` 今天只把 `{ admin, pluginCatalog }` 作为 global `__DSH_TEAM_PLATFORM_NAV__` 推入 `webserver/index-inject`；`pluginCatalog`（`:14`起）缺省为 `{}`（较旧的只有 admin 的行），存在而形状不对就抛 `TypeError`。
+  - 客户端半边 `client.js` 用 `pageValue(key)` 读这个 global（`:9-13`），模块 `inject: ['slots']`（`:281`）；manifest `dsh.client.inject` 只有 `@deepseek-ai/dsh-client-ui-sidebar`（`package.json`）。
+  - 11.1(d)（`design.md:196`、`:329`，本文件 11.1 的 (d)）在真实镜像上成立的做法：客户端模块注入 `sessions`，在 `ctx.inject(['conversation'], cb)` 的回调里订阅 `ctx.sessions.list` 并立即扫一次，每次扫描读快照的 `ids` 与 `byId[id].projectionValues.agentPreset`，对每个命中的 id 调 `conversation.blocks.set(sessionId, { reason })`（每次扫描都调，不去重）；manifest 声明 `@deepseek-ai/dsh-api-session-controller` 与 `@deepseek-ai/dsh-client-ui-conversation`。参考实现 `platform/test/agent-disable-probe-client.js:17,60-77`。#802 的结论：组合框被阻断，占位文字为中文提示，DOM 中没有英文错误，控制台没有错误。不加插件的对照启动：打开时没有任何提示，发送后只有英文 Toast `resume failed … Unknown agent preset: office-event (gateway/internal)`。
+  - 17.1 的 `round()`（`platform/test/agent-enable.docker.test.ts:126-185`）是一次 `execScript(… runPlan …)`：容器里自己起 DSH、跑完 RPC 就退出，不发布宿主端口。它生成的行绑定在那次启动自己的网络地址上（`webAddress(lifecycleWebNetwork(lifecycle, 'ae-<label>'))`），不能拿去起另一个 Web 容器。
+- 版本：不升 `plugins/platform-nav/package.json` 的 `0.1.0`。依据是决定 12 的 `preinstalled-version-pin`（`design.md:186`）：在每个现有卷都有平台同步记录之前，预装包的版本号保持不变，否则无记录的老卷会被跳过同步。`catalog-check.mjs register` 会把 `/opt/dsh-team/platform-nav/` 拷进员工 Web profile 的 `node_modules`（`plugins/platform-nav/README.md:71`、`images/dsh-user/catalog-check.mjs:518-521`），但那份副本未被选中，生效的是覆盖层的绝对 `/opt` 行，所以新客户端随镜像生效，卷里的副本由同步按决定 11 处理。Dockerfile `:131-133` 的文件名单不变，`images/dsh-user/catalog.json` 不记内容摘要，`preinstalled-versions.json` 不改：本 PR 不改 `images/dsh-user/`，不触及关键路径。
 - 宿主半边（`index.js`）：
-  - 新函数 `disabledAgents(config)`，与 `pluginCatalog` 同一做法：字段缺省为 `[]`（较旧的行）；存在时必须是数组，每项是匹配 `^[a-z][a-z0-9-]*$` 的字符串且不重复，否则抛 `TypeError('platform-nav config.disabledAgents …')`，插件加载失败（配置错误即失败，不静默回退）。
+  - 新函数 `disabledAgents(config)`，与 `pluginCatalog` 同一做法：字段缺省为 `[]`（较旧的行）；存在时必须是数组，每项是匹配 `^[a-z0-9]+(-[a-z0-9]+)*$` 的字符串且不重复，否则抛不回显输入的 `TypeError`，插件加载失败（配置错误即失败，不静默回退）。模式与清单 id 的 `KEBAB_ID`（`platform/src/plugin-catalog/catalog.ts:11`）相同；插件不能导入平台代码，所以写成字面量并在注释里指明出处。
   - global 的值改为 `{ admin, pluginCatalog, disabledAgents }`，数组按配置顺序原样发布。
 - 客户端半边（`client.js`）：
-  - manifest `dsh.client.inject` 改为 `['@deepseek-ai/dsh-client-ui-sidebar', '@deepseek-ai/dsh-api-session-controller', '@deepseek-ai/dsh-client-ui-conversation']`；模块 `inject` 改为 `['slots', 'sessions']`；`conversation` 照 11.1(d) 用 `ctx.inject(['conversation'], cb)` 嵌套取。`client.types.d.ts` 的上下文类型同步扩展（`pnpm typecheck` 含 `plugins/platform-nav/tsconfig.json`）。
+  - manifest `dsh.client.inject` 改为 `['@deepseek-ai/dsh-client-ui-sidebar', '@deepseek-ai/dsh-api-session-controller', '@deepseek-ai/dsh-client-ui-conversation']`；模块 `inject` 改为 `['slots', 'sessions']`；`conversation` 用 `ctx.inject(['conversation'], cb)` 嵌套取。这是 11.1(d) 在发行版上证明过的组合，不换成别的注入写法。`client.types.d.ts` 的上下文类型同步扩展（`pnpm typecheck` 含 `plugins/platform-nav/tsconfig.json`）。
+  - 读 global 的 `disabledAgents`：是数组时取其中的字符串项，其他情况当作空（客户端对 global 一贯宽容，如 `admin`；严格校验在宿主半边）。
   - 纯函数 `disabledSessionIds(snapshot, disabled)`：返回 `snapshot.ids` 中 `byId[id]?.projectionValues?.agentPreset` 是字符串且在 `disabled` 里的 id，按 `ids` 顺序；快照为空、`ids` 不是数组、行或 `projectionValues` 缺失、`agentPreset` 缺失或不是字符串时不返回该 id，不抛错。
-  - `disabledAgents` 为空数组（或 global 缺这个字段）时不订阅 `sessions`，也不取 `conversation`。非空时：订阅 `sessions.list` 并立即扫一次；每次扫描对 `disabledSessionIds` 里尚未阻断的 id 调一次 `conversation.blocks.set(id, { reason: '该 Agent 已被管理员停用' })`，同一页面里同一 id 只调一次（记在模块内的集合里）。快照稍后才出现该 Session 时，在那次更新里阻断。
+  - 停用集合为空时不订阅 `sessions`，也不调 `ctx.inject`。非空时在 `ctx.inject(['conversation'], cb)` 的回调里订阅 `ctx.sessions.list` 并立即扫一次；每次扫描对 `disabledSessionIds` 的每个 id 调 `conversation.blocks.set(id, { reason: '该 Agent 已被管理员停用' })`，不去重、不记已阻断集合（探测就是这样做的；模块级集合会在阻断槽被别处清掉或 `conversation` 重新提供后让提示永久消失）。快照稍后才出现该 Session 时，在那次更新里阻断。不加发行版上没验证过的退订或释放逻辑。
   - 不识别错误码（design 决定 13，`design.md:196`）；不 `try/catch` 吞掉异常；不改 `sidebar.footer.action` 槽和 `lockSwitches()` 的行为。
   - 停用集合在页面生命周期内不变（global 在服务页面时发布）；重新启用要重启实例，新页面的 global 不含该 id，所以不需要解除阻断。
 - 单元测试（`pnpm test`，每文件覆盖率 80%）：
-  - `client.test.js`：现有 `apply` 测试的模拟上下文补上 `sessions`、`inject`，行为不变。新增：`disabledSessionIds` 的通过样本，以及快照为空、`ids` 非数组、行缺失、`projectionValues` 缺失、`agentPreset` 不是字符串、预设不在停用集合里各一例；`disabledAgents` 为空时不订阅、不调 `inject`；命中时 `blocks.set` 恰好一次、参数为该 id 与精确的中文 `reason`；后续快照更新加入命中 Session 时在那次更新里阻断；同一 Session 的重复更新不再调用；未停用的 Session 不阻断。
-  - `index.test.js`：global 带 `disabledAgents`（按配置顺序）；字段缺省得到 `[]`；非数组、含非字符串、含空串、含不匹配模式的字符串、含重复项各抛 `TypeError`。
-- Docker 断言（17.1 的用例 `platform/test/agent-enable.docker.test.ts:349`，第二次启动、`office-event` 已停用之后，RPC 断言保持原样）：
-  - 用这次启动真实生成的覆盖层（其中 `platform-nav` 行带 `disabledAgents: ['office-event']`），不用测试自有的客户端包。起该员工的 Web 和隔离浏览器，从侧栏打开 `office-event` 的旧 Session（沿用 11.1(d) 探测的打开方式），断言：
-    - 两轮历史可见（规格 `specs/office-agents/spec.md:173-186`「打开被停用 Agent 的旧 Session」）；
-    - 页面上可见「该 Agent 已被管理员停用」（在打开后的有限等待内出现）；
-    - 尝试输入并发送后，没有新的用户回合，页面上没有 `Unknown agent preset`、`gateway/internal`、`resume failed` 这类英文错误文本（规格「向旧 Session 发消息」：员工看到中文提示）；
-    - 截图 `agent-enable-disabled-notice.png` 写进该用例的证据目录；
-    - 浏览器错误账本为 0，不过滤（「零意外控制台错误」按零错误执行，没有例外名单）。
-  - 第三次启动（重新启用）的 RPC 断言不变。改该用例上方 `:347-348` 的注释（不再说组合框阻断不属于本用例）。
-  - 共用浏览器助手：11.1(d) 探测里的 Web 启动、浏览器、打开 Session、截图与错误账本助手抽到一个共享测试置备模块，探测文件改为导入，行为不变；不从一个 Docker 测试文件导入另一个。只抽本条用到的部分。
-- 文档：`plugins/platform-nav/README.md` 的 Page global（`:14-18`）写上 `disabledAgents`；新增一节说明停用提示（注入、比对、阻断、只调一次、不识别错误码）；Trusted delivery（`:69`）的注入声明与 Verification 段同步。
-- 证据：`pnpm check` 退出 0；单元测试先红后绿；`pnpm lint:pr origin/main HEAD` 退出 0；编排方在经审查的最终 SHA 上跑 `pnpm lane:vps` 并 `lane:vps:post`（`agent-enable.docker.test.ts` 在 `pnpm test:docker` 里），PR 写明截图路径与零错误。
-- 回到用户：真实镜像上 `blocks.set` 的提示不可见或打开即出现英文错误时停下回到用户，不改成更弱的提示（design Open Questions，issue「以 11.1(d) 为前提」）；改动行数超过 400 时，先回到用户决定是否加 `diff-limit-exempt`。
-- 边界：只改 `plugins/platform-nav/`、`agent-enable.docker.test.ts` 的 17.1 用例、共享浏览器置备模块和探测文件的导入；不改生成器、`images/`、DSH 源码、`docs/EMPLOYEE_GUIDE.md`（18.2）。
+  - `client.test.js`：现有 `apply` 测试的模拟上下文补上 `sessions`、`inject`，行为不变。新增：`disabledSessionIds` 的通过样本，以及快照为空、`ids` 非数组、行缺失、`projectionValues` 缺失、`agentPreset` 不是字符串、预设不在停用集合里各一例；global 的 `disabledAgents` 为空数组、缺失、不是数组时不订阅、不调 `inject`；命中时 `blocks.set` 的参数为该 id 与精确的中文 `reason`；后续快照更新加入命中 Session 时在那次更新里阻断；同一 Session 的重复扫描以相同参数再次调用；未停用的 Session 不阻断。
+  - `index.test.js`：global 带 `disabledAgents`（按配置顺序）；字段缺省得到 `[]`；非数组、含非字符串、含空串、含不匹配模式的字符串、含重复项各抛 `TypeError`，消息不含输入。
+- Docker 断言（17.1 的用例 `platform/test/agent-enable.docker.test.ts:349` 起；`a1`、`a2`、`a3` 三次 `round()` 及其断言逐字不变）：
+  - 位置：`second`（a2）的断言之后、`third`（a3）之前，另起一次 Web 启动 `a2w`，不复用 `round()`：
+    - `network = lifecycleWebNetwork(lifecycle, 'ae-a2w')`；行为 `[...generatedRows(second.composition, webAddress(network), await storedStates(['office-event'])), ...MODEL_BOUNDARY]`，与 a2 同一组合、同一停用状态，只换成这次启动自己的地址（`MODEL_BOUNDARY` 与探测的 `probeBase` 同构，零控制台错误是在这个模型边界下证明的；适配器文件已由前两次 `round()` 写进家目录卷）。
+    - 先断言这些行里 `platform-nav` 的 `disabledAgents` 为 `['office-event']`、`preset-office-event` 被停用（沿用该文件已有的 `disabledAgents(rows)`、`disabledPresets(rows)`），证明用的是真实生成的覆盖层；不加任何测试自有的客户端包。
+    - 用共享的 `withWeb`（`writeManagedConfig` 加 `runWebStartup` 加 `qualifyHostSession`，容器经 `registerContainer` 登记，`finally` 里停掉，所以 a3 开始前已停）和 `withBrowser`（`isolatedBrowserRuntime(lifecycle.runId)`）。
+  - 浏览器里依次做，并把每一步的结果（DOM 事实、回合数、发送结果、错误账本）先写进 `.run/issue809/agent-enable-a2w-<runId>.json` 再断言，一次车道失败就能定位：
+    1. `openSession(page, sessionId)` 从侧栏打开 a1 建的 Session；`[data-conversation-session="<id>"] [data-chat-turn]` 的元素数记为 `turns`，至少为 2，且页面 `innerText` 含 `SETTLED`（规格 `specs/office-agents/spec.md:173-186`「打开被停用 Agent 的旧 Session」：历史可读）。
+    2. 10 秒内共享 `domFacts` 的 `notice.innerText` 或 `notice.attribute` 为真（与 11.1 的 `candidateHolds` 同一判据：占位文字可能只在属性里；`html` 一项不算可见）。此时截图 `.run/issue809/agent-enable-disabled-notice-<runId>.png`。
+    3. `sendAttempt(page)` 返回 `clicked: false`（组合框被阻断：不能输入，或发送按钮不可用）。返回 `clicked: true` 即失败。
+    4. 之后 5 秒内每 250ms 采样：`domFacts` 的 `english` 始终为空，英文清单恰为 `Unknown agent preset`、`gateway/internal`、`agent-preset/not-found`、`resume failed`；回合元素数始终等于 `turns`（规格「向旧 Session 发消息」：员工看到中文提示，没有英文错误）。
+    5. `consoleErrors(browser)` 等于 `[]`，不过滤（「零意外控制台错误」按零错误执行，没有例外名单）。
+  - a3 已有的断言（`userTurns(resumed)` 为 3、三条回答、三次请求）不改，它们同时是「浏览器步骤没有新增回合、没有改动历史」的旁证。改该用例上方 `:347-348` 的注释（不再说组合框阻断不属于本用例）。
+  - 共享浏览器置备：新建 `platform/test/session-browser-fixture.ts`，把探测文件里本条要用的助手原样移过去：`evaluate`、`until`、`capture`、`click`、`openSession`、`domFacts`（提示文字与英文清单改为参数）、`sendAttempt`、`consoleErrors`、`withBrowser`、`withWeb`（改为接收 lifecycle、容器名、网络、行和用户，行由调用方给）。探测文件改为导入，传它原有的 `NOTICE`、`ENGLISH` 和 `probeBase` 行，行为不变；`watch`、`visibleLines`、`field`、`tryCandidate` 留在探测里。不从一个 Docker 测试文件导入另一个，不复制助手。新建前先 grep 现有置备模块里有没有等价的 CDP 助手，有就用现有的。
+- 文档：`plugins/platform-nav/README.md` 的 Page global 写上 `disabledAgents` 及其校验；新增一节说明停用提示（注入、比对、每次扫描阻断、不识别错误码、重新启用后新页面不再阻断）；Trusted delivery 的注入声明与 Verification 段同步。
+- 改动行数：预计超过 400。助手移动按增删各算一次（约 190 行，两边合计约 380 行），再加功能本身。提交顺序固定为：先一个只移动助手、行为不变的提交（`test(platform)`），再是功能提交。开 PR 时编排方按 `PR diff size guard` 的实际计数问用户二选一：单 PR 加 `diff-limit-exempt`，或先合入只含移动提交的 PR 再合功能 PR（顺序合入，不堆叠）。实现方不为凑行数删减测试或断言。
+- PR 写明：边界比 issue 的 PR Boundary（只改 `plugins/platform-nav/` 和 17.1 断言）宽，多了共享置备模块和探测文件的导入，原因是不复制助手；issue 正文的「识别 `agent-preset/not-found`」已被决定 13 取代，本实现不识别错误码。
+- 证据：`pnpm check` 退出 0；单元测试先红后绿；`pnpm lint:pr origin/main HEAD` 退出 0；编排方在经审查的最终 SHA 上跑 `pnpm lane:vps`，在删除 staging 前用 scp 取回 `.run/issue809/` 的截图和 `a2w` 证据并查看截图，再 `lane:vps:post`；PR 写明截图路径与零错误。探测用例（`agent-disable-probe.docker.test.ts`）在同一车道里通过，证明移动没有改变行为。
+- 回到用户（不改成更弱的判定）：真实镜像上提示不可见；打开或发送后出现英文错误；`sendAttempt` 返回 `clicked: true`；a3 已有断言因 Web 启动而失败。出现任一情况时停下，贴 `a2w` 证据并问用户（design Open Questions，issue「以 11.1(d) 为前提」）。
+- 边界：只改 `plugins/platform-nav/`、`agent-enable.docker.test.ts` 的 17.1 用例、新的共享置备模块和探测文件里被移走的助手及其导入；不改生成器、`images/`、DSH 源码、`docs/EMPLOYEE_GUIDE.md`（18.2）。
 
-Review focus (18.1): 宿主校验与 `pluginCatalog` 同一做法、失败即抛错；客户端只在有停用 id 时订阅，且同一 Session 只阻断一次；manifest 注入与模块注入一致；Docker 断言用真实覆盖层、提示可见、零错误、截图；探测行为不变；没有复制助手。
+Review focus (18.1): 宿主校验与 `pluginCatalog` 同一做法、失败即抛错；客户端只在有停用 id 时订阅，每次扫描都阻断、不去重；manifest 注入与模块注入一致；Docker 断言用单独的 Web 启动和真实生成的覆盖层，提示可见、发送被阻断、零英文错误、零控制台错误、截图；`a1`–`a3` 的 RPC 断言未动；探测行为不变；没有复制助手。
 
 Suggested fixture level: expanded - 改员工可见的失败表现，客户端拦截点由探测确定
 Minimal mergeable slice: 18.1 单独合入；18.2 随后
