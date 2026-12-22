@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { arch, platform, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { expect, it } from 'vitest';
 import {
   applyMigrations,
@@ -23,6 +24,20 @@ import {
 } from './managed-policy-fixture.ts';
 import { runUserImage, type UserImageLifecycle } from './user-image-fixture.ts';
 import { webAddress } from './web-startup-fixture.ts';
+import {
+  capture,
+  consoleErrors,
+  domFacts,
+  evaluate,
+  MS,
+  openSession,
+  sendAttempt,
+  until,
+  withBrowser,
+  withWeb,
+} from './session-browser-fixture.ts';
+import type { MappedPageHandle } from '../../scripts/probe-mapped-host.mjs';
+import { isolatedBrowserRuntime } from '../../scripts/probe-browser-runtime.mjs';
 
 type Row = Readonly<Record<string, unknown>>;
 type AgentStates = ReturnType<typeof agentStates>;
@@ -218,6 +233,111 @@ const disabledAgents = (rows: readonly Row[]) =>
     .filter((entry) => entry.id === 'platform-nav')
     .map((entry) => record(entry.config).disabledAgents);
 
+// 18.1 (#813): the employee-visible notice, and every English error text the page must not show.
+const NOTICE = '该 Agent 已被管理员停用';
+const ENGLISH = [
+  'Unknown agent preset',
+  'gateway/internal',
+  'agent-preset/not-found',
+  'resume failed',
+];
+/** `domFacts`' notice as rendered text or an attribute (a placeholder); its `html` does not count. */
+const noticeVisible = (facts: unknown) => {
+  const notice = record(record(facts).notice);
+  return notice.innerText === true || notice.attribute === true;
+};
+
+/**
+ * The 18.1 browser steps on a1's Session, each result recorded in `report` (and persisted) before
+ * the next; nothing is asserted here.
+ */
+async function noticeSteps(
+  browser: MappedPageHandle,
+  sessionId: string,
+  screenshot: string,
+  step: (name: string, value: unknown) => void,
+): Promise<void> {
+  const { page } = browser;
+  step('opened', await openSession(page, sessionId));
+  const root = JSON.stringify(`[data-conversation-session="${sessionId}"]`);
+  const history = async () =>
+    record(
+      await evaluate(
+        page,
+        `(() => { const root = document.querySelector(${root}); const turns = root ? [...root.querySelectorAll('[data-chat-turn]')] : []; return { settled: (root?.innerText ?? '').split(${JSON.stringify(SETTLED)}).length - 1, chatTurns: turns.length, chatTurnValues: [...new Set(turns.map((el) => el.getAttribute('data-chat-turn')))] }; })()`,
+      ),
+    );
+  // openSession returns at the first rendered turn; a1's two answers may render after it.
+  await until(async () => Number((await history()).settled) >= 2, MS);
+  step('history', await history());
+  const facts = async () => record(await domFacts(page, NOTICE, ENGLISH));
+  await until(async () => noticeVisible(await facts()), 10_000);
+  step('notice', await facts());
+  step('screenshot', await capture(page, screenshot));
+  step('send', await sendAttempt(page));
+  const english = new Set<string>();
+  let samples = 0;
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    for (const hit of list((await facts()).english)) english.add(String(hit));
+    samples += 1;
+    await delay(250);
+  }
+  step('afterSend', { samples, english: [...english] });
+  step('consoleErrors', consoleErrors(browser));
+}
+
+/**
+ * 18.1 (#813): a separate Web start `a2w` with a2's composition and stored states on its own
+ * address, the real generated overlay and the 17.1 model boundary, no test-owned client. The
+ * evidence file holds every step's result before any assertion runs.
+ */
+async function disabledNotice(
+  lifecycle: UserImageLifecycle,
+  composition: ManagedComposition,
+  sessionId: string,
+): Promise<void> {
+  const network = lifecycleWebNetwork(lifecycle, 'ae-a2w');
+  const states = await storedStates(['office-event']);
+  const generated = generatedRows(composition, webAddress(network), states);
+  expect(disabledAgents(generated)).toEqual([['office-event']]);
+  expect(disabledPresets(generated)).toEqual([{ id: 'preset-office-event', disabled: true }]);
+  const evidence = join(process.cwd(), '.run', 'issue809');
+  mkdirSync(evidence, { recursive: true });
+  const report: Record<string, unknown> = { runId: lifecycle.runId, label: 'a2w', sessionId };
+  const file = join(evidence, `agent-enable-a2w-${lifecycle.runId}.json`);
+  const persist = () => {
+    writeFileSync(file, JSON.stringify(report, null, 2));
+  };
+  const step = (name: string, value: unknown) => {
+    report[name] = value;
+    persist();
+  };
+  const screenshot = join(evidence, `agent-enable-disabled-notice-${lifecycle.runId}.png`);
+  const container = `dsh-team-test-${lifecycle.runId}-ae-a2w`;
+  const rows = [...generated, ...MODEL_BOUNDARY];
+  try {
+    await withWeb(lifecycle, container, network, rows, 'aeenablea2w0', (origin, cookie) =>
+      withBrowser(isolatedBrowserRuntime(lifecycle.runId), origin, cookie, (browser) =>
+        noticeSteps(browser, sessionId, screenshot, step),
+      ),
+    );
+  } catch (error) {
+    report.failure = error instanceof Error ? (error.stack ?? error.message) : String(error);
+    throw error;
+  } finally {
+    persist();
+  }
+
+  expect(report.opened).toBe(true);
+  expect(Number(record(report.history).settled)).toBeGreaterThanOrEqual(2);
+  expect(noticeVisible(report.notice)).toBe(true);
+  expect(record(report.notice).english).toEqual([]);
+  expect(record(report.send).clicked).toBe(false);
+  expect(record(report.afterSend).english).toEqual([]);
+  expect(report.consoleErrors).toEqual([]);
+}
+
 // 17.2 (#810) expected general config, built from the canonical patch rather than the generator.
 const WEB_TOOL = '@deepseek-ai/dsh-tool-web';
 const SUBAGENT_TOOL = '@deepseek-ai/dsh-tool-subagent';
@@ -344,8 +464,8 @@ it('reads the canonical office patch for a bundle the employee closed and still 
   });
 });
 
-// The send path is RPC `session/prompt`, refused natively by DSH; the composer block and its
-// Chinese notice (group 18) are not part of this case.
+// The RPC send path is `session/prompt`, refused natively by DSH; between a2 and a3 a separate Web
+// start `a2w` checks the Web page (18.1): the composer is blocked with the Chinese notice.
 it('keeps a disabled office-event Session readable, refuses its RPC prompt and resumes it once re-enabled', async () => {
   await inUserImage('disabled-session', async (lifecycle) => {
     // Three containers on one home, each overlay generated from that boot's stored states.
@@ -382,6 +502,9 @@ it('keeps a disabled office-event Session readable, refuses its RPC prompt and r
     expect(typed(before, 'agent-preset/selected')).toHaveLength(selected);
     expect(presetOf(second.fields.projections)).toBe('office-event');
     expect(requests(second.files, sessionId)).toEqual(served);
+
+    if (typeof sessionId !== 'string') throw new Error('a1 created no Session');
+    await disabledNotice(lifecycle, second.composition, sessionId);
 
     const third = await round(lifecycle, 'a3', [], { kind: 'a3', full: true }, 'issue809');
     expect(disabledPresets(third.rows)).toEqual([]);
