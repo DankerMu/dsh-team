@@ -37,11 +37,28 @@ Subnet pool, upstream mode and platform container name (`PLATFORM_SUBNET_POOL`, 
 
 Run `pnpm --silent cli admin create <email>` from source, or `node platform/dist/cli.js admin create <email>` after building. The source wrapper requires `--silent`: plain `pnpm cli` prints its lifecycle command banner before Node validates arguments and can disclose rejected password arguments. Never supply a password in arguments; silence prevents wrapper disclosure, not shell-history or process-argument exposure. Export the existing configuration, including required `PLATFORM_PUBLIC_URL` and the intended `PLATFORM_DATA_DIR`; the CLI does not load `.env` itself. Interactive input **and** output are mandatory, and password arguments/environment input are not supported.
 
-Standalone `node platform/dist/cli.js --help` (or `pnpm --silent cli --help` from source) succeeds without configuration or a terminal and creates no data. Only that exact single argument is help; extra or misplaced arguments still fail without echoing credentials.
+Standalone `node platform/dist/cli.js --help` (or `pnpm --silent cli --help` from source) prints `Usage: admin create <email> | admin delete <email> | probe ragflow | busy` and succeeds without configuration or a terminal; it creates no data, reads no token and sends no request. Only that exact single argument is help; extra or misplaced arguments still fail without echoing credentials.
 
 New accounts receive an active administrator identity after two matching hidden password entries. Existing accounts offer password reset with default **no**: promotion otherwise preserves password, status (including disabled), identity, creation time, and sessions. An existing administrator without reset is a no-op. Reset revokes all target sessions and records the actual promotion/reset events atomically; it does not issue a CLI session or enable disabled accounts. A concurrent target change rejects the operation; rerun rather than overwrite the newer account.
 
 The command restores terminal mode and releases its database/listeners on completion or cancellation. Success is reported only after account/session/audit commit. Administrator web-page availability remains owned by the later administrator UI issue.
+
+### Account deletion
+
+`admin delete <email>` (`pnpm --silent cli admin delete <email>` from source; in a deployment `docker compose … exec -T platform node platform/dist/cli.js admin delete <email>`) deletes a disabled account whose instance is stopped through the same implementation as the administrator route (`platform/src/admin/README.md` § Account deletion), with no actor and no source address in `account.deleted`. It is non-interactive: no terminal, no stdin, no password, no signal handling. Exactly three arguments; anything else prints the usage line, and an invalid email prints `Invalid email`, both before configuration is read.
+
+The command never opens the database and never deletes by itself: it reads the token the running service wrote to `<PLATFORM_DATA_DIR>/admin.token` and sends one `POST /_platform/local/account-delete` to the service's own address (`PLATFORM_HOST` as `busy` maps it: `0.0.0.0` → `127.0.0.1`, `::` → `[::1]`) with a 30-second deadline. Run it on the platform's machine with the platform's configuration: the entry admits only same-machine connections.
+
+Output is one fixed English line and the exit code is 0 or 1; nothing from the arguments, the token or the response is echoed:
+
+| Situation                                                                                                                                | Output                                                                                       | Exit |
+| ---------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- | ---- |
+| Deleted                                                                                                                                  | stdout `Account deleted`                                                                     | 0    |
+| No token file, or the connection is refused                                                                                              | stderr `Platform service is not running; nothing was deleted`                                | 1    |
+| 401, or a token file that is unreadable or not 64 lowercase hex characters (a stale token, another data directory)                       | stderr `Platform service did not accept the request; nothing was deleted`                    | 1    |
+| 404 with the account-not-found body                                                                                                      | stderr `Account not found`                                                                   | 1    |
+| 409 with a known reason                                                                                                                  | stderr the reason's fixed sentence (the `admin` module's table)                              | 1    |
+| Anything else: 400, 500, 503, another 404, an unknown reason, an unexpected body, a timeout, a dropped connection, invalid configuration | stderr `Account deletion failed; check the account before retrying` (the outcome is unknown) | 1    |
 
 ## RAGFlow probe
 
@@ -96,7 +113,7 @@ Platform-image Docker calls use the canonical verification client environment: f
 
 Verify with: Actual Node and pinned silent-pnpm processes with hidden-input PTYs. Command: `pnpm test:cli`.
 
-direct/silent-wrapper argument rejection without disclosure/data, hidden input/restored echo, atomic account/audit/session outcomes and HTTP admin login; RAGFlow probe against a request-recording fake RAGFlow; busy against health, DSH and Docker doubles
+direct/silent-wrapper argument rejection without disclosure/data, hidden input/restored echo, atomic account/audit/session outcomes and HTTP admin login; RAGFlow probe against a request-recording fake RAGFlow; busy against health, DSH and Docker doubles; `admin delete` (`cli-delete.integration.test.ts`, also selected by `pnpm test:cli`) as a real child process, directly and through the silent wrapper, against the in-process platform with a fake Engine: deletion with its account, instance, volumes, network and null-actor audit, refusals with every row and resource unchanged, the shared single flight with a held administrator deletion, and an unchanged database file when the service is not running
 
 ## Evidence required: Platform image
 
