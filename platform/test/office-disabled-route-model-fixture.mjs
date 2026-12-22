@@ -16,10 +16,11 @@ import { officeReadScript } from './office-docx-fixture.ts';
 import { settleTurns } from './office-round-fixture.mjs';
 
 /**
- * A disabled-route case on the default 综合办公 seat: the catalog switched to the route's disabled
- * set first (restarting, on a new browser, only when the set changes), `/data/work` reset and
- * seeded, one turn on the page the switch returned, then the route's verdict over the history, both
- * file-set reads, the child count, overlay and artifact. A failure writes `disabledFailureRecord`.
+ * A disabled-route case on the default 综合办公 seat: the route's `prepare` script run first when it
+ * has one, the catalog switched to the route's disabled set (restarting, on a new browser, only when
+ * the set changes) and the preset list read, `/data/work` reset and seeded, one turn on the page
+ * the switch returned, then the route's verdict over the history, both file-set reads, the child
+ * count, overlay, preset list and artifact. A failure writes `disabledFailureRecord`.
  */
 export async function runDisabledRouteScenario(io, build) {
   const { rpc, exec, evidence, catalog } = io;
@@ -29,9 +30,14 @@ export async function runDisabledRouteScenario(io, build) {
   const run = async (script) => JSON.parse(await exec(script));
   const files = () => run(officeReadScript(READ_FILE_SET, '/data/work', 'office-files-observer'));
   try {
+    if (route.prepare !== undefined) {
+      const prepared = await run(route.prepare.script);
+      assert(prepared.status === 'written', route.prepare.code);
+    }
     const switched = await catalog(route.disabled);
     const overlay = switched.rows;
     page = switched.page;
+    const { presets } = await rpc('agentPresets/list', {});
     for (const { script, code } of [WORKSPACE_RESET, ...route.seeds]) {
       const written = await run(script);
       assert(written.status === 'written', code);
@@ -50,7 +56,16 @@ export async function runDisabledRouteScenario(io, build) {
     assert(Array.isArray(listed.items), 'office-session-list');
     const children = listed.items.filter((row) => row.parentSessionId === sessionId).length;
     const artifact = route.read === undefined ? undefined : await run(route.read);
-    const round = { ...snapshot, prompt: route.prompt, before, after, children, overlay, artifact };
+    const round = {
+      ...snapshot,
+      prompt: route.prompt,
+      before,
+      after,
+      children,
+      overlay,
+      artifact,
+      presets,
+    };
     const verdict = route.review(round);
     await captureSettledScreenshot(page, join(evidence, `${ID}-completed.png`));
     await writeFile(join(evidence, `${ID}.json`), JSON.stringify(verdict));

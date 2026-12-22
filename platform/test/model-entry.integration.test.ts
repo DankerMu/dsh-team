@@ -141,7 +141,7 @@ it('registers runners for exactly the registered cases of manifest Agents', () =
   for (const id of Object.keys(MODEL_AGENT_CASES)) expect(ids).toContain(id);
 });
 
-it('runs twenty-three cases: each specialist manual then delegated, office-general manual then its four disabled routes last', () => {
+it('runs twenty-four cases: each specialist manual then delegated, office-general manual, its four disabled routes, then the delegation failure last', () => {
   const cases = Object.entries(MODEL_AGENT_CASES).flatMap(([id, entries]) =>
     entries.map((entry) => [`${id}/${entry.case}`, entry.phase]),
   );
@@ -167,6 +167,7 @@ it('runs twenty-three cases: each specialist manual then delegated, office-gener
       `office-general/disabled-${name}`,
       `office-general-disabled-${name}`,
     ]),
+    ['office-general/delegation-failure', 'office-general-delegation-failure'],
   ]);
 });
 
