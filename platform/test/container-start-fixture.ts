@@ -103,6 +103,8 @@ export interface StartupDaemon {
   requests: StartupRequest[];
   containers: Map<string, Container>;
   networks: Map<string, StartupNetwork>;
+  /** Test-seeded volumes by name; creation through the Engine never records one. */
+  volumes: Map<string, unknown>;
   overrides: Map<string, Reply>;
   /** Test-owned actual address applied by start and connect attachments, never the declaration. */
   actualAddresses: Map<string, string>;
@@ -331,6 +333,18 @@ function publishedPorts(body: Record<string, unknown>): Record<string, unknown> 
   return ports;
 }
 
+/** Creation is echoed, never recorded: only test-seeded volumes can be inspected or deleted. */
+function volumeRequest(volumes: Map<string, unknown>, request: StartupRequest): Reply | undefined {
+  const name = /^\/volumes\/([^/?]+)$/.exec(request.path)?.[1];
+  if (name === undefined) return undefined;
+  if (name === 'create') return { status: 201, document: request.body };
+  const found = volumes.get(name);
+  if (found === undefined) return { status: 404, document: { message: 'not found' } };
+  if (request.method !== 'DELETE') return { status: 200, document: found };
+  volumes.delete(name);
+  return { status: 204 };
+}
+
 /** External Engine boundary only; composition/generation/writing/auditing remain real. */
 export function startupDaemon(): StartupDaemon {
   const requests: StartupRequest[] = [];
@@ -338,6 +352,7 @@ export function startupDaemon(): StartupDaemon {
   const overrides = new Map<string, Reply>();
   const actualAddresses = new Map<string, string>();
   const networkState = startupNetworks(containers, actualAddresses);
+  const volumes = new Map<string, unknown>();
   let compositionOutput = COMPOSITION;
   const profile = fixtureProfile();
   let nextContainerId = START_CONTAINER;
@@ -405,11 +420,10 @@ export function startupDaemon(): StartupDaemon {
     before?.(request);
     const override = discoveryReply(request);
     if (override !== undefined) return override;
-    const networkReply = networkState.reply(request);
-    if (networkReply !== undefined) return networkReply;
+    const engineReply = networkState.reply(request) ?? volumeRequest(volumes, request);
+    if (engineReply !== undefined) return engineReply;
     const { method, path, body } = request;
     if (path.startsWith('/images/')) return { status: 200, document: { Id: START_IMAGE } };
-    if (path === '/volumes/create') return { status: 201, document: body };
     if (path.startsWith('/containers/create?')) return createContainer(path, body);
     const target = new URL(`http://docker${path}`).pathname.split('/')[2];
     const container = [...containers.values()].find(
@@ -480,6 +494,7 @@ export function startupDaemon(): StartupDaemon {
     requests,
     containers,
     networks: networkState.networks,
+    volumes,
     overrides,
     actualAddresses,
     reply,

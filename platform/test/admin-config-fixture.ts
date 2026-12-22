@@ -70,7 +70,7 @@ export async function administrator(app: FastifyInstance, database: DatabaseHand
 export function delayedConfigBody(
   app: FastifyInstance,
   path: string,
-  method: 'PUT' | 'POST' = 'PUT',
+  method: 'PUT' | 'POST' | 'DELETE' = 'PUT',
 ) {
   const admitted = Promise.withResolvers<undefined>();
   app.addHook('preParsing', (request, _reply, payload, done) => {
