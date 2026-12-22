@@ -3805,7 +3805,7 @@ Fixture (20.1, #816): fixture level expanded（关键路径上的判定规则；
 Risk packs: selected - 关键路径（`platform/src/orchestrator/`，PR 描述写明，人工逐行白盒审查）；判定表完整性（design 决定 12 的每一行、行与行的优先顺序）；持久状态的转移（输出的每条记录都能被 19.1 的 `writeProfilePackage` 接受）；下游调用方（23.1 的两段写入、失败码和审计）。not selected - 数据库迁移（19.1 已交付）；审计写入与失败码常量（22.1）；助手、启动接线和 Docker 用例（23.x）；HTTP 契约；真实模型。
 
 - 事实（只读核对）：
-  - 规则来源：design 决定 12 的判定表和它下面两段（`design.md:169-188`）、决定 11（`design.md:157-165`，助手回报每个包的种子摘要、员工副本摘要或「不存在」「未计算」、两边 `package.json` 的 `version`）、`specs/instance-lifecycle/spec.md:5-20,60-73`。
+  - 规则来源：design 决定 12 的判定表和它后面的几段（`design.md:169-188`）、决定 11（`design.md:157-165`，助手回报每个包的种子摘要、员工副本摘要或「不存在」「未计算」、两边 `package.json` 的 `version`）、`specs/instance-lifecycle/spec.md:5-20` 和它的场景（`spec.md:24-83`）。
   - 19.1 已合入：`ProfilePackageRecord { placedSha256, skippedSeedSha256, pendingSeedSha256 }`（各为 `string | null`）经 `platform/src/db/index.ts` 导出；`writeProfilePackage` 整行覆盖，并拒绝三列全为 `null` 的记录。所以「不用写」必须表示成「没有要写的记录」，不能表示成一条全空记录。
   - 唯一已有的封闭失败码是 `PROFILE_INCOMPATIBLE`（`platform/src/audit/record.ts:33`）；`profile-unrecognized` 的常量由 22.1 加在同一处。本任务不定义这个字面量的第二份，也不改 `platform/src/audit/`。
   - `knip.json` 把 `src/**/*.test.ts` 列为入口，只被单元测试使用的导出不算死代码；调用方（23.1）在本模块内，不需要经 `index.ts` 导出。
@@ -3815,6 +3815,7 @@ Risk packs: selected - 关键路径（`platform/src/orchestrator/`，PR 描述�
   - `seed: { sha256: string; version: string }`，镜像种子副本的摘要和 `package.json` 版本。
   - `copy: { version: string; sha256: string | null } | null`，员工副本：`null` 表示不存在；存在时版本总是已知，`sha256` 为 `null` 表示还没计算。
   - 形状无法识别不是输入：23.1 在调用之前就以 `profile-unrecognized` 拒绝启动。摘要和版本的形状由 23.1 在解析助手回报时校验，这里不再校验。版本按字符串全等比较，不做语义化版本解析。
+  - 留给 23.1 的 fixture 决定、本任务不预设的两点：`package.json` 能解析但没有字符串 `version` 时助手怎么回报；有待完成记录的包在重试之前是否仍做形状检查（先删后拷中途失败可能留下没有 `package.json` 的目录，`design.md:162,182`）。
 - 输出是一个按 `action` 区分的联合类型，每种只带它需要的字段，不能表示出互相矛盾的组合：
   - `{ action: 'need-copy' }`：需要员工副本的摘要；调用方让助手算出后带着 `copy.sha256` 再调用一次。
   - `{ action: 'keep'; record: ProfilePackageRecord | null }`：不动包目录，不记审计。`record` 非空时写入它（把现有副本认作原始副本）；为 `null` 时什么都不写。
@@ -3839,12 +3840,13 @@ Risk packs: selected - 关键路径（`platform/src/orchestrator/`，PR 描述�
   - `skip` 的记录：输入的 `skippedSeedSha256` 已等于 `seed.sha256` 时为 `null`（不写、不审计）；否则 `placedSha256` 保持输入的值，`skippedSeedSha256` 为 `seed.sha256`，`pendingSeedSha256` 为 `null`。无记录时的跳过不写 `placedSha256`。
   - 「同一种子只记一次跳过」只抑制审计和写入，不抑制判定：每次启动仍按上面的顺序走，所以员工把副本恢复成记录的那一份后，下次启动会被替换。
 - 单元测试（`profile-sync-decision.test.ts`，先红后绿；摘要用互不相同的 64 位十六进制常量，期望值写成完整对象并用 `toEqual` 比较）：
-  - 判定表每一行各至少一例，标题写明是哪一行：待完成；有记录且种子相同；有记录、种子不同、副本等于记录；有记录、种子不同、副本不等于记录；有记录、种子不同、副本不存在；无记录、版本相同、摘要相同；无记录、版本相同、摘要不同；无记录、版本不同；无记录、副本不存在。
+  - 判定表每一行各至少一例，标题写明是哪一行：待完成；有记录且种子相同；有记录、种子不同、副本等于记录（这一例的 `copy.version` 与 `seed.version` 不同，证明有记录时不比较版本）；有记录、种子不同、副本不等于记录；有记录、种子不同、副本等于新种子但不等于记录（仍是 `skip`）；有记录、种子不同、副本不存在；无记录、版本相同、摘要相同；无记录、版本相同、摘要不同；无记录、版本不同；无记录、副本不存在。
   - 待完成优先于其他行：`pending` 与 `placed` 同时非空且种子等于 `placed` 时仍是 `replace`；待完成摘要与当前种子不同时 `pending.pendingSeedSha256` 是当前种子；只有 `pending` 的行（`placed` 为空）也是 `replace`。`copy` 为不存在、未计算、已计算三种时结果相同。
   - 「重试仍失败即 `profile-unrecognized`」在本层的体现：有待完成记录时 `retry` 为真，第 3、4 条的 `replace` 的 `retry` 为假。
   - 「未计算」：第 2 条在 `copy.sha256` 为 `null` 时直接 `keep`；第 3 条和第 4 条版本相同的情况返回 `need-copy`；第 4 条版本不同时不要摘要，直接 `skip`。
   - 「同一种子只记一次跳过」：把第一次 `skip` 输出的记录作为下一次的输入，同一种子得到 `record: null`；换一个种子摘要后再次得到非空记录，`skippedSeedSha256` 是新种子。有记录和无记录两种跳过各做一遍。
-  - 只有跳过标记的行按无记录处理：版本相同且摘要相同 → `keep`，记录里 `skippedSeedSha256` 为 `null`；版本相同且摘要不同 → `replace`，`pending` 保留旧的 `skippedSeedSha256`，`placed` 里为 `null`。
+  - 去重不抑制判定：记录为 `{ placed: A, skipped: B }`、种子为 B 时，副本摘要未计算 → `need-copy`，副本摘要等于 A → `replace`；记录只有 `skipped: B`、种子为 B、版本相同时，摘要未计算 → `need-copy`。
+  - 只有跳过标记的行按无记录处理（标记等于当前种子和不等于当前种子各做一遍，结果相同）：版本相同且摘要相同 → `keep`，记录里 `skippedSeedSha256` 为 `null`；版本相同且摘要不同 → `replace`，`pending` 保留旧的 `skippedSeedSha256`，`placed` 里为 `null`。
   - 「待完成记录重试」的完整一轮：从第 3 条的 `replace` 取 `pending` 作为下一次输入 → `replace`、`retry: true`；再取它的 `placed` 作为输入、种子不变 → `keep`、`record: null`。
   - 输出的每条记录至少有一列非空（对上面各例统一断言）。
   - 不修改输入：传入 `Object.freeze` 过的记录、种子和副本，各分支不抛错，输入内容不变。
