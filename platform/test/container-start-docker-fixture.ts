@@ -42,12 +42,16 @@ export function bridgeAddress(container: Record<string, unknown>, userId: string
   return address;
 }
 
-/** One-off offline probe over the user's existing home/work pair; never triggers copy-up. */
+/**
+ * One-off offline probe over the user's existing home/work pair; never triggers copy-up. It runs
+ * as the image's uid1001 unless `user` names another (`--user`).
+ */
 export async function volumeProbe(
   lifecycle: UserImageLifecycle,
   userId: string,
   script: string,
   phase: string,
+  user?: string,
 ): Promise<string> {
   const name = `dsh-team-test-${lifecycle.runId}-${randomUUID()}`;
   lifecycle.registerContainer(name);
@@ -64,6 +68,7 @@ export async function volumeProbe(
       `type=volume,source=dsh-team-home-${userId},target=/data/home,volume-nocopy`,
       '--mount',
       `type=volume,source=dsh-team-work-${userId},target=/data/work,volume-nocopy`,
+      ...(user === undefined ? [] : ['--user', user]),
       lifecycle.imageId,
       'python3',
       '-c',

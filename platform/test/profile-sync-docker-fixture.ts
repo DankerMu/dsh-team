@@ -1,12 +1,20 @@
 import { randomUUID } from 'node:crypto';
+import { dirname, join } from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { expect } from 'vitest';
+import { applyMigrations, openDatabase } from '../src/db/index.ts';
 import type { DatabaseHandle } from '../src/db/index.ts';
+import { createOrchestrator } from '../src/orchestrator/index.ts';
+import type { Orchestrator } from '../src/orchestrator/index.ts';
 import {
   bridgeAddress,
   inspectAsync,
   instanceRpcScript,
   record,
+  registerStartupUsers,
+  startDockerInstance,
   startupClient,
+  volumeProbe,
 } from './container-start-docker-fixture.ts';
 import { helperKind } from './profile-sync-fixture.ts';
 import type { UserImageLifecycle } from './user-image-fixture.ts';
@@ -144,16 +152,21 @@ export function records(database: DatabaseHandle, userId: string) {
     .map(record);
 }
 
-export function syncAudits(database: DatabaseHandle, userId: string) {
+/** The user's audit rows of one event type in order, details parsed. */
+function auditRows(database: DatabaseHandle, userId: string, eventType: string) {
   return database
     .prepare(
-      "SELECT actor_email, target, target_email, details FROM audit_events WHERE event_type='instance.profile-synced' AND target=? ORDER BY id",
+      'SELECT actor_email, target, target_email, details FROM audit_events WHERE event_type=? AND target=? ORDER BY id',
     )
-    .all(userId)
+    .all(eventType, userId)
     .map((row) => {
       const { details, ...rest } = record(row);
       return { ...rest, details: JSON.parse(String(details)) as unknown };
     });
+}
+
+export function syncAudits(database: DatabaseHandle, userId: string) {
+  return auditRows(database, userId, 'instance.profile-synced');
 }
 
 /** The released RPC inside the running instance as uid1001, at its own bridge address. */
@@ -198,4 +211,147 @@ export async function officePresets(rpc: Rpc): Promise<unknown[]> {
     )
     .map(({ id }) => id)
     .sort();
+}
+
+const EMAIL_DOMAIN = 'profile-sync.example.test';
+
+/**
+ * One package directory (path relative to /data/home) as `root` (its own entry, never followed)
+ * and, for a directory, `tree`; both null when nothing exists at the path.
+ */
+const SNAPSHOT_SCRIPT = String.raw`${PYTHON_TREE}
+relative = sys.argv[1]
+if relative.startswith('/') or '..' in relative.split('/'):
+    raise SystemExit('Unexpected snapshot path')
+path = '/data/home/' + relative
+if os.path.lexists(path):
+    root = entry(path)
+    print(json.dumps({'root': root, 'tree': tree(path) if root[0] == 'd' else None}, sort_keys=True))
+else:
+    print(json.dumps({'root': None, 'tree': None}))
+`;
+
+type RecordColumns = Record<
+  'placed_sha256' | 'skipped_seed_sha256' | 'pending_seed_sha256',
+  string | null
+>;
+
+/**
+ * One account's new volume after its first start on the current image, stopped: `placed` are
+ * its eight records, `seed(id)` the seed digest S(id) they hold. `start` waits for readiness;
+ * `probe` runs a Python script over the stopped volume pair (uid1001 unless `user`).
+ */
+export interface SyncScenario {
+  readonly lifecycle: UserImageLifecycle;
+  readonly userId: string;
+  readonly email: string;
+  readonly database: DatabaseHandle;
+  readonly owner: Orchestrator;
+  readonly events: readonly HelperEvent[];
+  readonly placed: readonly Record<string, unknown>[];
+  readonly freshKinds: readonly string[];
+  readonly seed: (id: string) => string;
+  readonly start: () => Promise<{ containerId: string; kinds: string[] }>;
+  readonly stop: () => Promise<unknown>;
+  readonly probe: (
+    script: string,
+    phase: string,
+    user?: string,
+  ) => Promise<Record<string, unknown>>;
+  readonly snapshot: (path: string) => Promise<Record<string, unknown>>;
+}
+
+/** The new volume's records with package `id`'s three columns replaced. */
+export function withRecord(
+  { placed }: SyncScenario,
+  id: string,
+  columns: RecordColumns,
+): Record<string, unknown>[] {
+  return placed.map((row) => (row.package === id ? { package: id, ...columns } : row));
+}
+
+export function deleteRecord({ database, userId }: SyncScenario, id: string): void {
+  expect(
+    database.prepare('DELETE FROM profile_packages WHERE user_id=? AND package=?').run(userId, id)
+      .changes,
+  ).toBe(1);
+}
+
+/** Exactly these audits of `eventType` for the user: no actor, the user as target. */
+export function expectAudits(
+  { database, userId, email }: SyncScenario,
+  eventType: 'instance.profile-synced' | 'instance.start-failed',
+  details: readonly Record<string, string>[],
+): void {
+  expect(auditRows(database, userId, eventType)).toEqual(
+    details.map((detail) => ({
+      actor_email: null,
+      target: userId,
+      target_email: email,
+      details: detail,
+    })),
+  );
+}
+
+/**
+ * The common opening of every skip and failure scenario: a new account's first start on the
+ * current image measures, digests every copy and composes, places eight records without an
+ * audit, and is stopped; `body` then runs, and the owner is drained and the database closed.
+ */
+export async function runSyncScenario(
+  lifecycle: UserImageLifecycle,
+  name: string,
+  body: (scenario: SyncScenario) => Promise<string>,
+): Promise<string> {
+  const userId = lifecycle.runId.replaceAll('-', '').slice(0, 12);
+  const database = openDatabase(join(dirname(lifecycle.overlayDirectory), `${name}.db`));
+  const { client, events } = observedClient(lifecycle, userId);
+  const owner = createOrchestrator({
+    client,
+    database,
+    config: { upstreamMode: 'published-loopback', platformContainerName: 'dsh-team-platform' },
+  });
+  const probe = async (script: string, phase: string, user?: string) =>
+    record(JSON.parse(await volumeProbe(lifecycle, userId, script, phase, user)));
+  const opened = {
+    lifecycle,
+    userId,
+    email: `${userId}@${EMAIL_DOMAIN}`,
+    database,
+    owner,
+    events,
+    async start() {
+      const from = events.length;
+      const started = await startDockerInstance(owner, lifecycle, userId, AUTHORITY);
+      return { containerId: started.containerId, kinds: startWindow(events.slice(from)).kinds };
+    },
+    stop: () => owner.stopUserContainer({ userId, reason: 'admin' }),
+    probe,
+    snapshot: (path: string) => probe(SNAPSHOT_SCRIPT, path),
+  };
+  try {
+    applyMigrations(database);
+    registerStartupUsers(lifecycle, database, [userId], EMAIL_DOMAIN);
+    const fresh = await opened.start();
+    expect(fresh.kinds).toEqual(['measure', 'digest', 'composition']);
+    const placed = records(database, userId);
+    expect(placed.map((row) => row.package)).toEqual(CATALOG_IDS);
+    for (const row of placed)
+      expect(row).toMatchObject({
+        placed_sha256: expect.stringMatching(/^[0-9a-f]{64}$/) as unknown,
+        skipped_seed_sha256: null,
+        pending_seed_sha256: null,
+      });
+    expect(syncAudits(database, userId)).toEqual([]);
+    await opened.stop();
+    const seed = (id: string) => {
+      const digest = placed.find((row) => row.package === id)?.placed_sha256;
+      if (typeof digest !== 'string') throw new Error('Missing seed digest');
+      return digest;
+    };
+    return await body({ ...opened, placed, freshKinds: fresh.kinds, seed });
+  } finally {
+    await owner.drain();
+    database.close();
+  }
 }
