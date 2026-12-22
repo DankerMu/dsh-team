@@ -16,7 +16,7 @@ interface AccountList {
 }
 interface Selection {
   account: Account;
-  action: 'disabled' | 'active' | 'password';
+  action: 'disabled' | 'active' | 'password' | 'delete';
 }
 interface ReadAttempt {
   controller: AbortController;
@@ -67,7 +67,83 @@ function readList(value: unknown, page: number): AccountList {
   return { items: value.items, page, pageSize: 20, total: value.total };
 }
 
-function mutationFailure(status: number, action: Selection['action']): string {
+/** The delete route's closed 409 reasons; only own keys are ever shown. */
+const DELETE_CONFLICTS: Readonly<Record<string, string>> = {
+  self: '不能删除自己。',
+  'last-administrator': '不能删除最后一个管理员。',
+  'not-disabled': '账号已被重新启用，请先禁用。',
+  'instance-active': '实例仍在运行或仍保留容器，请等实例停止后重试。',
+  'creation-attempt': '实例创建尚未结束，请稍后重试。',
+  'email-unredactable': '该邮箱过长，暂不支持删除。',
+  'lifecycle-unsettled': '实例操作进行中，请稍后重试。',
+  'owner-mismatch': '员工卷或网络的归属异常，请联系维护者。',
+  'container-present': '员工容器仍然存在，请稍后重试。',
+  'network-endpoints': '员工网络仍在使用。',
+  'operation-in-progress': '该账号有操作正在进行，请稍后重试。',
+};
+const CONFIRMATIONS: Readonly<Record<Selection['action'], { title: string; detail: string }>> = {
+  disabled: { title: '禁用账号', detail: '将撤销该账号全部会话、断开连接并停止实例。' },
+  active: { title: '启用账号', detail: '启用后该账号可以再次登录，不恢复旧会话。' },
+  password: { title: '重置密码', detail: '该账号全部会话将失效，需使用新密码重新登录。' },
+  delete: {
+    title: '删除账号',
+    detail: '将删除该员工的文件和 Session，删除后不可恢复。请输入该账号的邮箱以确认。',
+  },
+};
+
+/** Deletion is confirmed only by the typed email; the other actions need no typed match. */
+function submittable(selection: Selection | null, entry: string): selection is Selection {
+  if (selection === null) return false;
+  return selection.action !== 'delete' || entry.trim().toLowerCase() === selection.account.email;
+}
+
+function mutationRequest(target: Selection, entry: string): { url: string; init: RequestInit } {
+  const send = (
+    path: string,
+    method: string,
+    body: unknown,
+  ): { url: string; init: RequestInit } => ({
+    url: `/_platform/api/admin/users/${target.account.id}${path}`,
+    init: {
+      method,
+      credentials: 'same-origin',
+      redirect: 'error',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    },
+  });
+  // The email goes as typed, only trimmed: the server normalizes it and checks it again.
+  if (target.action === 'delete') return send('', 'DELETE', { email: entry.trim() });
+  if (target.action === 'password') return send('/password', 'PUT', { newPassword: entry });
+  return send('/status', 'PUT', { status: target.action });
+}
+
+function succeeded(action: Selection['action'], status: number): boolean {
+  return status === (action === 'delete' ? 200 : 204);
+}
+
+function deleteConflict(body: ArrayBuffer): string {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(new TextDecoder().decode(body));
+  } catch {
+    // A body that is not JSON names no reason.
+    return ACTION_FAILURE;
+  }
+  const reason =
+    typeof parsed === 'object' && parsed !== null && 'reason' in parsed ? parsed.reason : null;
+  return typeof reason === 'string' && Object.hasOwn(DELETE_CONFLICTS, reason)
+    ? (DELETE_CONFLICTS[reason] ?? ACTION_FAILURE)
+    : ACTION_FAILURE;
+}
+
+function mutationFailure(status: number, action: Selection['action'], body: ArrayBuffer): string {
+  if (action === 'delete') {
+    if (status === 409) return deleteConflict(body);
+    if (status === 400) return '输入的邮箱与该账号不一致。';
+    if (status === 404) return '该账号已不存在。';
+    return ACTION_FAILURE;
+  }
   if (status === 400 && action === 'password') return '密码须为 6–256 个字符，请重新设置。';
   if (status === 409)
     return '无法完成操作：不能禁用自己或最后一位可用管理员，也可能有操作正在进行。';
@@ -80,7 +156,8 @@ export function AdminPage() {
   const [list, setList] = useState<AccountList | null>(null);
   const [state, setState] = useState<'loading' | 'ready' | 'failure' | 'denied'>('loading');
   const [selection, setSelection] = useState<Selection | null>(null);
-  const [password, setPassword] = useState('');
+  // The one typed value of the open dialog: the new password or the confirming email.
+  const [entry, setEntry] = useState('');
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const owner = useRef<ReadAttempt | null>(null);
@@ -90,14 +167,14 @@ export function AdminPage() {
   function closeSelection(): void {
     if (inFlight.current) return;
     setSelection(null);
-    setPassword('');
+    setEntry('');
   }
   const rejectAuthority = useCallback((status: number): boolean => {
     if (status !== 401 && status !== 403) return false;
     owner.current = null;
     setList(null);
     setSelection(null);
-    setPassword('');
+    setEntry('');
     setError('');
     setState('denied');
     if (status === 401) window.location.assign('/_platform/login');
@@ -157,35 +234,27 @@ export function AdminPage() {
 
   async function confirm(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
-    if (inFlight.current || selection === null) return;
+    // Re-checked here: Enter or a dispatched submit must not bypass the disabled button.
+    if (inFlight.current || !submittable(selection, entry)) return;
     inFlight.current = true;
     setPending(true);
     setError('');
     const target = selection;
-    const newPassword = password;
-    setPassword('');
+    const { url, init } = mutationRequest(target, entry);
+    setEntry('');
     try {
-      const response = await fetch(
-        `/_platform/api/admin/users/${target.account.id}/${target.action === 'password' ? 'password' : 'status'}`,
-        {
-          method: 'PUT',
-          credentials: 'same-origin',
-          redirect: 'error',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(
-            target.action === 'password' ? { newPassword } : { status: target.action },
-          ),
-        },
-      );
+      const response = await fetch(url, init);
+      let body: ArrayBuffer;
       try {
         // Complete even an empty 204 resource before releasing the mutation fence.
-        await response.arrayBuffer();
+        body = await response.arrayBuffer();
       } catch {
         if (!alive.current || rejectAuthority(response.status)) return;
         throw new Error('Account mutation response failed');
       }
       if (!alive.current || rejectAuthority(response.status)) return;
-      if (response.status !== 204) setError(mutationFailure(response.status, target.action));
+      if (!succeeded(target.action, response.status))
+        setError(mutationFailure(response.status, target.action, body));
       // Both success and failure observe durable server state; cleanup/transport may fail after commit.
       refresh();
     } catch {
@@ -198,7 +267,7 @@ export function AdminPage() {
       if (alive.current) {
         setPending(false);
         setSelection(null);
-        setPassword('');
+        setEntry('');
       }
     }
   }
@@ -216,7 +285,7 @@ export function AdminPage() {
   }
   function choose(account: Account, action: Selection['action']): void {
     if (inFlight.current) return;
-    setPassword('');
+    setEntry('');
     setSelection({ account: { ...account }, action });
   }
 
@@ -228,8 +297,8 @@ export function AdminPage() {
       list={list}
       state={state}
       selection={selection}
-      password={password}
-      setPassword={setPassword}
+      entry={entry}
+      setEntry={setEntry}
       pending={pending}
       error={error}
       submitSearch={submitSearch}
@@ -253,8 +322,8 @@ function AccountView({
   list,
   state,
   selection,
-  password,
-  setPassword,
+  entry,
+  setEntry,
   pending,
   error,
   submitSearch,
@@ -270,8 +339,8 @@ function AccountView({
   list: AccountList | null;
   state: 'loading' | 'ready' | 'failure' | 'denied';
   selection: Selection | null;
-  password: string;
-  setPassword: (value: string) => void;
+  entry: string;
+  setEntry: (value: string) => void;
   pending: boolean;
   error: string;
   submitSearch: (event: FormEvent<HTMLFormElement>) => void;
@@ -343,9 +412,11 @@ function AccountView({
         )}
         {selection !== null && (
           <AccountConfirmation
+            // A new target or action remounts the dialog so its input takes the focus again.
+            key={`${selection.account.id}:${selection.action}`}
             selection={selection}
-            password={password}
-            setPassword={setPassword}
+            entry={entry}
+            setEntry={setEntry}
             pending={pending}
             cancel={closeSelection}
             confirm={confirm}
@@ -433,6 +504,18 @@ function AccountRows({
                   >
                     重置密码
                   </button>
+                  {account.status === 'disabled' && (
+                    <button
+                      type="button"
+                      className="button-danger"
+                      disabled={pending}
+                      onClick={() => {
+                        choose(account, 'delete');
+                      }}
+                    >
+                      删除
+                    </button>
+                  )}
                 </td>
               </tr>
             );
@@ -445,25 +528,21 @@ function AccountRows({
 
 function AccountConfirmation({
   selection,
-  password,
-  setPassword,
+  entry,
+  setEntry,
   pending,
   cancel,
   confirm,
 }: {
   selection: Selection;
-  password: string;
-  setPassword: (value: string) => void;
+  entry: string;
+  setEntry: (value: string) => void;
   pending: boolean;
   cancel: () => void;
   confirm: (event: FormEvent<HTMLFormElement>) => void;
 }) {
-  const title =
-    selection.action === 'password'
-      ? '重置密码'
-      : selection.action === 'disabled'
-        ? '禁用账号'
-        : '启用账号';
+  const { title, detail } = CONFIRMATIONS[selection.action];
+  const typed = selection.action === 'password' || selection.action === 'delete';
   return (
     <dialog
       open
@@ -481,32 +560,21 @@ function AccountConfirmation({
     >
       <h2 id="admin-confirm-title">确认{title}</h2>
       <p>{selection.account.email}</p>
-      <p>
-        {selection.action === 'disabled'
-          ? '将撤销该账号全部会话、断开连接并停止实例。'
-          : selection.action === 'password'
-            ? '该账号全部会话将失效，需使用新密码重新登录。'
-            : '启用后该账号可以再次登录，不恢复旧会话。'}
-      </p>
+      <p>{detail}</p>
       <form aria-label="确认账号操作" onSubmit={confirm}>
-        {selection.action === 'password' && (
-          <>
-            <label htmlFor="reset-password">新密码</label>
-            <input
-              id="reset-password"
-              type="password"
-              autoComplete="new-password"
-              autoFocus
-              required
-              value={password}
-              disabled={pending}
-              onChange={(event) => {
-                setPassword(event.currentTarget.value);
-              }}
-            />
-          </>
+        {typed && (
+          <ConfirmationEntry
+            action={selection.action}
+            entry={entry}
+            setEntry={setEntry}
+            pending={pending}
+          />
         )}
-        <button type="submit" autoFocus={selection.action !== 'password'} disabled={pending}>
+        <button
+          type="submit"
+          autoFocus={!typed}
+          disabled={pending || !submittable(selection, entry)}
+        >
           {pending ? '正在提交…' : '确认'}
         </button>
         <button type="button" disabled={pending} onClick={cancel}>
@@ -514,5 +582,38 @@ function AccountConfirmation({
         </button>
       </form>
     </dialog>
+  );
+}
+
+/** The dialog's one typed input; it takes the focus so Escape reaches the dialog. */
+function ConfirmationEntry({
+  action,
+  entry,
+  setEntry,
+  pending,
+}: {
+  action: Selection['action'];
+  entry: string;
+  setEntry: (value: string) => void;
+  pending: boolean;
+}) {
+  const password = action === 'password';
+  const id = password ? 'reset-password' : 'delete-email';
+  return (
+    <>
+      <label htmlFor={id}>{password ? '新密码' : '账号邮箱'}</label>
+      <input
+        id={id}
+        type={password ? 'password' : 'text'}
+        autoComplete={password ? 'new-password' : 'off'}
+        autoFocus
+        required
+        value={entry}
+        disabled={pending}
+        onChange={(event) => {
+          setEntry(event.currentTarget.value);
+        }}
+      />
+    </>
   );
 }

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { AdminNavigation } from './admin-navigation.tsx';
+import { AGENT_NAMES } from './agent-names.ts';
 
 const EVENT_NAMES: Record<string, string> = {
   'account.registered': '注册',
@@ -9,6 +10,7 @@ const EVENT_NAMES: Record<string, string> = {
   'password.changed': '修改密码',
   'account.disabled': '禁用账号',
   'account.enabled': '启用账号',
+  'account.deleted': '删除账号',
   'password.reset': '重置密码',
   'admin.created': '创建管理员',
   'admin.promoted': '提升管理员',
@@ -51,7 +53,7 @@ interface AuditItem {
   targetEmail: string | null;
   target: string | null;
   sourceAddress: string | null;
-  details: { reason?: string; code?: string; package?: string; outcome?: string };
+  details: { reason?: string; code?: string; package?: string; outcome?: string; agent?: string };
 }
 interface Filters {
   eventType: string;
@@ -134,7 +136,8 @@ function validDetails(value: unknown): value is AuditItem['details'] {
     !Array.isArray(value) &&
     closedField(value, 'reason', STOP_NAMES) &&
     closedField(value, 'code', FAILURE_CODE_NAMES) &&
-    validSync(value)
+    validSync(value) &&
+    (!('agent' in value) || typeof value.agent === 'string')
   );
 }
 // A profile sync names its package and outcome together, or neither.
@@ -146,11 +149,13 @@ function validSync(value: object): boolean {
     closedField(value, 'outcome', SYNC_OUTCOME_NAMES)
   );
 }
-function detailText({ reason, code, package: name, outcome }: AuditItem['details']): string {
+function detailText({ reason, code, package: name, outcome, agent }: AuditItem['details']): string {
   if (reason !== undefined) return presentation(STOP_NAMES, reason);
   if (code !== undefined) return presentation(FAILURE_CODE_NAMES, code);
-  if (name === undefined || outcome === undefined) return '—';
-  return `${name} ${presentation(SYNC_OUTCOME_NAMES, outcome)}`;
+  if (name !== undefined && outcome !== undefined)
+    return `${name} ${presentation(SYNC_OUTCOME_NAMES, outcome)}`;
+  // A historical Agent id that a later manifest no longer carries is shown as itself.
+  return agent === undefined ? '—' : presentation(AGENT_NAMES, agent);
 }
 function validItem(value: unknown): value is AuditItem {
   if (typeof value !== 'object' || value === null) return false;
@@ -390,7 +395,7 @@ function AuditFilters({
 function AuditRows({ items }: { items: AuditItem[] }) {
   return (
     <div className="admin-table">
-      <table aria-label="审计记录">
+      <table className="audit-table" aria-label="审计记录">
         <thead>
           <tr>
             {['时间', '事件', '操作者邮箱', '对象邮箱', '对象', '来源地址', '细节'].map((name) => (

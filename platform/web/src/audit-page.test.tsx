@@ -202,6 +202,9 @@ it.each([
     { ...ITEM, details: { package: 'office-agents', outcome: 'removed' } },
     { ...ITEM, details: { package: 'office-agents', outcome: 'constructor' } },
     { ...ITEM, details: { package: 42, outcome: 'replaced' } },
+    { ...ITEM, details: { agent: 42 } },
+    { ...ITEM, details: { agent: null } },
+    { ...ITEM, details: { agent: ['office-slides'] } },
     { id: 7 },
     { id: 7, createdAt: 0 },
     { id: 7, createdAt: 0, type: 'login.failed' },
@@ -215,7 +218,7 @@ it.each([
   expect(view.textContent).not.toContain('暂无审计记录');
 });
 
-it('names the closed start failure codes and sync details and keeps agent and uncoded rows as —', async () => {
+it('names the closed start failure codes, sync details and cleared Agent and keeps uncoded rows as —', async () => {
   const failed = { ...ITEM, type: 'instance.start-failed' };
   const synced = { ...ITEM, type: 'instance.profile-synced' };
   const items = [
@@ -239,7 +242,7 @@ it('names the closed start failure codes and sync details and keeps agent and un
     'profile 结构无法识别',
     'office-agents 已替换',
     'dsh-better-sidebar 已跳过',
-    '—',
+    '演示文稿',
     '—',
   ]);
   expect(view.textContent).not.toContain('profile-incompatible');
@@ -464,6 +467,7 @@ it.each([
   ['agent-catalog.updated', '修改 Agent 目录'],
   ['instance.profile-synced', '同步预装包'],
   ['instance.agent-default-cleared', '清除个人默认 Agent'],
+  ['account.deleted', '删除账号'],
 ])('names the %s event in the filter and its row', async (type, name) => {
   const { view } = await ready(
     vi.fn<typeof fetch>().mockResolvedValue(receipt({ ...LIST, items: [{ ...ITEM, type }] })),
@@ -473,4 +477,58 @@ it.each([
   expect(option.textContent).toBe(name);
   expect(element(view, 'tbody tr', HTMLTableRowElement).textContent).toContain(name);
   expect(view.querySelector('tbody')?.textContent).not.toContain(type);
+});
+
+it('shows a deleted account in its stored redacted form exactly as answered', async () => {
+  const deleted = {
+    ...ITEM,
+    type: 'account.deleted',
+    targetEmail: 'a***@example.com',
+    details: {},
+  };
+  const { view } = await ready(
+    vi.fn<typeof fetch>().mockResolvedValue(receipt({ ...LIST, items: [deleted] })),
+  );
+
+  const cells = [...element(view, 'tbody tr', HTMLTableRowElement).cells].map(
+    (cell) => cell.textContent,
+  );
+  expect(cells.slice(1, 4)).toEqual(['删除账号', 'actor@example.com', 'a***@example.com']);
+  expect(cells.at(-1)).toBe('—');
+});
+
+it.each([
+  ['office-retired', 'office-retired'],
+  ['toString', 'toString'],
+  ['__proto__', '__proto__'],
+  ['constructor', 'constructor'],
+])(
+  'shows the cleared Agent %s that is not an own key of the name table as its id',
+  async (agent, shown) => {
+    const cleared = { ...ITEM, type: 'instance.agent-default-cleared', details: { agent } };
+    const { view } = await ready(
+      vi.fn<typeof fetch>().mockResolvedValue(receipt({ ...LIST, items: [cleared] })),
+    );
+
+    expect(element(view, 'tbody tr td:last-child', HTMLTableCellElement).textContent).toBe(shown);
+    expect(view.textContent).not.toContain('加载失败');
+  },
+);
+
+it('orders details reason, code, sync, Agent, then —', async () => {
+  const agent = 'office-slides';
+  const sync = { package: 'office-agents', outcome: 'replaced' };
+  const items = [
+    { ...ITEM, id: 4, details: { reason: 'idle', code: 'profile-incompatible', ...sync, agent } },
+    { ...ITEM, id: 3, details: { code: 'profile-unrecognized', ...sync, agent } },
+    { ...ITEM, id: 2, details: { ...sync, agent } },
+    { ...ITEM, id: 1, details: { agent } },
+  ];
+  const { view } = await ready(
+    vi.fn<typeof fetch>().mockResolvedValue(receipt({ ...LIST, items })),
+  );
+
+  expect([...view.querySelectorAll('tbody td:last-child')].map((cell) => cell.textContent)).toEqual(
+    ['空闲', 'profile 结构无法识别', 'office-agents 已替换', '演示文稿'],
+  );
 });

@@ -1017,6 +1017,17 @@ button:disabled {
   white-space: nowrap;
 }
 
+/* The audit table fits its container instead: long emails, targets, IPv6 sources and times wrap. */
+.admin .audit-table th,
+.admin .audit-table td:first-child,
+.admin .audit-table time {
+  white-space: normal;
+}
+
+.admin .audit-table td {
+  overflow-wrap: anywhere;
+}
+
 summary {
   color: var(--link);
   font-weight: 550;
