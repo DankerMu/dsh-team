@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import {
   chmodSync,
   cpSync,
@@ -10,6 +10,7 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -132,6 +133,11 @@ function digests(t: ReturnType<typeof tree>, names = NAMES) {
 
 const sha = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex');
 const hex = (text: string) => Buffer.from(text).toString('hex');
+/** `json` padded with trailing spaces to exactly `size` bytes; still valid JSON. */
+const padded = (json: string, size: number) => json + ' '.repeat(size - Buffer.byteLength(json));
+const MANIFEST_LIMIT = 1024 * 1024;
+// Root reads mode-000 entries and deletes read-only ones, so those cases prove nothing as root.
+const ROOT = process.getuid?.() === 0;
 
 describe('package digest', () => {
   it('equals the byte definition written out independently, for seed and copy alike', async () => {
@@ -196,6 +202,22 @@ describe('package digest', () => {
     const type = digests(t)[0];
 
     expect(new Set([original, content, path, type]).size).toBe(4);
+  });
+
+  it('hashes a file larger than the read chunk over all of its bytes', () => {
+    const t = tree();
+    const big = randomBytes(200 * 1024);
+    writeFileSync(join(t.modules, SIDEBAR, 'big.bin'), big);
+
+    expect(digests(t)[1]).toBe(
+      sha(
+        [
+          `${hex('big.bin')} f ${sha(big)}\n`,
+          `${hex('index.js')} f ${sha('x')}\n`,
+          `${hex('package.json')} f ${sha('{"version":"1.0.0"}')}\n`,
+        ].join(''),
+      ),
+    );
   });
 });
 
@@ -286,6 +308,19 @@ describe('measurement', () => {
     },
   );
 
+  function expectManifestDefect(change: (path: string, outside: string) => void) {
+    const t = tree();
+    change(join(t.modules, OFFICE, 'package.json'), t.outside);
+    const before = t.snapshot();
+
+    expect(measured(t).packages[0]).toEqual({
+      seed: expect.any(String) as unknown,
+      seedVersion: '0.3.0',
+      copy: 'manifest',
+    });
+    expect(t.snapshot()).toEqual(before);
+  }
+
   it.each([
     [
       'missing',
@@ -319,22 +354,29 @@ describe('measurement', () => {
       },
     ],
     [
-      'unreadable',
+      'larger than 1 MiB',
       (path: string) => {
-        chmodSync(path, 0o000);
+        writeFileSync(path, padded('{"version":"0.3.0"}', MANIFEST_LIMIT + 1));
       },
     ],
   ])('reports a manifest defect when package.json is %s', (_label, change) => {
-    const t = tree();
-    change(join(t.modules, OFFICE, 'package.json'), t.outside);
-    const before = t.snapshot();
+    expectManifestDefect(change);
+  });
 
-    expect(measured(t).packages[0]).toEqual({
-      seed: expect.any(String) as unknown,
-      seedVersion: '0.3.0',
-      copy: 'manifest',
+  it.skipIf(ROOT)('reports a manifest defect when package.json is unreadable (not as root)', () => {
+    expectManifestDefect((path) => {
+      chmodSync(path, 0o000);
     });
-    expect(t.snapshot()).toEqual(before);
+  });
+
+  it('reads a package.json of exactly 1 MiB', () => {
+    const t = tree();
+    writeFileSync(
+      join(t.modules, OFFICE, 'package.json'),
+      padded('{"version":"0.3.0"}', MANIFEST_LIMIT),
+    );
+
+    expect(measured(t).packages[0]).toMatchObject({ copy: 'present', version: '0.3.0' });
   });
 
   it.each([
@@ -360,6 +402,17 @@ describe('measurement', () => {
       '',
     ]);
   });
+
+  function expectSeedDefect(change: (seed: string) => void) {
+    const t = tree();
+    const seed = join(t.seed, 'web', 'node_modules');
+    writable(t.seed);
+    change(seed);
+
+    const result = node(`${measureScript(unknown, t.roots)}\nprocess.stdout.write('FOLLOWED');`);
+
+    expect(result).toEqual({ status: 1, stdout: '', stderr: 'Invalid profile seed\n' });
+  }
 
   it.each([
     [
@@ -400,21 +453,24 @@ describe('measurement', () => {
       },
     ],
     [
-      'an unreadable seed file',
+      'a seed manifest larger than 1 MiB',
       (seed: string) => {
-        chmodSync(join(seed, SIDEBAR, 'index.js'), 0o000);
+        const manifest = padded('{"version":"1.0.0"}', MANIFEST_LIMIT + 1);
+        writeFileSync(join(seed, SIDEBAR, 'package.json'), manifest);
       },
     ],
   ])('exits 1 without a measurement line for %s', (_label, change) => {
-    const t = tree();
-    const seed = join(t.seed, 'web', 'node_modules');
-    writable(t.seed);
-    change(seed);
-
-    const result = node(`${measureScript(unknown, t.roots)}\nprocess.stdout.write('FOLLOWED');`);
-
-    expect(result).toEqual({ status: 1, stdout: '', stderr: 'Invalid profile seed\n' });
+    expectSeedDefect(change);
   });
+
+  it.skipIf(ROOT)(
+    'exits 1 without a measurement line for an unreadable seed file (not as root)',
+    () => {
+      expectSeedDefect((seed) => {
+        chmodSync(join(seed, SIDEBAR, 'index.js'), 0o000);
+      });
+    },
+  );
 
   it('continues into the following script only when every seed equals its known digest', () => {
     const t = tree();
@@ -431,13 +487,19 @@ describe('measurement', () => {
       measureScript([office, { name: SIDEBAR, known: '' }], t.roots) + follow,
     );
     rmSync(join(t.modules, SIDEBAR), { recursive: true });
+    symlinkSync(t.outside, join(t.modules, SIDEBAR));
+    const linked = node(measureScript(known, t.roots) + follow);
+    rmSync(join(t.modules, SIDEBAR));
     const absent = node(measureScript(known, t.roots) + follow);
     writeFileSync(join(t.modules, OFFICE, 'package.json'), '[]');
     const manifest = node(measureScript(known, t.roots) + follow);
 
     expect(synced.stdout).toMatch(/^[^\n]+\nFOLLOWED$/);
     expect(absent.stdout).toMatch(/^[^\n]+\nFOLLOWED$/);
-    for (const result of [stale, unknownOne, manifest])
+    expect(parseMeasurement(linked.stdout.split('\n')[0] ?? '', NAMES).packages[1]).toMatchObject({
+      copy: 'unrecognized',
+    });
+    for (const result of [stale, unknownOne, linked, manifest])
       expect(result).toEqual({
         status: 0,
         stdout: expect.stringMatching(/^[^\n]+\n$/) as unknown,
@@ -503,7 +565,14 @@ describe('copy digest', () => {
     expect(t.snapshot()).toEqual(before);
   });
 
-  it.each([
+  function expectCopyUnrecognized(change: (copy: string) => void) {
+    const t = tree();
+    change(join(t.modules, OFFICE));
+
+    expect(digests(t)).toEqual([null, expect.stringMatching(/^[0-9a-f]{64}$/) as unknown]);
+  }
+
+  it.skipIf(ROOT).each([
     [
       'an unreadable file',
       (copy: string) => {
@@ -516,6 +585,11 @@ describe('copy digest', () => {
         chmodSync(join(copy, 'agents'), 0o000);
       },
     ],
+  ])('reports unrecognized for %s and still exits 0 (not as root)', (_label, change) => {
+    expectCopyUnrecognized(change);
+  });
+
+  it.each([
     [
       'an absent copy',
       (copy: string) => {
@@ -529,10 +603,7 @@ describe('copy digest', () => {
       },
     ],
   ])('reports unrecognized for %s and still exits 0', (_label, change) => {
-    const t = tree();
-    change(join(t.modules, OFFICE));
-
-    expect(digests(t)).toEqual([null, expect.stringMatching(/^[0-9a-f]{64}$/) as unknown]);
+    expectCopyUnrecognized(change);
   });
 
   it('reports unrecognized for every package when the profile is not a real directory', () => {
@@ -613,7 +684,7 @@ describe('replacement', () => {
     expect(untouched(t)).toEqual(before);
   });
 
-  it('retries over a read-only leftover of an interrupted copy', () => {
+  it.skipIf(ROOT)('retries over a read-only leftover of an interrupted copy (not as root)', () => {
     const t = tree();
     const copy = join(t.modules, OFFICE);
     rmSync(join(copy, 'lib', 'index.js'));
@@ -624,11 +695,12 @@ describe('replacement', () => {
     expectSeedCopy(t);
   });
 
-  it.each(['replacement', 'reset'] as const)(
-    'succeeds for a %s over an employee directory of mode 000',
+  it.skipIf(ROOT).each(['replacement', 'reset'] as const)(
+    'succeeds for a %s over an employee directory of mode 000 (not as root)',
     (kind) => {
       const t = tree();
       const before = untouched(t);
+      const { mode } = statSync(join(t.modules, 'other'));
       chmodSync(join(t.modules, OFFICE, 'agents'), 0o000);
       chmodSync(join(t.modules, 'other'), 0o000);
 
@@ -640,7 +712,7 @@ describe('replacement', () => {
       expectSeedCopy(t);
       if (kind === 'replacement') {
         expect(lstatSync(join(t.modules, 'other')).mode & 0o777).toBe(0);
-        chmodSync(join(t.modules, 'other'), 0o755);
+        chmodSync(join(t.modules, 'other'), mode & 0o7777);
         expect(untouched(t)).toEqual(before);
       } else expect(readdirSync(t.modules).sort()).toEqual(['@dsh-team', SIDEBAR]);
     },
@@ -650,6 +722,7 @@ describe('replacement', () => {
     ['node_modules', ''],
     ['the scope directory', '@dsh-team'],
     ['profiles/web', '..'],
+    ['profiles', '../..'],
   ])('exits 1 without following %s as a symlink', (_label, part) => {
     const t = tree();
     const path = join(t.modules, part);

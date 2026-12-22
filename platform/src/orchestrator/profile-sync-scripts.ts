@@ -54,11 +54,24 @@ function replaceTree(target, source) {
 // `<relative path bytes as hex> <d|f|l|o> <payload>\n` (payload: file bytes' sha256, a symlink's
 // readlink bytes as hex, else empty), sorted by relative path bytes; modes, owners and times are
 // not hashed. An undecodable name is a read error. The output carries no path, name or content
-// of the employee's files; package names and versions are printable ASCII.
+// of the employee's files; package names and versions are printable ASCII. Files are hashed in
+// 64 KiB chunks and a package.json over 1 MiB is not read, so no employee file fills memory.
 const INSPECT = String.raw`
 const WEB = HOME + '/profiles/web';
 const SLASH = Buffer.from('/');
 const UTF8 = new TextDecoder('utf-8', { fatal: true });
+function fileDigest(path) {
+  const hash = createHash('sha256');
+  const chunk = Buffer.alloc(65536);
+  const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  try {
+    let read;
+    while ((read = readSync(fd, chunk, 0, chunk.length, null)) > 0) hash.update(chunk.subarray(0, read));
+  } finally {
+    closeSync(fd);
+  }
+  return hash.digest('hex');
+}
 function directory(path) {
   let stat;
   try {
@@ -81,8 +94,7 @@ function digest(root) {
       if (stat.isDirectory()) {
         lines.push([key, 'd', '']);
         visit(child, key);
-      } else if (stat.isFile())
-        lines.push([key, 'f', createHash('sha256').update(readFileSync(child)).digest('hex')]);
+      } else if (stat.isFile()) lines.push([key, 'f', fileDigest(child)]);
       else if (stat.isSymbolicLink())
         lines.push([key, 'l', readlinkSync(child, { encoding: 'buffer' }).toString('hex')]);
       else lines.push([key, 'o', '']);
@@ -95,7 +107,8 @@ function digest(root) {
   return hash.digest('hex');
 }
 function manifest(path) {
-  if (!lstatSync(path + '/package.json').isFile()) return undefined;
+  const stat = lstatSync(path + '/package.json');
+  if (!stat.isFile() || stat.size > 1048576) return undefined;
   const parsed = JSON.parse(readFileSync(path + '/package.json', 'utf8'));
   return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? parsed : undefined;
 }
@@ -136,7 +149,7 @@ import * as profileSyncCrypto from 'node:crypto';
 import * as profileSyncFs from 'node:fs';
 {
   const { createHash } = profileSyncCrypto;
-  const { chmodSync, cpSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, writeSync } = profileSyncFs;
+  const { chmodSync, closeSync, constants, cpSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, rmSync, writeSync } = profileSyncFs;
   const HOME = ${JSON.stringify(roots.home)};
   const SEED = ${JSON.stringify(roots.seed)};
   ${input}
