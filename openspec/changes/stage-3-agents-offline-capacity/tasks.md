@@ -5129,6 +5129,70 @@ Review focus (35.1–35.2): 任何拒绝都发生在第一个 Docker 删除之�
 Suggested fixture level: compact - 现有 CLI 的新子命令，逻辑全部复用第 35 组
 Minimal mergeable slice: atomic - 一个子命令和它的用例
 
+Fixture (36.1；#839): fixture level compact 按 expanded 写（新增一个不经会话的本机管理入口，执行不可恢复的删除）。
+
+Risk packs: selected - 认证与入口（新入口没有会话，谁能到达它）；密钥处理（入口令牌的生成、存放、比较和不落日志）；破坏性操作（同 35.1 的实现，不另写删除逻辑）；跨进程一致性（CLI 进程不删除，只有服务进程删除）；命令行输出（非零退出、固定文字、不回显参数之外的内容）；HTTP 契约（新增一条路由，`schemas/openapi.json` 重新生成）；现有命令（`admin create`、`probe ragflow`、`busy`、`--help` 的行为不变）。not selected - 关键路径（不改 `platform/src/orchestrator/`）；页面；数据库结构。
+
+- 事实（只读核对）：
+  - 规格「部署命令删除账号」（`specs/account-auth/spec.md`）：`admin delete <email>` 非交互、不需要终端、不接受也不要求密码；与后台删除同一实现、前提和效果相同；`account.deleted` 的操作者为空；前提不满足、邮箱不存在或参数多余时非零退出并说明原因，不回显参数之外的内容，不改动任何账号、卷或审计；单独的 `--help` 同时列出 `admin create` 和 `admin delete`，不打开数据库。
+  - 用户决定（2026-12-06，记在 34.1 的 fixture）：CLI 不在自己的进程里删除，而是经一个仅本机的内部入口请正在运行的平台服务执行，入口和它的认证由本任务设计；这样只有一个队列、一组标记。
+  - 35.1 留下的：删除函数 `deleteAccount`（`platform/src/admin/account-delete.ts`）接受 `authorize: null` 表示没有操作者；它要的 `pending` 集合现在在 `adminRoutes` 内部创建（`platform/src/admin/routes.ts`），内部入口必须拿到同一个集合；`deleteAccount`、`DeletionRejection` 还没有从 `admin/index.ts` 导出；两次并发的部署命令删除仅剩的两个管理员时，后提交的一方会在卷已移除后被 `last-administrator` 拒绝，由本任务决定怎么处理。
+  - 现有 CLI（`platform/src/cli.ts`）：`USAGE` 为 `Usage: admin create <email> | probe ragflow | busy`；33.1 和 32.1 用帮助输出里有没有单词 `busy` 判断平台是否支持该命令；退出码只有 0 和 1；错误文字都是固定句；`busy` 是唯一会去问运行中服务的命令（`/healthz`）。`platform/src/cli.test.ts` 现在把 `['admin','delete','user@example.com']` 当作被拒绝的用法。
+  - 服务只监听 `PLATFORM_HOST:PLATFORM_PORT` 一个地址；Compose 里监听 `0.0.0.0` 并把端口发布到宿主机，所以「来自本机」不能只靠对端地址是不是回环地址来判断。部署里 CLI 以 `docker compose exec [-T] platform node platform/dist/cli.js …` 运行，与服务同一个容器、同一个用户（uid 1000）、同一份 `PLATFORM_DATA_DIR`（宿主机同路径的 bind mount）。
+  - 一次资源移除的期限是 10 秒（`platform/src/orchestrator/user-resources.ts`）。
+- 决定（编排方按用户 2026-12-22 的授权作出）：
+  - 入口是主端口上的一条路由 `POST /_platform/local/account-delete`（在 `/_platform/api/` 之外，不经会话钩子和 Origin 守卫），同时要求两件事：连接来自本机，并且带着只有本机能读到的令牌。
+    - 本机：`request.socket.remoteAddress` 与 `request.socket.localAddress` 都是非空字符串并且相同（IPv4 映射的 IPv6 地址先还原再比）；任何一个缺失（连接已断开、`inject()` 的模拟套接字）都视为非本机。从本机连自己的任何地址，两端地址相同；别的机器、别的容器（包括员工实例）、经发布端口或反向代理进来的连接，对端地址都不是服务自己的地址。不读任何转发头。
+    - 令牌：服务启动时生成 32 字节随机数（十六进制），写入 `<PLATFORM_DATA_DIR>/admin.token`（0600，替换上次残留的文件），关闭时删除；请求用 `Authorization: Bearer <令牌>`，先校验长度和格式，再用常数时间比较。令牌只为这一个入口存在，每次启动都换。它挡住与平台同机的反向代理或其他本机用户（它们满足「本机」但读不到数据目录）。
+    - 没有选「数据目录里的 unix 套接字」（第一轮审查的结论）：套接字路径有 104/108 字节的上限，`pnpm test:stack` 和 CI 的 `pnpm test:model` 的数据目录已经超限，会让平台起不来；Docker Desktop 的共享目录上能否 bind 套接字没有证据；还要另起一个监听器并自己处理残留文件和关闭时的在途请求。主端口上的路由没有这些问题，关闭时与现有删除接口走同一套「等响应写完再关数据库」。
+    - 没有选「只按对端地址判断」：与平台同机的反向代理会被当成本机。没有选「只用令牌」：用户决定要求入口仅本机可用。
+  - 邮箱到账号的查找在服务一侧做：CLI 不打开数据库。
+  - 经这个入口的删除同一时刻只执行一个，第二个请求立即被拒绝（`operation-in-progress`），不排队。这样两次并发的部署命令不可能同时通过「最后一个管理员」的检查；后台接口与部署命令并发时不会出现这个问题（接口的操作者在提交的事务里被复查仍是可用的管理员，而可用账号不能被删除），README 写明这一点。不排队是为了让 CLI 的结果与实际执行一一对应（排队时客户端可能先超时而删除稍后才执行）。
+  - 服务没有运行时命令失败、不做任何改动，不退回到自己进程内删除。
+  - 输出用英文固定句，与 `admin create`、`probe ragflow` 一致；退出码只有 0 和 1。
+- 服务一侧（`platform/src/admin/`，经 `index.ts` 导出；文件名由实现方定，不带版本后缀）：
+  - 入口是 `admin/` 里的一个独立插件，经 `index.ts` 导出，由 `platform/src/app.ts` 在 `adminRoutes` 之外注册（`adminRoutes` 在自己的实例上装了会话钩子，放在里面的路由都会被要求会话）。`pending` 在 `buildApp` 里创建，经新选项交给 `adminRoutes`（替换 `platform/src/admin/routes.ts` 里的创建）和入口。`buildApp` 增加一个可选的令牌文件路径参数，`platform/src/main.ts` 传入 `adminTokenPath(config.dataDir)`；`admin/index.ts` 导出 `adminTokenPath(dataDir)`，`main.ts`、`cli.ts` 和测试都用它，不另写文件名。`index.ts` 新增的导出恰为：入口插件、`adminTokenPath`、十一个原因的固定消息表（或按原因取消息的函数）；`deleteAccount`、`DeletionRejection` 在模块内直接引用，不为此导出。
+  - 路由总是注册（契约生成器构建应用时没有实例服务也没有令牌路径，按条件注册的路由进不了契约；现有删除路由也是总是注册、没有实例服务时回 503）。没有令牌路径时，所有请求按非本机回 404；没有实例服务时（本机且令牌正确）回 503。
+  - 令牌文件：提供了路径时，在 `onReady` 钩子里生成并写入（不用 `onListen`，它的错误只被记录）：先删除残留文件（不存在不算错），再 `writeFile(path, token, { flag: 'wx', mode: 0o600 })`，之后 `chmod` 0600 以排除 umask 的影响；任何一步失败都让 `onReady` 失败，从而让启动失败。不照抄 `managed-config/write.ts` 的「临时文件加改名」（那是另一份逻辑，绑着别的权限和命名）。删除放在 `onClose`（此时在途响应已写完；文件已不存在不算错误）。只调 `inject()` 而没有提供路径的测试不产生文件。
+  - 路由声明请求和响应 schema：请求体 `{"email": <字符串>}`，不接受其他键；200 `{id}`；响应 schema 声明 200、400、401、404、409（与后台删除接口相同的 `FAILURE` 形状，带封闭的 `reason`）、413、415、500、503；请求体的 400/413/415 复用 `emptyBodyPolicy` 的传输映射（同后台删除路由）。`schemas/openapi.json` 用 `pnpm contract:write` 重新生成。
+  - 两项检查在该路由自己的 `onRequest` 钩子里执行，早于请求体解析（写在 handler 里时，415、413 和 JSON 解析的 400 会先于它们，非本机请求就能从响应里看出入口存在）：
+    - 不是本机连接 → 与网关对未知 `/_platform/` 路径的回答完全相同的体 `{"statusCode":404,"error":"Not Found","message":"Not Found"}`（对外不承认这个入口存在），不比较令牌、不查库。
+    - `Authorization` 头按 `rawHeaders` 计数必须恰好一个（照 `auth/request-guard.ts` 对 `Origin` 的写法；Node 对重复的 `authorization` 只保留第一个，从 `request.headers` 看不出重复）、格式为 `Bearer` 加 64 位十六进制、与令牌相等，否则 401。
+  - handler 的顺序（同后台删除路由：`validatorCompiler` 不做校验，请求体由 handler 判定）：请求体不是恰好 `{"email": <字符串>}`，或邮箱用 `normalizeEmail` 规范化失败 → 400；没有实例服务 → 503；入口已有删除在执行 → 409 `operation-in-progress`；`SELECT id FROM users WHERE email = ?` 没有 → 404 `Account not found`（与后台删除接口的 404 体相同）；调 `deleteAccount`，`authorize: null`、`sourceAddress: null`，`pending` 是共用的那个集合 → `DeletionRejection` 原样映射为它的状态和原因，其他错误为 500 的固定体。入口不另写任何前提检查或删除步骤。
+  - 日志：令牌只出现在 `Authorization` 头里（现有脱敏已覆盖），不写入日志、错误或响应；不记录请求体和邮箱。
+- CLI（`platform/src/cli.ts`，新分支拆成独立函数，形态同 `runBusy`）：
+  - `admin delete <email>`：恰好三个参数，否则输出 `USAGE` 并以 1 退出；邮箱规范化失败输出 `Invalid email`；这两项都先于读配置。不需要终端，不读标准输入，不注册信号处理，不打开数据库。
+  - 读配置 → 读令牌文件（不存在时按「服务没有运行」处理）→ 向 `http://<本机地址>:<PLATFORM_PORT>/_platform/local/account-delete` 发请求，期限 30 秒（大于 10 秒的移除期限加事务）。本机地址的换算与 `busy` 相同（`0.0.0.0` → `127.0.0.1`，`::` → `[::1]`，IPv6 加方括号）：把 `platform/src/busy.ts` 里的 `healthHost` 直接导出给 `cli.ts` 用，不另建文件、不写第二份。发送函数可注入（同 `runBusy` 的 `send`），用 `fetch` 即可。
+  - 结果与文字（stdout 只在成功时写一行，其余写 stderr 一行，退出 1）：
+    - 200 且体为 `{id}`：`Account deleted`，退出 0。
+    - 令牌文件不存在、连接被拒绝：`Platform service is not running; nothing was deleted`。
+    - 401（残留的旧令牌，或服务用的是另一个数据目录）、令牌文件存在但读不了或内容不是 64 位十六进制：`Platform service did not accept the request; nothing was deleted`。这些情况请求都没有到达删除逻辑。
+    - 404 且响应体恰为 `{"statusCode":404,"error":"Not Found","message":"Account not found"}`：`Account not found`。其他 404（例如降级到没有这条路由的旧版平台而数据目录里留着旧令牌）按「结果未知」那句处理。
+    - 409：该原因的固定英文句，取自 `admin` 模块导出的同一张表；响应里的原因不是表的自有键时按下一条处理。
+    - 400、500、503、其他状态、响应不是预期形状、超时或连接中途断开：`Account deletion failed; check the account before retrying`（结果未知，不得说成没有删除）。
+    - 任何输出都不含邮箱、其他参数、令牌或响应里的任意文字。
+  - `USAGE` 改为 `Usage: admin create <email> | admin delete <email> | probe ragflow | busy`（保留单词 `busy`）。`--help` 仍然不读配置、不打开数据库、不读令牌、不发请求。
+- 测试：
+  - 单元（`platform/src/cli.test.ts` 和入口的同名测试文件）：
+    - `cli.test.ts` 里三处精确匹配 `USAGE` 的断言改成新文字；`['admin','delete','user@example.com']` 从被拒绝的用法里移走，另把 `['admin','delete']` 和 `['admin','delete','a@b.c','x']` 加进被拒绝的列表；`platform/test/cli.integration.test.ts` 和 `platform/test/platform-image.docker.test.ts` 里 `toContain('admin create')` 的断言保持不动。
+    - CLI：多余参数、缺参数、非法邮箱在读配置之前被拒绝且不读令牌、不发请求；各结果的文字和退出码（表驱动，含十一个原因、未知原因、原型键、畸形响应、两种 404、503、超时、连接被拒、令牌文件不存在、读不了或格式不对、401）；请求的地址、方法、头和体；输出不含邮箱、令牌和哨兵字符串；`--help` 的精确文字。
+    - 入口：本机判断提成纯函数直接测（两端相同、不同、任何一个为 `undefined` 或空串、IPv4 映射地址的还原）；`inject()`（模拟套接字没有本机地址）得到与未知 `/_platform/` 路径完全相同的 404，带坏的请求体或错误的 content-type 时也是这个 404；成功路径和令牌用例用真实的 `app.listen({ host: '127.0.0.1', port: 0 })`（不用 `127.0.0.2` 之类的地址造「两端不同」的连接，macOS 默认没有）；令牌缺失、重复的头、长度不同、内容不同都是 401 且账号不变；处理顺序里的每一步；并发第二个请求被拒；多余键和非 JSON；令牌文件的权限是 0600、内容每次启动不同、关闭后不存在、残留文件被替换、写失败让就绪失败；日志里没有令牌和邮箱；没有提供路径时一律 404，没有实例服务时 503。测试里的令牌在运行时生成或用 `'a'.repeat(64)`，不写 64 位十六进制字面量（gitleaks）。
+  - `pnpm test:cli`（`platform/test/cli.integration.test.ts`，真实 SQLite，进程内的真实应用监听回环端口并带假 Engine，CLI 是真实子进程；子进程必须异步启动（照 `busy-cli-fixture.ts` 用 `execFile`），不能用 `spawnSync`，否则进程内的应用没有事件循环可用）：
+    - 成功：已禁用、实例已停止、标准输入不是终端，退出 0；账号行、实例行不存在，假 Engine 里两个卷和网络已删除，审计多一条操作者和来源地址为空的 `account.deleted`，对象邮箱为脱敏形式。
+    - 拒绝：仍可用的账号、实例仍在运行、不存在的邮箱、多余参数，退出 1，stderr 是对应的固定句，账号、卷、网络和审计逐项不变。
+    - 服务没有运行（没有令牌文件；以及有残留令牌文件但端口没有服务）：退出 1、固定句、数据库文件字节不变。
+    - 经 `pnpm --silent cli` 包装同样成立；`--help` 列出两个子命令和 `busy`，数据目录里没有新文件。
+    - 与后台接口并发（确定的写法）：用 `accountStatusFixture` 的 `holdEngine` 卡住后台接口的卷删除，期间 CLI 对同一账号得到 `Account operation in progress`，放行后后台接口 200。
+  - 部署车道（`platform/test/deployment.docker.test.ts`，由编排方在 giap-vps 上跑；复用 `registerDeploymentEmployee`、`disableEmployee` 和该文件里已有的在容器内执行命令、读库的写法）：在真实 Compose 部署里以 `exec -T platform node platform/dist/cli.js admin delete <email>` 删除一个已禁用的员工，退出 0，之后管理员列表里没有它、审计有一条操作者为空的 `account.deleted`；对一个可用账号执行则退出 1 且账号仍在；从宿主机经发布端口直接请求这个入口（带一个任意令牌）得到的状态和响应体与请求一个未知 `/_platform/` 路径时完全相同。这条用例证明本机判断在 Compose 的端口发布下成立；该员工从没启动过实例，所以它不证明真实的卷删除（那是 34.1 的 Docker 用例）。
+  - 镜像用例 `platform/test/platform-image.docker.test.ts` 对帮助输出的断言保持成立。
+- 必须保持：`admin create`、`probe ragflow`、`busy` 的行为、文字和退出码；后台删除接口的行为；关闭顺序里现有的约束（先断开网关连接，SQLite 最后关闭）；`platform/src/orchestrator/` 不改；网关把 `/_platform/` 留给平台的规则不变（实现方核对新路径不会被转发给员工实例，也不被 `installSessionHeal` 之类的全局钩子改变结果，并在报告里写明）。
+- 文档：`platform/README.md` 的「Administrator deployment command」和「Evidence required: Administrator CLI」；`platform/src/admin/README.md`（入口的两项检查、同一实现、同一时刻一个删除、与后台接口并发的说明、令牌文件）；`deploy/README.md` 和 `docs/DEPLOY.md` 在 `admin create` 的命令旁补上 `admin delete` 的 `exec -T` 命令，并说明它要求平台服务正在运行、数据目录里会有 `admin.token`（不要复制或提交它）。`.env.example` 不变（没有新变量）。
+- 证据：`pnpm check` 退出 0；`pnpm test:cli` 退出 0；`pnpm smoke` 退出 0（新增一个 hurl 用例：从本机、不带令牌请求入口得到 401）；`pnpm contract:check` 退出 0（契约已重新生成）；`pnpm lint:pr origin/main HEAD` 退出 0；先红；变异体（至少：去掉本机判断、去掉令牌比较、令牌比较只比前缀、入口不查并发、CLI 在服务没有运行时退回自己删除或报成功、`authorize` 传了一个操作者、入口不用共用的 `pending`、令牌文件权限不是 0600、未知原因的文字被原样输出、多余参数被接受、结果未知时说成没有删除）。编排方在经审查的最终 SHA 上跑 `pnpm lane:vps` 并 `pnpm lane:vps:post`。
+- 不做：容量脚本（38.1）；页面；新的环境变量；排队；unix 套接字或第二个监听器；`busy` 改走这个入口。
+- 改动行数：超过 400 行时 `diff-limit-exempt` 由编排方按授权决定并在 PR 描述写明原因。
+
+Review focus (36.1): 入口的两项检查（本机连接、令牌）都不可绕过且先于任何账号查询，不读转发头；令牌不落日志、每次启动更换、文件 0600、比较为常数时间；CLI 进程从不打开数据库、从不自己删除；服务没有运行、超时、畸形响应三种情况的文字不虚报；入口复用 `deleteAccount` 和同一个 `pending`，没有第二份前提或删除逻辑；同一时刻一个删除；操作者和来源地址为空；输出不含邮箱、令牌和响应里的任意文字；现有命令和帮助判断（单词 `busy`）不变；`healthHost` 只有一份；部署用例真实经过 `docker exec`，并证明发布端口进来的请求被当作非本机。
+
 ## 37. 账号删除：账号页（`platform/web/`）
 
 依赖：第 35 组。
