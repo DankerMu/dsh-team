@@ -1194,6 +1194,7 @@
                             ],
                             "enum": [
                               "profile-incompatible",
+                              "profile-unrecognized",
                               null
                             ]
                           }
@@ -1431,11 +1432,22 @@
                               "code": {
                                 "type": "string",
                                 "enum": [
-                                  "profile-incompatible"
+                                  "profile-incompatible",
+                                  "profile-unrecognized"
                                 ]
                               },
                               "agent": {
                                 "type": "string"
+                              },
+                              "package": {
+                                "type": "string"
+                              },
+                              "outcome": {
+                                "type": "string",
+                                "enum": [
+                                  "replaced",
+                                  "skipped"
+                                ]
                               }
                             }
                           }

@@ -1,11 +1,13 @@
 import type { FastifyPluginCallback } from 'fastify';
 import {
   PROFILE_INCOMPATIBLE,
+  PROFILE_UNRECOGNIZED,
   queryAuditEvents,
   validateFailureCode,
   validateStopReason,
+  validateSyncOutcome,
 } from '../audit/index.ts';
-import type { InstanceStopReason } from '../audit/index.ts';
+import type { InstanceStopReason, ProfileSyncOutcome } from '../audit/index.ts';
 import type { DatabaseHandle } from '../db/index.ts';
 import { KEBAB_ID } from '../plugin-catalog/index.ts';
 import { ERROR_SCHEMA } from './config-route.ts';
@@ -44,18 +46,31 @@ const ITEM_SCHEMA = {
       additionalProperties: false,
       properties: {
         reason: { type: 'string', enum: ['idle', 'admin', 'disabled', 'error'] },
-        code: { type: 'string', enum: [PROFILE_INCOMPATIBLE] },
+        code: { type: 'string', enum: [PROFILE_INCOMPATIBLE, PROFILE_UNRECOGNIZED] },
         agent: { type: 'string' },
+        package: { type: 'string' },
+        outcome: { type: 'string', enum: ['replaced', 'skipped'] },
       },
     },
   },
 } as const;
 const TIME_SCHEMA = { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER } as const;
 
+// Both or neither; package by shape only, so an id a later catalog drops stays readable.
+function projectSync(value: object): { package?: string; outcome?: ProfileSyncOutcome } {
+  if (!('package' in value) && !('outcome' in value)) return {};
+  const stored = 'package' in value ? value.package : undefined;
+  const outcome = 'outcome' in value ? value.outcome : undefined;
+  if (typeof stored !== 'string' || !KEBAB_ID.test(stored))
+    throw new Error('Invalid stored audit package');
+  validateSyncOutcome(outcome);
+  return { package: stored, outcome };
+}
+
 function projectDetails(value: unknown) {
   const projected: {
     reason?: InstanceStopReason;
-    code?: typeof PROFILE_INCOMPATIBLE;
+    code?: typeof PROFILE_INCOMPATIBLE | typeof PROFILE_UNRECOGNIZED;
     agent?: string;
   } = {};
   if (typeof value !== 'object' || value === null) return projected;
@@ -73,7 +88,7 @@ function projectDetails(value: unknown) {
       throw new Error('Invalid stored audit agent');
     projected.agent = value.agent;
   }
-  return projected;
+  return { ...projected, ...projectSync(value) };
 }
 
 export const auditEventRoutes: FastifyPluginCallback<{ database: DatabaseHandle }> = (
