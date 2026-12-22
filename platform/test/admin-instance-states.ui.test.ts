@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { PROFILE_UNRECOGNIZED_ERROR } from '../src/orchestrator/index.ts';
 import {
   expectViewportLayout,
   observeAccountUi,
@@ -190,6 +191,51 @@ test('only a current profile-incompatible error row shows the fixed reset hint b
         await expect(row.getByText(hint, { exact: true })).toBeVisible();
       },
     );
+    expectAuditUnchanged(database, before);
+    expect(observed.actionRequests).toEqual([{ url, method: 'GET' }]);
+    expect(observed.otherMutations).toEqual([]);
+    observed.expectHealthy([]);
+  });
+});
+
+test('only a current profile-unrecognized error row shows its fixed reset hint beside its reset action', async ({
+  page,
+  playwright,
+}, testInfo) => {
+  await withAdminUi(playwright, page, async ({ baseUrl, database, seed, target }) => {
+    const hint = '该用户的 DSH 配置结构无法识别，需要执行“重置配置”';
+    const insert = database.prepare(
+      'INSERT INTO instances(user_id,status,last_error) VALUES (?,?,?)',
+    );
+    insert.run(target.id, 'error', PROFILE_UNRECOGNIZED_ERROR);
+    // A row whose status is no longer error keeps the coded diagnostic but shows no hint.
+    const registered = await seed.post('/_platform/api/register', {
+      data: { email: 'unrecognized-stopped@example.test', password: ADMIN_UI_PASSWORD },
+    });
+    expect(registered.status()).toBe(201);
+    insert.run(
+      readPublicIdentity(await registered.json()).id,
+      'stopped',
+      PROFILE_UNRECOGNIZED_ERROR,
+    );
+    const url = `${baseUrl}${API}`;
+    const observed = observeAccountUi(page, testInfo, baseUrl, url);
+    const before = readAuditSnapshot(database);
+
+    await page.goto(`${baseUrl}${PAGE}`, { waitUntil: 'networkidle' });
+
+    const row = page.getByRole('row').filter({ hasText: target.email });
+    await expect(
+      row
+        .getByRole('button', { name: '重置配置', exact: true })
+        .locator('xpath=following-sibling::*[1]'),
+    ).toHaveText(hint);
+    await expect(page.getByText(hint, { exact: true })).toHaveCount(1);
+    await expect(
+      page.getByRole('row').filter({ hasText: 'unrecognized-stopped@example.test' }),
+    ).not.toContainText(hint);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await observed.screenshot('instances-profile-unrecognized-hint');
     expectAuditUnchanged(database, before);
     expect(observed.actionRequests).toEqual([{ url, method: 'GET' }]);
     expect(observed.otherMutations).toEqual([]);
