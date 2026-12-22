@@ -5155,7 +5155,7 @@ Risk packs: selected - 破坏性操作的界面约定（确认、输入邮箱、
   - #1002：1280 px 下审计表比容器宽，最后一列「细节」被推出可视区；断言文字照样通过。
 - 审计页（`platform/web/src/audit-page.tsx`）：
   - 事件名表加 `'account.deleted': '删除账号'`，事件筛选随之多一项。被删账号的邮箱按接口返回的脱敏形式原样显示（已是如此，补测试）。
-  - `instance.agent-default-cleared` 的细节显示被清除的 Agent 的中文名：中文名表放在新文件 `platform/web/src/agent-names.ts`（纯数据，不引入 React 或 DOM，导出 `AGENT_NAMES: Record<string, string>`，含清单全部十项，`office-general` 也在内），旁边配 `agent-names.test.ts`。审计页用现有的 `presentation(AGENT_NAMES, agent)` 显示：它按自有键判断，查不到时显示标识本身（镜像升级后已不在清单里的历史标识）。`agent` 不是字符串时按现有的封闭值校验规则处理（整页失败，与 `reason`、`code` 的畸形值相同）。细节的优先顺序在现有顺序之后加上 Agent：原因 → 失败码 → 同步 → Agent → 「—」。
+  - `instance.agent-default-cleared` 的细节显示被清除的 Agent 的中文名：中文名表放在新文件 `platform/web/src/agent-names.ts`（纯数据，不引入 React 或 DOM，导出 `AGENT_NAMES: Record<string, string>`，含清单全部十项，`office-general` 也在内），旁边配 `agent-names.test.ts`。审计页用现有的 `presentation(AGENT_NAMES, agent)` 显示：它按自有键判断，查不到时显示标识本身（镜像升级后已不在清单里的历史标识）。`agent-names.test.ts` 断言 `AGENT_NAMES` 恰有十项、`office-slides` 为「演示文稿」，且原型键不是它的自有键。`agent` 不是字符串时按现有的封闭值校验规则处理（整页失败，与 `reason`、`code` 的畸形值相同）。细节的优先顺序在现有顺序之后加上 Agent：原因 → 失败码 → 同步 → Agent → 「—」。
   - 中文名表与 `agents.json` 的一致性由 `platform/test/agent-names.integration.test.ts` 核对：导入 `../web/src/agent-names.ts`，用 `readFile` 读 `plugins/office-agents/agents.json`，断言 `{id: name}` 与 `AGENT_NAMES` 完全相等（双向，不多不少）。表不能放在 `audit-page.tsx` 里：根 `tsconfig.json` 没有 `jsx` 和 DOM lib 而包含 `platform/test`，测试导入 `.tsx` 会让类型检查失败；`platform/web/src` 下的测试又不能读 `plugins/`。
   - #1002：给审计表一个专属类名，只对它生效的规则让数据单元格允许在任意位置折行（`overflow-wrap: anywhere`），时间单元格和表头不再强制不换行，使 1280 px 下表格不超出容器（长的对象标识和 IPv6 来源地址也要能折行）；不改共用的 `.admin table` 规则，其他四个页面的样式不变。
 - 实例页：页面代码不改，只加浏览器场景。
