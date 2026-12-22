@@ -39,6 +39,7 @@ const UNCODED_TARGET = Object.fromEntries(
   Object.entries(TARGET).filter(([key]) => key !== 'lastErrorCode'),
 );
 const PROFILE_HINT = '该用户的 DSH 配置来自旧版本，需要执行“重置配置”';
+const UNRECOGNIZED_HINT = '该用户的 DSH 配置结构无法识别，需要执行“重置配置”';
 const receipt = createJsonReceipt({ items: [TARGET] });
 
 it('routes the administrator instance list with five states, nullable times and plain saved error details', async () => {
@@ -65,30 +66,54 @@ it('routes the administrator instance list with five states, nullable times and 
   expect(view.querySelector('img')).toBeNull();
 });
 
-it('shows the fixed profile reset hint only beside the reset button of a profile-incompatible row', async () => {
+it('shows each fixed profile reset hint only beside the reset button of its coded row', async () => {
   const coded = {
     ...TARGET,
     lastError: 'profile-incompatible\nDSH readiness failed; container stopped\n需要升级',
     lastErrorCode: 'profile-incompatible',
   };
   const plain = { ...TARGET, userId: 'instance0005', email: 'plain@example.test' };
+  const unrecognized = {
+    ...TARGET,
+    userId: 'instance0006',
+    email: 'unrecognized@example.test',
+    lastError: '安全日志：启动失败\nprofile-unrecognized',
+    lastErrorCode: 'profile-unrecognized',
+  };
+  const decoy = {
+    ...TARGET,
+    userId: 'instance0007',
+    email: 'decoy@example.test',
+    status: 'stopped',
+    lastError: 'profile-unrecognized\nDSH readiness failed',
+  };
   const request = vi
     .fn<typeof fetch>()
-    .mockResolvedValueOnce(receipt({ items: [coded, plain] }))
+    .mockResolvedValueOnce(receipt({ items: [coded, plain, unrecognized, decoy] }))
     .mockResolvedValueOnce(new Response(null, { status: 204 }))
     .mockResolvedValueOnce(
       receipt({ items: [{ ...coded, status: 'stopped', lastErrorCode: null }, plain] }),
     );
   const { view } = await renderSettledAccountPage(<AccountPage />, PATH, request);
 
-  const [codedRow, plainRow] = [...view.querySelectorAll('tbody tr')];
-  const reset = [...(codedRow?.querySelectorAll('button') ?? [])].find(
-    (action) => action.textContent === '重置配置',
-  );
+  const [codedRow, plainRow, unrecognizedRow, decoyRow] = [...view.querySelectorAll('tbody tr')];
+  const resetOf = (row: Element | undefined) =>
+    [...(row?.querySelectorAll('button') ?? [])].find(
+      (action) => action.textContent === '重置配置',
+    );
+  const reset = resetOf(codedRow);
   expect(reset?.nextElementSibling?.textContent).toBe(PROFILE_HINT);
+  expect(codedRow?.querySelectorAll('.instance-hint')).toHaveLength(1);
+  expect(codedRow?.textContent).not.toContain(UNRECOGNIZED_HINT);
   expect(codedRow?.querySelector('details')?.textContent).toContain('需要升级');
-  expect(plainRow?.textContent).not.toContain(PROFILE_HINT);
+  expect(resetOf(unrecognizedRow)?.nextElementSibling?.textContent).toBe(UNRECOGNIZED_HINT);
+  expect(unrecognizedRow?.querySelectorAll('.instance-hint')).toHaveLength(1);
+  expect(unrecognizedRow?.textContent).not.toContain(PROFILE_HINT);
+  for (const row of [plainRow, decoyRow]) {
+    expect(row?.querySelector('.instance-hint')).toBeNull();
+  }
   expect(view.textContent.split(PROFILE_HINT)).toHaveLength(2);
+  expect(view.textContent.split(UNRECOGNIZED_HINT)).toHaveLength(2);
   expect(view.querySelector('[role="dialog"]')).toBeNull();
   expect(request).toHaveBeenCalledTimes(1);
 
@@ -233,6 +258,8 @@ it.each([
   { items: [UNCODED_TARGET] },
   { items: [{ ...TARGET, lastErrorCode: 'other-code' }] },
   { items: [{ ...TARGET, lastErrorCode: ['profile-incompatible'] }] },
+  { items: [{ ...TARGET, lastErrorCode: ['profile-unrecognized'] }] },
+  { items: [{ ...TARGET, lastErrorCode: 'constructor' }] },
 ])('rejects malformed list projection %# instead of exposing actions', async (value) => {
   const { view } = await renderSettledAccountPage(
     <AccountPage />,

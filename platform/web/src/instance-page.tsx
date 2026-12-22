@@ -15,7 +15,7 @@ interface InstanceRow {
   lastStartedAt: number | null;
   lastActivityAt: number | null;
   lastError: string | null;
-  lastErrorCode: typeof PROFILE_INCOMPATIBLE | null;
+  lastErrorCode: keyof typeof PROFILE_HINTS | null;
 }
 interface ReadAttempt {
   controller: AbortController;
@@ -25,9 +25,11 @@ interface Selection {
   row: InstanceRow;
   action: 'restart' | 'reset-config';
 }
-// Browser code cannot import the backend; the closed code and its fixed hint are literals here.
-const PROFILE_INCOMPATIBLE = 'profile-incompatible';
-const PROFILE_HINT = '该用户的 DSH 配置来自旧版本，需要执行“重置配置”';
+// Browser code cannot import the backend; the closed codes and their fixed hints are literals here.
+const PROFILE_HINTS = {
+  'profile-incompatible': '该用户的 DSH 配置来自旧版本，需要执行“重置配置”',
+  'profile-unrecognized': '该用户的 DSH 配置结构无法识别，需要执行“重置配置”',
+};
 const ACTION_FAILURE = '操作失败，状态可能已变更；请查看刷新后的实例状态，再决定是否重试。';
 const RESTART_NAMES: Record<string, string> = {
   ...STATUS_NAMES,
@@ -107,7 +109,9 @@ function validError(value: object): boolean {
     'lastError' in value &&
     (value.lastError === null || typeof value.lastError === 'string') &&
     'lastErrorCode' in value &&
-    (value.lastErrorCode === null || value.lastErrorCode === PROFILE_INCOMPATIBLE)
+    (value.lastErrorCode === null ||
+      (typeof value.lastErrorCode === 'string' &&
+        Object.hasOwn(PROFILE_HINTS, value.lastErrorCode)))
   );
 }
 function readRows(value: unknown): InstanceRow[] {
@@ -394,8 +398,8 @@ function InstanceView({
                                 {action === 'restart' ? '重启' : '重置配置'}
                               </button>
                             ))}
-                            {row.lastErrorCode === PROFILE_INCOMPATIBLE && (
-                              <p className="instance-hint">{PROFILE_HINT}</p>
+                            {row.lastErrorCode !== null && (
+                              <p className="instance-hint">{PROFILE_HINTS[row.lastErrorCode]}</p>
                             )}
                           </td>
                         </tr>

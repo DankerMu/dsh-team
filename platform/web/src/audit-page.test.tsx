@@ -197,6 +197,11 @@ it.each([
     { ...ITEM, details: { code: 'other-code' } },
     { ...ITEM, details: { code: null } },
     { ...ITEM, details: { code: ['profile-incompatible'] } },
+    { ...ITEM, details: { package: 'office-agents' } },
+    { ...ITEM, details: { outcome: 'replaced' } },
+    { ...ITEM, details: { package: 'office-agents', outcome: 'removed' } },
+    { ...ITEM, details: { package: 'office-agents', outcome: 'constructor' } },
+    { ...ITEM, details: { package: 42, outcome: 'replaced' } },
     { id: 7 },
     { id: 7, createdAt: 0 },
     { id: 7, createdAt: 0, type: 'login.failed' },
@@ -210,10 +215,15 @@ it.each([
   expect(view.textContent).not.toContain('暂无审计记录');
 });
 
-it('names the closed profile-incompatible start failure code and keeps an uncoded failure as —', async () => {
+it('names the closed start failure codes and sync details and keeps agent and uncoded rows as —', async () => {
   const failed = { ...ITEM, type: 'instance.start-failed' };
+  const synced = { ...ITEM, type: 'instance.profile-synced' };
   const items = [
-    { ...failed, id: 2, details: { code: 'profile-incompatible' } },
+    { ...failed, id: 6, details: { code: 'profile-incompatible' } },
+    { ...failed, id: 5, details: { code: 'profile-unrecognized' } },
+    { ...synced, id: 4, details: { package: 'office-agents', outcome: 'replaced' } },
+    { ...synced, id: 3, details: { package: 'dsh-better-sidebar', outcome: 'skipped' } },
+    { ...ITEM, id: 2, type: 'instance.agent-default-cleared', details: { agent: 'office-slides' } },
     { ...failed, id: 1, details: {} },
   ];
   const { view } = await ready(
@@ -224,8 +234,16 @@ it('names the closed profile-incompatible start failure code and keeps an uncode
     (row) => row.lastElementChild?.textContent,
   );
   expect(view.querySelector('thead th:last-child')?.textContent).toBe('细节');
-  expect(cells).toEqual(['旧版 profile 不兼容', '—']);
+  expect(cells).toEqual([
+    '旧版 profile 不兼容',
+    'profile 结构无法识别',
+    'office-agents 已替换',
+    'dsh-better-sidebar 已跳过',
+    '—',
+    '—',
+  ]);
   expect(view.textContent).not.toContain('profile-incompatible');
+  expect(view.textContent).not.toContain('profile-unrecognized');
   expect(view.textContent).not.toContain('加载失败');
 });
 
@@ -444,6 +462,8 @@ it.each([
   ['retrieval-config.updated', '修改检索参数'],
   ['document-server-config.updated', '修改 Office 配置'],
   ['agent-catalog.updated', '修改 Agent 目录'],
+  ['instance.profile-synced', '同步预装包'],
+  ['instance.agent-default-cleared', '清除个人默认 Agent'],
 ])('names the %s event in the filter and its row', async (type, name) => {
   const { view } = await ready(
     vi.fn<typeof fetch>().mockResolvedValue(receipt({ ...LIST, items: [{ ...ITEM, type }] })),
