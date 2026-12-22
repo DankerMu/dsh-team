@@ -156,7 +156,7 @@ PR 顺序（`pr-order`）：每个专业 Agent 的 PR 只加它自己的预设�
 
 ### 11. 启动前同步预装包（`profile-sync`）
 
-在现有 `managed-composition` 家目录助手里、读组合之前做同步，不另起容器。范围是 `catalog.json` 里的每个包：员工 profile 中的 `profiles/web/node_modules/<package>/` 与种子 `/opt/dsh-team/profile-seed/web/node_modules/<package>/`。
+在现有 `managed-composition` 家目录助手里、读组合之前做同步，不新增助手角色。已同步的卷每次启动仍只运行一个助手容器：测量和读组合在同一次运行里。需要算员工副本摘要或需要替换的启动会多运行几次同一角色的助手（副本摘要、替换、之后再读组合），因为决定 12 要求替换前先在 SQLite 提交待完成记录，而助手是一次性容器、只能在退出后经 stdout 交回结果（23.1 的 fixture 列出每种情况的运行次数）。范围是 `catalog.json` 里的每个包：员工 profile 中的 `profiles/web/node_modules/<package>/` 与种子 `/opt/dsh-team/profile-seed/web/node_modules/<package>/`。
 
 - 助手只回报封闭结果：每个包的种子摘要、员工副本摘要（或「不存在」、「未计算」）、两边 `package.json` 的 `version`，以及可选的「形状无法识别」。不回报任何文件内容或路径。
 - 决定在平台进程里做（决定 12 的规则是纯函数），然后让助手按清单替换；替换方式与重置配置相同（先删后拷、拷后恢复 uid1001 可写），只针对该包目录。

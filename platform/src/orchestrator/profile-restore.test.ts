@@ -3,6 +3,8 @@ import { setImmediate } from 'node:timers/promises';
 import { createDockerClient, createOrchestrator, PROFILE_INCOMPATIBLE_ERROR } from './index.ts';
 import type { DockerTransport } from './index.ts';
 import { afterEach, expect, it } from 'vitest';
+import { writeProfilePackage } from '../db/index.ts';
+import type { DatabaseHandle } from '../db/index.ts';
 import {
   START_HELPER,
   START_USER,
@@ -44,6 +46,87 @@ it('restores through an owned helper without changing index, audit or allocating
   expect(daemon.containers.size).toBe(0);
   expect(daemon.requests.slice(count).some(({ path }) => path === '/volumes/create')).toBe(false);
 });
+
+const OTHER = 'mnopqrstuvwx';
+const DIGEST = 'd'.repeat(64);
+
+/** Sync records of the user (one only pending) and of another user, and every other table. */
+function seedRecords(database: DatabaseHandle) {
+  const placed = { placedSha256: DIGEST, skippedSeedSha256: null, pendingSeedSha256: null };
+  const pending = { placedSha256: null, skippedSeedSha256: null, pendingSeedSha256: DIGEST };
+  writeProfilePackage(database, START_USER, 'office-agents', pending);
+  writeProfilePackage(database, START_USER, 'zh-locale', placed);
+  writeProfilePackage(database, OTHER, 'office-agents', placed);
+  const tables = () =>
+    Object.fromEntries(
+      database
+        .prepare<[], { name: string }>(
+          "SELECT name FROM sqlite_master WHERE type='table' AND name <> 'profile_packages'",
+        )
+        .all()
+        .map(({ name }) => [name, database.prepare(`SELECT * FROM "${name}"`).all()]),
+    );
+  const records = (user: string) =>
+    database.prepare('SELECT * FROM profile_packages WHERE user_id = ?').all(user);
+  return { tables, records, others: records(OTHER), own: records(START_USER) };
+}
+
+it.each(['stopped', 'error'])(
+  'deletes every sync record of the user, pending-only too, after restoring a %s row',
+  async (status) => {
+    const context = await fixture();
+    const { database } = context;
+    database.prepare('UPDATE instances SET status=?').run(status);
+    const seeded = seedRecords(database);
+    expect(seeded.own).toContainEqual({
+      user_id: START_USER,
+      package: 'office-agents',
+      placed_sha256: null,
+      skipped_seed_sha256: null,
+      pending_seed_sha256: DIGEST,
+    });
+    const before = seeded.tables();
+
+    await context.owner.restoreUserProfiles(context.input);
+
+    expect(seeded.records(START_USER)).toEqual([]);
+    expect(seeded.records(OTHER)).toEqual(seeded.others);
+    const { instances, ...rest } = before;
+    expect(seeded.tables()).toEqual({
+      ...rest,
+      instances: (instances as Record<string, unknown>[]).map((row) => ({
+        ...row,
+        status: 'stopped',
+      })),
+    });
+  },
+);
+
+it.each(['helper-exit', 'final-identity'])(
+  'keeps every sync record after %s failure',
+  async (failure) => {
+    const context = await fixture();
+    const { daemon, database } = context;
+    const seeded = seedRecords(database);
+    if (failure === 'helper-exit')
+      daemon.overrides.set(`POST /containers/${START_HELPER}/wait?condition=not-running`, {
+        status: 200,
+        document: { StatusCode: 1 },
+      });
+    else
+      daemon.beforeRequest(({ method, path }) => {
+        if (method === 'DELETE' && path === `/containers/${START_HELPER}?force=true`)
+          database.prepare("UPDATE users SET status='disabled' WHERE id=?").run(START_USER);
+      });
+
+    await expect(context.owner.restoreUserProfiles(context.input)).rejects.toThrow(
+      'Profile restoration failed',
+    );
+
+    expect(seeded.records(START_USER)).toEqual(seeded.own);
+    expect(seeded.records(OTHER)).toEqual(seeded.others);
+  },
+);
 
 function seedIncompatible(context: StartupOwnerFixture) {
   context.database

@@ -11,7 +11,11 @@ export type {
 } from './orchestrator.ts';
 export type { StartResult } from './start-identity.ts';
 export { extractLaunchToken, launchTokenPresent } from './web-launch-token.ts';
-export { lastErrorCode, PROFILE_INCOMPATIBLE_ERROR } from './start-failure.ts';
+export {
+  lastErrorCode,
+  PROFILE_INCOMPATIBLE_ERROR,
+  PROFILE_UNRECOGNIZED_ERROR,
+} from './start-failure.ts';
 export { allocateSubnet, instanceAddressLayout, validateSubnetPool } from './subnet.ts';
 export { createInstanceService } from './instance-service.ts';
 export { officeUnavailableReason, recordedDocumentServer } from './document-server.ts';

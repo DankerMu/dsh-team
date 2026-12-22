@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { PlatformConfig } from '../config.ts';
+import { deleteProfilePackages } from '../db/index.ts';
 import type { DatabaseHandle } from '../db/index.ts';
 import type { DockerClient } from './client.ts';
 import { isTerminalInstance, object, resolvedImageId } from './identity.ts';
@@ -11,30 +12,13 @@ import {
   runHomeHelper,
 } from './home-helper.ts';
 import { readUserHomeVolume } from './volumes.ts';
+import { restoreScript } from './profile-sync-scripts.ts';
 
 export interface RestoreUserProfilesInput {
   readonly userId: string;
   readonly config: Pick<PlatformConfig, 'userImage' | 'seccompProfilePath'>;
   readonly signal?: AbortSignal;
 }
-
-const RESTORE_PROFILES = `
-import { cpSync, rmSync, lstatSync, readdirSync, chmodSync } from 'node:fs';
-const seed = '/opt/dsh-team/profile-seed';
-const target = '/data/home/profiles';
-function walk(path, writable) {
-  const stat = lstatSync(path);
-  if (!stat.isDirectory() && !stat.isFile()) throw new Error('Unsupported profile seed entry');
-  if (writable) chmodSync(path, (stat.mode & 0o777) | (stat.isDirectory() ? 0o700 : 0o600));
-  if (stat.isDirectory()) for (const name of readdirSync(path)) walk(path + '/' + name, writable);
-}
-if (!lstatSync(seed + '/web/package.json').isFile()) throw new Error('Missing profile seed');
-walk(seed, false);
-// rmSync unlinks symlinks, including a replaced top-level profiles entry, without traversal.
-rmSync(target, { recursive: true, force: true });
-cpSync(seed, target, { recursive: true });
-walk(target, true);
-`;
 
 function assertRestoreMount(helper: Record<string, unknown>, home: string): void {
   const config = object(helper.Config);
@@ -68,8 +52,10 @@ function restorationFailure(error: unknown): Error {
 
 /**
  * Runs only in the owner's per-user FIFO; never stops, starts, allocates volumes or writes audits.
- * Its one index write follows success: a container-less error row becomes stopped, keeping
- * last_error, so a reset clears the failure hint; any other row is left unchanged.
+ * After success, one transaction rechecks the account and row, deletes all of the user's profile
+ * sync records (pending ones too) and makes its one index write: a container-less error row
+ * becomes stopped, keeping last_error, so a reset clears the failure hint; any other row is left
+ * unchanged.
  */
 export async function restoreUserProfiles(
   input: RestoreUserProfilesInput & {
@@ -126,14 +112,17 @@ export async function restoreUserProfiles(
         role: 'profile-reset',
         beforeStart,
       },
-      (run) => run(RESTORE_PROFILES),
+      (run) => run(restoreScript()),
     );
-    assertCurrent();
-    database
-      .prepare(
-        "UPDATE instances SET status='stopped' WHERE user_id=? AND status='error' AND container_id IS NULL",
-      )
-      .run(userId);
+    database.transaction(() => {
+      assertCurrent();
+      deleteProfilePackages(database, userId);
+      database
+        .prepare(
+          "UPDATE instances SET status='stopped' WHERE user_id=? AND status='error' AND container_id IS NULL",
+        )
+        .run(userId);
+    })();
   } catch (error) {
     throw restorationFailure(error);
   }

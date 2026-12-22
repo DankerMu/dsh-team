@@ -14,6 +14,8 @@ import type {
   Orchestrator,
   StartUserContainerInput,
 } from '../src/orchestrator/index.ts';
+import { fixtureProfile, helperLogs, seedSyncedRecords } from './profile-sync-fixture.ts';
+import type { FixtureProfile } from './profile-sync-fixture.ts';
 
 export const START_USER = 'abcdefghijkl';
 export const START_IMAGE = `sha256:${'a'.repeat(64)}`;
@@ -110,6 +112,8 @@ export interface StartupDaemon {
   removeContainer: (id: string) => void;
   setContainerId: (value: string) => void;
   setComposition: (value?: string) => void;
+  /** What the sync helpers measure; the composition helper prints setComposition's value. */
+  profile: FixtureProfile;
   beforeRequest: (callback: (request: StartupRequest) => void) => void;
 }
 
@@ -335,6 +339,7 @@ export function startupDaemon(): StartupDaemon {
   const actualAddresses = new Map<string, string>();
   const networkState = startupNetworks(containers, actualAddresses);
   let compositionOutput = COMPOSITION;
+  const profile = fixtureProfile();
   let nextContainerId = START_CONTAINER;
   let before: ((request: StartupRequest) => void) | undefined;
   function removeContainer(id: string): void {
@@ -435,13 +440,8 @@ export function startupDaemon(): StartupDaemon {
       return { status: 204 };
     }
     if (path.includes('/wait?')) return { status: 200, document: { StatusCode: 0 } };
-    if (path.includes('/logs?')) {
-      const bytes = Buffer.from(compositionOutput);
-      const header = Buffer.alloc(8);
-      header[0] = 1;
-      header.writeUInt32BE(bytes.length, 4);
-      return { status: 200, bytes: Buffer.concat([header, bytes]) };
-    }
+    if (path.includes('/logs?'))
+      return { status: 200, bytes: helperLogs(container.Config, profile, compositionOutput) };
     throw new Error('Unexpected fixture Docker operation');
   }
   const transport: DockerTransport = (options, receive) => {
@@ -485,6 +485,7 @@ export function startupDaemon(): StartupDaemon {
     reply,
     transport,
     removeContainer,
+    profile,
     attachOwnedNetwork(userId: string, id: string) {
       const container = containers.get(id);
       if (container === undefined) throw new Error('Fixture seed container missing');
@@ -641,6 +642,7 @@ export async function startupOwnerFixture(config = START_TRANSPORT) {
       .prepare("INSERT INTO users VALUES (?, ?, 'unused', 'employee', 'active', 1)")
       .run(user, `${user}@example.test`);
   }
+  seedSyncedRecords(database, START_USER);
   const seccompProfilePath = join(root, 'seccomp.json');
   await writeFile(seccompProfilePath, '{"defaultAction":"SCMP_ACT_ERRNO","syscalls":[]}');
   const daemon = startupDaemon();
@@ -742,6 +744,7 @@ export async function startupUnixOwnerFixture(options: UnixStartupOptions) {
     database
       .prepare("INSERT INTO users VALUES (?, ?, 'unused', 'employee', 'active', 1)")
       .run(user, email);
+  if (START_USER in options.users) seedSyncedRecords(database, START_USER);
   const daemon = startupDaemon();
   let accepted: ((request: StartupRequest, reply: Reply) => Reply) | undefined;
   let barrier: ((method: string, path: string) => Promise<undefined> | undefined) | undefined;

@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { expect, it } from 'vitest';
 import { loadConfig } from '../src/config.ts';
-import { applyMigrations, openDatabase } from '../src/db/index.ts';
+import { applyMigrations, openDatabase, writeProfilePackage } from '../src/db/index.ts';
 import type { DatabaseHandle } from '../src/db/index.ts';
 import { writeManagedConfig } from '../src/managed-config/index.ts';
 import {
@@ -54,6 +54,19 @@ const KEY_ENV = 'DMXAPI_KEY';
 const MARKER = '/data/work/dsh-team-legacy-marker.txt';
 const MARKER_BODY = 'stage-1 workspace file survives the DSH 0.2.1-rc.2 upgrade\n';
 const PROMPT = 'stage-1 Session survives the DSH 0.2.1-rc.2 upgrade';
+// A placed digest equal to neither the stage-1 copies nor the current seeds (#819).
+const FOREIGN_PLACED = '0'.repeat(64);
+// images/dsh-user/catalog.json ids in ascending order, written down independently of the catalog.
+const CATALOG_IDS = [
+  'dsh-better-sidebar',
+  'dsh-sidebar-onlyoffice',
+  'knowledge-base',
+  'office-agents',
+  'office-hints',
+  'permission-tiers',
+  'platform-nav',
+  'zh-locale',
+];
 // 0.2.0-rc.2 announced its loopback URL plus a LAN suffix; 0.2.1 parsing rejects this line.
 const STAGE1_LAUNCH =
   /(?:^|\r?\n)dsh web: http:\/\/127\.0\.0\.1:3080\/\?token=([A-Za-z0-9_-]+)(?: \(LAN: http:\/\/[^\s/?]+:3080\/\?token=[A-Za-z0-9_-]+\))?(?:\r?\n|$)/;
@@ -329,6 +342,33 @@ print(json.dumps({"exit": run.returncode, "skippingBundle": any(line.startswith(
   );
 }
 
+/** The user's preinstalled-package sync audits as `{package, outcome}`, sorted by package. */
+function syncAudits(database: DatabaseHandle, userId: string): unknown[] {
+  return database
+    .prepare(
+      "SELECT details FROM audit_events WHERE event_type='instance.profile-synced' AND target=?",
+    )
+    .all(userId)
+    .map((row) => record(JSON.parse(String(record(row).details))))
+    .sort((left, right) => String(left.package).localeCompare(String(right.package)));
+}
+
+/** The user's sync records; after a reset and start each is only a placed digest. */
+function syncRecords(database: DatabaseHandle, userId: string): unknown[] {
+  return database
+    .prepare(
+      'SELECT package, placed_sha256, skipped_seed_sha256, pending_seed_sha256 FROM profile_packages WHERE user_id=? ORDER BY package',
+    )
+    .all(userId);
+}
+
+const placedOnly = (id: string) => ({
+  package: id,
+  placed_sha256: expect.stringMatching(/^[0-9a-f]{64}$/) as unknown,
+  skipped_seed_sha256: null,
+  pending_seed_sha256: null,
+});
+
 /**
  * The stage-1 volume started as-is on 0.2.1 is rejected by the managed composition before any
  * network or container exists: an error row without a container and a coded audit, never an
@@ -398,8 +438,27 @@ async function upgradeScenario(lifecycle: UserImageLifecycle): Promise<string> {
       .run(userId, `${userId}@volume-upgrade.example`);
     // A stage-1 account at rest: a stopped row without a container, as retirement leaves it.
     database.prepare("INSERT INTO instances(user_id,status) VALUES (?,'stopped')").run(userId);
+    // The stage-1 office and locale copies are the seeds' versions with other content. Records
+    // naming another placed digest make them employee-managed, so the sync skips them instead of
+    // replacing them before the composition; the six absent packages skip without a record.
+    for (const id of ['office-agents', 'zh-locale'])
+      writeProfilePackage(database, userId, id, {
+        placedSha256: FOREIGN_PLACED,
+        skippedSeedSha256: null,
+        pendingSeedSha256: null,
+      });
     createStandInPlatform(lifecycle, platformName);
     const beforeReset = await startBeforeReset(owner, lifecycle, database, userId);
+    const skipped = CATALOG_IDS.map((id) => ({ package: id, outcome: 'skipped' }));
+    expect(syncAudits(database, userId)).toEqual(skipped);
+    expect(syncRecords(database, userId)).toEqual(
+      CATALOG_IDS.map((id) => ({
+        package: id,
+        placed_sha256: ['office-agents', 'zh-locale'].includes(id) ? FOREIGN_PLACED : null,
+        skipped_seed_sha256: expect.stringMatching(/^[0-9a-f]{64}$/) as unknown,
+        pending_seed_sha256: null,
+      })),
+    );
     const restore = () =>
       owner.restoreUserProfiles({
         userId,
@@ -418,6 +477,9 @@ async function upgradeScenario(lifecycle: UserImageLifecycle): Promise<string> {
     const row = record(database.prepare('SELECT * FROM instances WHERE user_id=?').get(userId));
     expect(row.status).toBe('running');
     if (typeof row.dsh_cookie !== 'string') throw new Error('Upgraded instance not authenticated');
+    // The reset dropped the records; its seed copies are placed again without an audit.
+    expect(syncAudits(database, userId)).toEqual(skipped);
+    expect(syncRecords(database, userId)).toEqual(CATALOG_IDS.map(placedOnly));
     const exec = async (script: string) => {
       const result = await lifecycle.commandAsync(
         [

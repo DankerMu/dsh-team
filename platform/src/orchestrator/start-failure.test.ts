@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, expect, it } from 'vitest';
+import { PROFILE_INCOMPATIBLE, PROFILE_UNRECOGNIZED } from '../audit/index.ts';
 import { applyMigrations, openDatabase } from '../db/index.ts';
 import type { DatabaseHandle } from '../db/index.ts';
 import {
   lastErrorCode,
   PROFILE_INCOMPATIBLE_ERROR,
-  recordProfileIncompatible,
+  PROFILE_UNRECOGNIZED_ERROR,
+  recordProfileFailure,
 } from './start-failure.ts';
 
 const USER = 'aaaaaaaaaaaa';
@@ -24,7 +26,11 @@ afterEach(() => {
 
 const account = () => database.prepare('SELECT * FROM users WHERE id = ?').get(USER) as object;
 const record = (user: object = account()) =>
-  recordProfileIncompatible({ database, userId: USER }, user as Record<string, unknown>);
+  recordProfileFailure(
+    { database, userId: USER },
+    user as Record<string, unknown>,
+    PROFILE_INCOMPATIBLE,
+  );
 const instance = () =>
   database
     .prepare(
@@ -52,6 +58,29 @@ it('is the fixed closed code line followed by a fixed explanation without profil
   expect(PROFILE_INCOMPATIBLE_ERROR).toBe(
     'profile-incompatible\nManaged composition rejected: incompatible DSH profile',
   );
+});
+
+it('is the unrecognized code line followed by its own fixed explanation', () => {
+  expect(PROFILE_UNRECOGNIZED_ERROR).toBe(
+    'profile-unrecognized\nProfile sync rejected: unrecognized preinstalled package shape',
+  );
+});
+
+it('writes the unrecognized code with its own fixed last error and coded audit', () => {
+  database
+    .prepare("INSERT INTO instances(user_id,status,last_error) VALUES (?, 'error', 'earlier')")
+    .run(USER);
+
+  expect(
+    recordProfileFailure(
+      { database, userId: USER },
+      account() as Record<string, unknown>,
+      PROFILE_UNRECOGNIZED,
+    ),
+  ).toBe(true);
+
+  expect(instance()).toEqual([{ ...WRITTEN, last_error: PROFILE_UNRECOGNIZED_ERROR }]);
+  expect(audits()).toEqual([{ ...AUDITED, details: '{"code":"profile-unrecognized"}' }]);
 });
 
 it('creates an error row without a container and its coded audit when no row exists', () => {
@@ -121,6 +150,11 @@ it.each([
   ['profile-incompatible\r\nManaged composition rejected', null],
   [' profile-incompatible\nManaged composition rejected', null],
   ['profile-incompatible-extra\nManaged composition rejected', null],
+  [PROFILE_UNRECOGNIZED_ERROR, 'profile-unrecognized'],
+  ['profile-unrecognized', 'profile-unrecognized'],
+  ['profile-unrecognized \nProfile sync rejected', null],
+  ['Profile-unrecognized\nProfile sync rejected', null],
+  ['profile-unrecognised', null],
   ['DSH readiness failed; container stopped\nprofile-incompatible', null],
   ['Platform attachment/startup failed; started container and owned network removed', null],
   ['', null],
