@@ -4047,7 +4047,7 @@ Risk packs: selected - 浏览器端封闭值校验（页面对接口回应逐项
   - 细节文字：成对时显示「`<package>` 已替换」或「`<package>` 已跳过」（包标识和结果之间一个空格，如「office-agents 已替换」）；先后顺序为 `reason`、`code`、同步细节、「—」。`{agent}` 的行仍显示「—」（#854）。
   - `EVENT_NAMES` 加 `instance.profile-synced` →「同步预装包」、`instance.agent-default-cleared` →「清除个人默认 Agent」，筛选下拉随之多两项；不加 `account.deleted`。
 - DOM 单元测试（先红后绿，扩展现有用例）：
-  - `platform/web/src/instance-page.test.tsx`：新码的行在「重置配置」按钮的下一个兄弟元素里恰为新提示，页面里没有旧提示，也没有出现失败码原文以外的额外提示；同一列表里 `profile-incompatible` 的行仍是旧提示，无码的行没有提示。「拒绝畸形列表」的参数化表保留 `other-code` 和数组两行，再加 `['profile-unrecognized']`。
+  - `platform/web/src/instance-page.test.tsx`：新码的行在「重置配置」按钮的下一个兄弟元素里恰为新提示，页面里没有旧提示，新提示在整页只出现一次；同一列表里 `profile-incompatible` 的行仍是旧提示，无码的行没有提示。「拒绝畸形列表」的参数化表保留 `other-code` 和数组两行，再加 `['profile-unrecognized']`。
   - `platform/web/src/audit-page.test.tsx`：`{code:'profile-unrecognized'}` 显示「profile 结构无法识别」且页面文字不含 `profile-unrecognized`；`{package:'office-agents',outcome:'replaced'}` 显示「office-agents 已替换」，`{package:'dsh-better-sidebar',outcome:'skipped'}` 显示「dsh-better-sidebar 已跳过」，`{agent:'office-slides'}` 显示「—」。「拒绝畸形 DTO」的表保留 `other-code`，再加：只有 `package`；只有 `outcome`；`outcome: 'removed'`；`outcome: 'constructor'`；`package: 42`。筛选下拉的名称用例加上面两个新事件。
 - 浏览器场景（`platform/test/admin-audit.ui.test.ts`，照「administrator opens the built audit page and sees a real stored event」的写法，数据经 `recordAuditEvent` 真实写入）：一条 `instance.start-failed` `{code: PROFILE_UNRECOGNIZED}`、一条 `instance.profile-synced` `replaced`、一条 `skipped`；页面三行的细节列分别恰为「profile 结构无法识别」「office-agents 已替换」「dsh-better-sidebar 已跳过」，同步行的事件名为「同步预装包」，页面文字不含 `profile-unrecognized`；只有一次列表读取、没有变更请求、审计不变；截图；`expectHealthy([])`（零控制台错误）。
 - 本任务不做、并在 PR「未测试」里写明：实例页新提示的浏览器场景（真实接口在 23.1 之前不返回新码；不为它替换接口回应，留给 #822）；规格「新事件的细节显示」的合并场景（需要 `account.deleted` 和 #854）。
