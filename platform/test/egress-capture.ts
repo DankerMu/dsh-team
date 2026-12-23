@@ -12,6 +12,14 @@ const PORT_FILTER = 'port 53 or port 80 or port 443 or udp port 9';
 // Connection initiations only: IPv4 TCP SYN without ACK, all UDP and ICMP; IPv6 whole (the
 // tcpflags offset is IPv4-only), its TCP replies dropped by the parser.
 const DESTINATION_FILTER = '(tcp[tcpflags] & (tcp-syn|tcp-ack)) == tcp-syn or udp or icmp or ip6';
+// The port mode's printing; the destination mode adds -vv for DNS replies' questions (below).
+const PORT_OPTIONS = ['-nn', '-l', '-s', '512'];
+// Docker's embedded DNS DNATs a container's query for 127.0.0.11:53 to its own random port inside
+// the namespace, so tcpdump never decodes the query as DNS; only the reply, whose source is port
+// 53 again after the reverse NAT, is (lane o830b: no query, six answers). At the default
+// verbosity a reply prints no question, so -vv: it prints `q: <type>? <name>` and each answer's
+// owner, and an IPv4 header on a line of its own before the packet (tcpdump 4.99).
+const DESTINATION_OPTIONS = ['-nn', '-vv', '-l', '-s', '512'];
 const DESTINATION_LIMIT = 64;
 type PortCounts = Record<(typeof PORTS)[number], number>;
 // tcpdump >= 4.99 on `-i any` (LINUX_SLL2): time, interface, direction, then the IP header.
@@ -58,12 +66,23 @@ export interface DestinationRecord {
   /** The udp/9 canary's entry, listed apart and never among `destinations`. */
   canary: string;
   dnsQueries: string[];
-  /** Each DNS question as printed, without its length: id, flags, type and name. */
-  dnsLookups: string[];
   /** Docker's embedded DNS (127.0.0.11.53) answers on loopback, without their length. */
   dnsAnswers: string[];
-  /** DNS names or answers beyond 64 each, counted instead of kept. */
+  /** Every DNS reply (UDP from port 53), parsed. */
+  dnsReplies: DnsReply[];
+  /** DNS names, answers or replies beyond 64 each, counted instead of kept. */
   dnsDropped: number;
+}
+/** One DNS reply as tcpdump -vv prints it; the question is absent at lower verbosity. */
+export interface DnsReply {
+  readonly id: string;
+  /** The response code when not NoError, e.g. `NXDomain`. */
+  readonly rcode: string | null;
+  readonly question: { readonly type: string; readonly name: string } | null;
+  /** The answer section in order; `name` is the owner, printed only when verbose. */
+  readonly answers: readonly { name: string | null; type: string; data: string }[];
+  /** The reply was cut at the snap length (`[|domain]`): later answers are missing. */
+  readonly truncated: boolean;
 }
 export interface DestinationCapture {
   /** Names the canary's gateway, then resolves once its datagram was printed (or after DRAIN_MS). */
@@ -183,6 +202,7 @@ export function countEgress(lines: readonly string[], counts = emptyCounts()): E
  * canary predicate and the stop's own result (which may fail the stop). */
 interface Recorder<R> {
   readonly filter: string;
+  readonly options: readonly string[];
   readonly take: (line: string) => void;
   readonly canarySeen: () => boolean;
   readonly result: () => R;
@@ -192,6 +212,7 @@ function portRecorder(): Recorder<EgressCounts> {
   const counts = emptyCounts();
   return {
     filter: PORT_FILTER,
+    options: PORT_OPTIONS,
     take: (line) => void countEgress([line], counts),
     canarySeen: () => counts.other['9'] > 0,
     result: () => counts,
@@ -227,10 +248,20 @@ function entry(to: Endpoint, name: string): string {
   return `${host}:${String(to.port)}/${name}`;
 }
 
+// PACKET with -vv's parenthesised IP header (one nesting level) before the addresses.
+const VERBOSE_PACKET =
+  /^\d\d:\d\d:\d\d\.\d{6} (\S+) +(In|Out|B|M|P) +(IP6?) (?:\((?:[^()]|\([^()]*\))*\) )?(\S+) > (\S+): (.*)$/;
+// An IPv4 header -vv prints on its own line; the packet follows on a line indented by spaces.
+const IPV4_HEADER = /^\d\d:\d\d:\d\d\.\d{6} \S+ +(?:In|Out|B|M|P) +IP \((?:[^()]|\([^()]*\))*\)$/;
+// The UDP/ICMP checksum verdicts -vv prints first, e.g. `[udp sum ok]`, `[bad udp cksum …!]`.
+const VERDICTS = /^(?:\[[^\]]*\] )+/;
+
 /** A packet line's interface, direction, endpoints and protocol; any other shape fails. */
 function destinationLine(line: string) {
-  const [, face, direction, ip, source = '', target = '', rest = ''] = PACKET.exec(line) ?? [];
+  const [, face, direction, ip, source = '', target = '', printed = ''] =
+    VERBOSE_PACKET.exec(line) ?? [];
   if (face === undefined) throw new Error(`${INVALID}: unparseable packet line ${header(line)}`);
+  const rest = printed.replace(VERDICTS, '');
   const [from, to] = [endpoint(source, String(ip)), endpoint(target, String(ip))];
   const kind = from && to && protocol(rest, from, to);
   if (!from || !to || !kind) {
@@ -240,20 +271,52 @@ function destinationLine(line: string) {
   return { face, direction, from, to, kind, rest };
 }
 
+// A reply after its checksum verdict: id, rcode words and flag characters, `[nq]`, the -vv
+// question, then the an/ns/au counts (tcpdump(8) "UDP Name Server Responses").
+const REPLY =
+  /^(\d+)((?: [A-Za-z][A-Za-z0-9_]*)*)[*|-]*(?: \[\d+q\])?(?: q: ([A-Za-z0-9]+)\? (\S+))? \d+\/\d+\/\d+(.*)$/;
+// One answer: the owner when verbose, an optional bracketed TTL, the type and its data.
+const ANSWER = /^(?:(\S+\.) )?(?:\[[^\]]*\] )?([A-Z][A-Z0-9]*) (\S+)$/;
+
+/** A DNS reply's printed text (length removed), or null when it is no reply. */
+function dnsReply(text: string): DnsReply | null {
+  const [, id, words = '', type, name, section = ''] = REPLY.exec(text) ?? [];
+  if (id === undefined) return null;
+  const cut = section.indexOf('[|domain]');
+  const answersText = (cut < 0 ? section : section.slice(0, cut)).split(/ (?:ns|ar): /)[0] ?? '';
+  const answers = answersText
+    .split(',')
+    .map((item) => ANSWER.exec(item.trim()))
+    .flatMap((found) =>
+      found === null
+        ? []
+        : [{ name: found[1] ?? null, type: found[2] ?? '', data: found[3] ?? '' }],
+    );
+  return {
+    id,
+    rcode: words.trim() === '' ? null : words.trim(),
+    question: type === undefined || name === undefined ? null : { type, name },
+    answers,
+    truncated: cut >= 0,
+  };
+}
+
 /**
  * Off-loopback outbound connection initiations by destination: TCP SYN without ACK, every UDP
  * datagram and any other protocol. Replies, inbound and loopback lines are parsed, never counted;
- * DNS query names (any UDP line) and the embedded resolver's answers are kept apart. Over 64
+ * DNS query names (a decoded UDP query), the embedded resolver's answers and every parsed reply are
+ * kept apart. Over 64
  * distinct destinations fails rather than drops.
  */
 function destinationRecorder() {
   const seen = new Set<string>();
   const record = {
     dnsQueries: [] as string[],
-    dnsLookups: [] as string[],
     dnsAnswers: [] as string[],
+    dnsReplies: [] as DnsReply[],
     dnsDropped: 0,
   };
+  let held: string | undefined;
   // The snap length (512) bounds a line; a long CNAME chain must keep its final A records.
   const printed = (rest: string) => rest.replace(/ \(\d+\)$/, '').slice(0, 400);
   let canary: string | undefined;
@@ -262,27 +325,42 @@ function destinationRecorder() {
     if (list.length < DESTINATION_LIMIT) list.push(text);
     else record.dnsDropped += 1;
   };
-  const take = (line: string): void => {
+  const packet = (line: string): void => {
     const { face, direction, from, to, kind, rest } = destinationLine(line);
+    const reply = kind.name === 'udp' && from.port === '53' ? dnsReply(printed(rest)) : null;
     const query = kind.name === 'udp' ? / \S+\? (\S+) /.exec(` ${rest}`)?.[1] : undefined;
-    if (query !== undefined) {
-      keep(record.dnsQueries, query);
-      keep(record.dnsLookups, printed(rest));
-    } else if (face === 'lo' && `${from.address}.${String(from.port)}` === '127.0.0.11.53')
-      keep(record.dnsAnswers, printed(rest));
+    if (reply !== null) {
+      if (record.dnsReplies.length < DESTINATION_LIMIT) record.dnsReplies.push(reply);
+      else record.dnsDropped += 1;
+      if (face === 'lo' && from.address === '127.0.0.11') keep(record.dnsAnswers, printed(rest));
+    } else if (query !== undefined) keep(record.dnsQueries, query);
     if (face === 'lo' || direction !== 'Out' || (kind.name === 'tcp' && !kind.syn)) return;
     seen.add(entry(to, kind.name));
     if (seen.size > DESTINATION_LIMIT)
       throw new Error(`${INVALID}: more than ${String(DESTINATION_LIMIT)} destinations`);
   };
+  // An IPv4 header waits for its indented packet line; anything else between them fails.
+  const take = (line: string): void => {
+    const [pending, indented] = [held, /^ +\S/.test(line)];
+    held = undefined;
+    if (pending !== undefined && !indented)
+      throw new Error(`${INVALID}: IPv4 header without its packet line`);
+    if (pending === undefined && indented)
+      throw new Error(`${INVALID}: packet line without its IPv4 header`);
+    if (pending !== undefined) packet(`${pending} ${line.trim()}`);
+    else if (IPV4_HEADER.test(line)) held = line;
+    else packet(line);
+  };
   return {
     filter: DESTINATION_FILTER,
+    options: DESTINATION_OPTIONS,
     take,
     announce: (gateway: string): void => {
       canary = entry({ address: gateway, port: '9' }, 'udp');
     },
     canarySeen: () => canary !== undefined && seen.has(canary),
     result: (): DestinationRecord => {
+      if (held !== undefined) throw new Error(`${INVALID}: IPv4 header without its packet line`);
       if (canary === undefined) throw new Error(`${INVALID}: canary never announced`);
       if (!seen.has(canary)) throw new Error(`${INVALID}: canary ${canary} not captured`);
       const destinations = [...seen].filter((text) => text !== canary);
@@ -371,11 +449,17 @@ interface CaptureTarget {
 }
 
 /** The one privileged argv both modes and the privilege probe run. */
-function captureArgv(pid: number, seconds: number, filter: string): string[] {
+function captureArgv(
+  pid: number,
+  seconds: number,
+  filter: string,
+  options: readonly string[],
+): string[] {
   return [
     ...['/usr/bin/sudo', '-n', '/usr/bin/timeout', '-k', '5', `${String(seconds)}s`],
     ...['/usr/bin/nsenter', '-t', String(pid), '-n', '/usr/bin/tcpdump', '-i', 'any'],
-    ...['-nn', '-l', '-s', '512', filter],
+    ...options,
+    filter,
   ];
 }
 
@@ -393,7 +477,8 @@ async function startCapture<R>(
   recorder: Recorder<R>,
 ): Promise<CaptureHandle<R>> {
   const startedAt = boundary.now();
-  const child = boundary.spawn(captureArgv(target.pid, target.boundSeconds, recorder.filter));
+  const argv = captureArgv(target.pid, target.boundSeconds, recorder.filter, recorder.options);
+  const child = boundary.spawn(argv);
   const listening = Promise.withResolvers<string>();
   const canary = Promise.withResolvers<undefined>();
   let [stderr, partial, lines, blank] = ['', '', 0, false];
@@ -573,7 +658,7 @@ const LIVE_PROBE: ProbeRun = ([file = '', ...args]) => {
  * own): `sudo -n` must run it unattended and tcpdump must listen. Fails naming that command.
  */
 export function probeCapturePrivilege(pid = process.pid, run = LIVE_PROBE): void {
-  const argv = captureArgv(pid, 1, DESTINATION_FILTER);
+  const argv = captureArgv(pid, 1, DESTINATION_FILTER, DESTINATION_OPTIONS);
   const { status, stderr } = run(argv);
   if (status === PROBE_STATUS && /^listening on any, link-type LINUX_SLL2 /m.test(stderr)) return;
   const first = stderr.split('\n', 1)[0] ?? '';
