@@ -458,6 +458,7 @@ describe(
         destinations: ['104.16.0.1:443/tcp', '198.18.0.17:53/udp', '[fd00::1]:80/tcp'],
         canary: '198.18.0.17:9/udp',
         dnsQueries: ['registry.npmjs.org.'],
+        dnsLookups: ['4660+ A? registry.npmjs.org.'],
         dnsAnswers: [],
         dnsDropped: 0,
         captured: 7,
@@ -515,6 +516,7 @@ describe('destinations recorded from tcpdump lines', () => {
       ],
       canary: '172.30.0.1:9/udp',
       dnsQueries: ['www.dmxapi.cn.', '_ipp._tcp.local.'],
+      dnsLookups: ['4660+ A? www.dmxapi.cn.', '0 PTR (QM)? _ipp._tcp.local.'],
       dnsAnswers: [],
       dnsDropped: 0,
     });
@@ -561,6 +563,26 @@ describe('destinations recorded from tcpdump lines', () => {
     expect(recorded).toMatchObject({
       destinations: [],
       dnsAnswers: ['4321 2/0/0 CNAME a.example., A 192.0.2.1'],
+    });
+  });
+
+  it('keeps each DNS question with its id and an answer past 120 characters whole', () => {
+    const chain = Array.from({ length: 8 }, (_, n) => `CNAME edge-${String(n)}.cdn.example.`);
+    const answer = `77 9/0/0 ${chain.join(', ')}, A 203.0.113.9`;
+    const recorded = recordDestinations(
+      [
+        'lo Out IP 127.0.0.1.41000 > 127.0.0.11.46233: 77+ [1au] A? www.dmxapi.cn. (42)',
+        'lo In IP 127.0.0.1.41000 > 127.0.0.11.46233: 77+ [1au] A? www.dmxapi.cn. (42)',
+        `lo In IP 127.0.0.11.53 > 127.0.0.1.41000: ${answer} (300)`,
+        CANARY_LINE,
+      ].map(at),
+      '172.30.0.1',
+    );
+
+    expect(recorded).toMatchObject({
+      dnsQueries: ['www.dmxapi.cn.'],
+      dnsLookups: ['77+ [1au] A? www.dmxapi.cn.'],
+      dnsAnswers: [answer],
     });
   });
 

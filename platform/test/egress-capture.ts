@@ -58,7 +58,9 @@ export interface DestinationRecord {
   /** The udp/9 canary's entry, listed apart and never among `destinations`. */
   canary: string;
   dnsQueries: string[];
-  /** Docker's embedded DNS (127.0.0.11.53) answers on loopback, up to the first ` (`. */
+  /** Each DNS question as printed, without its length: id, flags, type and name. */
+  dnsLookups: string[];
+  /** Docker's embedded DNS (127.0.0.11.53) answers on loopback, without their length. */
   dnsAnswers: string[];
   /** DNS names or answers beyond 64 each, counted instead of kept. */
   dnsDropped: number;
@@ -246,7 +248,14 @@ function destinationLine(line: string) {
  */
 function destinationRecorder() {
   const seen = new Set<string>();
-  const record = { dnsQueries: [] as string[], dnsAnswers: [] as string[], dnsDropped: 0 };
+  const record = {
+    dnsQueries: [] as string[],
+    dnsLookups: [] as string[],
+    dnsAnswers: [] as string[],
+    dnsDropped: 0,
+  };
+  // The snap length (512) bounds a line; a long CNAME chain must keep its final A records.
+  const printed = (rest: string) => rest.replace(/ \(\d+\)$/, '').slice(0, 400);
   let canary: string | undefined;
   const keep = (list: string[], text: string): void => {
     if (list.includes(text)) return;
@@ -256,9 +265,11 @@ function destinationRecorder() {
   const take = (line: string): void => {
     const { face, direction, from, to, kind, rest } = destinationLine(line);
     const query = kind.name === 'udp' ? / \S+\? (\S+) /.exec(` ${rest}`)?.[1] : undefined;
-    if (query !== undefined) keep(record.dnsQueries, query);
-    else if (face === 'lo' && `${from.address}.${String(from.port)}` === '127.0.0.11.53')
-      keep(record.dnsAnswers, (rest.split(' (', 1)[0] ?? '').slice(0, 120));
+    if (query !== undefined) {
+      keep(record.dnsQueries, query);
+      keep(record.dnsLookups, printed(rest));
+    } else if (face === 'lo' && `${from.address}.${String(from.port)}` === '127.0.0.11.53')
+      keep(record.dnsAnswers, printed(rest));
     if (face === 'lo' || direction !== 'Out' || (kind.name === 'tcp' && !kind.syn)) return;
     seen.add(entry(to, kind.name));
     if (seen.size > DESTINATION_LIMIT)
