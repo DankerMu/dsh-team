@@ -79,7 +79,7 @@ import {
 import type { EventStream } from './offline-install-evidence.ts';
 import { mappedSessionRpc, sessionEvents, startOwnedTurn } from './owned-completion-fixture.ts';
 import type { SessionRpc } from './owned-completion-fixture.ts';
-import { withRealModelKey } from './offline-model-key.ts';
+import { withRealModelKey, type ModelKeyReport } from './offline-model-key.ts';
 import { assertDocxReadback, offlineDocxScript } from './user-image-fixture.ts';
 import { processScript } from './web-startup-fixture.ts';
 
@@ -265,6 +265,16 @@ async function restartInstance(base: string, cookie: string, userId: string) {
   const restarted = await api(base, path, { cookie, method: 'POST', body: {} });
   expect(restarted.status).toBe(200);
   await restarted.arrayBuffer();
+}
+
+/**
+ * No stop route exists: disabling the account retires its instance and removes the container
+ * (lifecycle.stop, stop.ts), and a disabled account cannot start another.
+ */
+async function disableAccount(base: string, cookie: string, userId: string) {
+  const path = `/_platform/api/admin/users/${userId}/status`;
+  const body = { status: 'disabled' };
+  expect((await api(base, path, { cookie, method: 'PUT', body })).status).toBe(204);
 }
 
 /**
@@ -598,23 +608,19 @@ it('audits the first instance start and a real model turn: destinations, DNS, im
     state.employee = employee;
     const context = { host, deployment, employee };
     const container = `dsh-team-u-${employee.id}`;
-    const key = process.env.DMXAPI_KEY ?? '';
+    const keys = { real: process.env.DMXAPI_KEY ?? '', placeholder: PLACEHOLDER_KEY };
     const operations = {
       configure: (which: 'real' | 'placeholder') =>
-        configureModel(
-          deployment.base,
-          admin,
-          MODEL.baseURL,
-          which === 'real' ? key : PLACEHOLDER_KEY,
-        ),
+        configureModel(deployment.base, admin, MODEL.baseURL, keys[which]),
       restart: async () => {
         await restartInstance(deployment.base, admin, employee.id);
         await running(deployment.base, employee.cookie);
       },
-      now: () => performance.now(),
+      stop: () => disableAccount(deployment.base, admin, employee.id),
+      now: () => Math.round(performance.now()),
     };
-    const report = (ms: number | null) => {
-      log('real-key', { configuredMs: ms && Math.round(ms) });
+    const report = (window: ModelKeyReport) => {
+      log('real-key', { ...window }); // whole milliseconds and a flag, never a value
     };
     const { value: observed } = await withRealModelKey(operations, report, async (keyWindow) => {
       // The key enters the instance's environment at its start, so it is written right before.

@@ -1,26 +1,40 @@
 import { describe, expect, it } from 'vitest';
 import { withRealModelKey } from './offline-model-key.ts';
-import type { ModelKeyWindow } from './offline-model-key.ts';
+import type { ModelKeyReport, ModelKeyWindow } from './offline-model-key.ts';
 
 // A call-recording stand-in for the platform: model configuration writes, the instance restart
-// and a clock; the body replays the proof turn's order (registration, start, turn, read-back).
-function recorder(fail: { configure?: 'real' | 'placeholder'; restart?: boolean } = {}) {
+// and stop, and a clock; the body replays the proof turn's order (registration, start, turn,
+// read-back). `placeholderFailures` placeholder writes fail before one succeeds.
+interface Failures {
+  readonly configure?: 'real';
+  readonly placeholderFailures?: number;
+  readonly restart?: boolean;
+}
+
+function recorder(fail: Failures = {}) {
   const calls: string[] = [];
   let clock = 1_000;
-  const reports: (number | null)[] = [];
+  let placeholderFailures = fail.placeholderFailures ?? 0;
+  const reports: ModelKeyReport[] = [];
+  const refuse = (what: string) => Promise.reject(new Error(`${what} refused`));
   const operations = {
     configure: (key: 'real' | 'placeholder') => {
       calls.push(`configure ${key}`);
       clock += 5;
-      return fail.configure === key
-        ? Promise.reject(new Error(`${key} refused`))
-        : Promise.resolve();
+      if (fail.configure === key) return refuse(key);
+      if (key === 'placeholder' && placeholderFailures > 0) {
+        placeholderFailures -= 1;
+        return refuse(key);
+      }
+      return Promise.resolve();
     },
     restart: () => {
       calls.push('restart');
-      return fail.restart === true
-        ? Promise.reject(new Error('restart refused'))
-        : Promise.resolve();
+      return fail.restart === true ? refuse('restart') : Promise.resolve();
+    },
+    stop: () => {
+      calls.push('stop');
+      return Promise.resolve();
     },
     now: () => clock,
   };
@@ -28,8 +42,8 @@ function recorder(fail: { configure?: 'real' | 'placeholder'; restart?: boolean 
     calls.push(name);
     clock += ms;
   };
-  const report = (ms: number | null) => {
-    reports.push(ms);
+  const report = (window: ModelKeyReport) => {
+    reports.push(window);
   };
   return { calls, operations, step, report, reports };
 }
@@ -66,7 +80,7 @@ describe('the real model key window', () => {
       'restart',
     ]);
     expect(outcome).toEqual({ value: 'proof', realKeyMs: 4_110 });
-    expect(reports).toEqual([4_110]);
+    expect(reports).toEqual([{ realKeyMs: 4_110, restoreFailed: false }]);
   });
 
   it('restores the placeholder and restarts the instance when the turn throws', async () => {
@@ -77,7 +91,7 @@ describe('the real model key window', () => {
     );
 
     expect(calls.slice(-2)).toEqual(['configure placeholder', 'restart']);
-    expect(reports).toEqual([4_110]);
+    expect(reports).toEqual([{ realKeyMs: 4_110, restoreFailed: false }]);
   });
 
   it('restores and restarts when the body throws before its own close', async () => {
@@ -116,7 +130,7 @@ describe('the real model key window', () => {
     ).rejects.toThrow('no employee');
 
     expect(calls).toEqual([]);
-    expect(reports).toEqual([null]);
+    expect(reports).toEqual([{ realKeyMs: null, restoreFailed: false }]);
   });
 
   it('fails with every error when the restore or the restart fails after a failed turn', async () => {
@@ -134,5 +148,39 @@ describe('the real model key window', () => {
     await expect(withRealModelKey(operations, report, turn(step))).rejects.toThrow(
       'restart refused',
     );
+  });
+
+  it('never restarts after the restore failed for good: it stops the instance and fails', async () => {
+    const { calls, operations, step, report, reports } = recorder({ placeholderFailures: 2 });
+
+    const failure = await withRealModelKey(operations, report, turn(step)).catch(
+      (error: unknown) => error,
+    );
+
+    expect(calls).toEqual([
+      'register employee',
+      'configure real',
+      'start instance',
+      'turn',
+      'read back',
+      'configure placeholder',
+      'configure placeholder',
+      'stop',
+    ]);
+    expect(reports).toEqual([{ realKeyMs: 4_115, restoreFailed: true }]);
+    expect(failure).toMatchObject({
+      message: 'real model key window failed',
+      errors: [new Error('placeholder refused')],
+    });
+  });
+
+  it('behaves as a success when the restore fails once and its retry succeeds', async () => {
+    const { calls, operations, step, report, reports } = recorder({ placeholderFailures: 1 });
+
+    const outcome = await withRealModelKey(operations, report, turn(step));
+
+    expect(calls.slice(-3)).toEqual(['configure placeholder', 'configure placeholder', 'restart']);
+    expect(outcome).toEqual({ value: 'proof', realKeyMs: 4_115 });
+    expect(reports).toEqual([{ realKeyMs: 4_115, restoreFailed: false }]);
   });
 });
