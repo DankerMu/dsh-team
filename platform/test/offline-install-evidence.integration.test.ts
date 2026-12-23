@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
+import type { DnsReply } from './egress-capture.ts';
 import type { PackageImage } from './offline-deployment-fixture.ts';
 import {
   answeredAddresses,
@@ -25,6 +26,8 @@ import {
   packageFonts,
   parseFontListing,
   placeholderQueries,
+  placeholderReplies,
+  replyPairs,
   telemetryFlag,
   turnOutcome,
   unreachableProblems,
@@ -422,23 +425,58 @@ describe('the allowed destination set', () => {
     ]);
   });
 
-  it('takes the A records of the embedded answers to the A questions for the model host', () => {
-    const record = {
-      dnsLookups: [
-        '77+ [1au] A? www.dmxapi.cn.',
-        '78+ [1au] AAAA? www.dmxapi.cn.',
-        '90+ A? other.example.',
-      ],
-      dnsAnswers: [
-        '77 3/0/0 CNAME edge.cdn.example., A 203.0.113.9, A 203.0.113.10',
-        '78 2/0/0 CNAME edge.cdn.example., AAAA 2001:db8::9',
-        '90 1/0/0 A 198.51.100.1',
-        '91 1/0/0 A 198.51.100.2',
-      ],
-    };
+  // Lane o830b's replies (two round-robin addresses) as tcpdump -vv prints them, parsed.
+  const reply = (
+    id: string,
+    question: string | null,
+    answers: DnsReply['answers'],
+    rcode: string | null = null,
+  ): DnsReply => ({
+    id,
+    rcode,
+    question: question === null ? null : { type: 'A', name: question },
+    answers,
+    truncated: false,
+  });
+  const a = (name: string | null, data: string) => ({ name, type: 'A', data });
+  const REPLIES = [
+    reply('61304', 'www.dmxapi.cn.', [a('www.dmxapi.cn.', '110.42.10.198')]),
+    reply('26429', 'www.dmxapi.cn.', [a('www.dmxapi.cn.', '114.66.55.133')]),
+    reply('7', 'WWW.DMXAPI.CN.', [
+      { name: 'www.dmxapi.cn.', type: 'CNAME', data: 'edge.cdn.example.' },
+      a('edge.cdn.example.', '203.0.113.9'),
+      a('other.example.', '198.51.100.9'),
+    ]),
+    reply('90', 'other.example.', [a('other.example.', '198.51.100.1')]),
+    reply('91', null, [a(null, '198.51.100.2')]),
+    reply('8', 'npm-mirror.offline.invalid.', [], 'NXDomain'),
+  ];
 
-    expect(answeredAddresses(record, 'WWW.dmxapi.cn')).toEqual(['203.0.113.9', '203.0.113.10']);
-    expect(answeredAddresses({ ...record, dnsAnswers: [] }, 'www.dmxapi.cn')).toEqual([]);
+  it('takes the A answers of the replies to the model host, along its CNAME chain', () => {
+    expect(answeredAddresses(REPLIES, 'www.dmxapi.cn')).toEqual([
+      '110.42.10.198',
+      '114.66.55.133',
+      '203.0.113.9',
+    ]);
+    expect(answeredAddresses(REPLIES.slice(3), 'www.dmxapi.cn')).toEqual([]);
+  });
+
+  it('pairs each reply question with its answers for the log', () => {
+    expect(replyPairs(REPLIES)).toEqual([
+      'A? www.dmxapi.cn. -> A 110.42.10.198',
+      'A? www.dmxapi.cn. -> A 114.66.55.133',
+      'A? WWW.DMXAPI.CN. -> CNAME edge.cdn.example., A 203.0.113.9, A 198.51.100.9',
+      'A? other.example. -> A 198.51.100.1',
+      '(no question) -> A 198.51.100.2',
+      'A? npm-mirror.offline.invalid. -> NXDomain',
+    ]);
+  });
+
+  it('finds replies, NXDomain included, whose question is the placeholder host', () => {
+    expect(placeholderReplies(REPLIES, 'npm-mirror.offline.invalid')).toEqual([
+      'A? npm-mirror.offline.invalid. -> NXDomain',
+    ]);
+    expect(placeholderReplies(REPLIES.slice(0, 5), 'npm-mirror.offline.invalid')).toEqual([]);
   });
 
   it('reads the distinct addresses getent ahostsv4 printed', () => {
@@ -530,16 +568,16 @@ describe('the destination audit', () => {
 
     expect(audit.failures).toEqual([
       '1 destination(s) outside the allowed set: 198.51.100.7:443/tcp',
-      'external destination(s) besides the model and DNS upstreams: 198.51.100.7:443/tcp',
+      "external destination(s) other than the model host's addresses and the DNS upstreams: 198.51.100.7:443/tcp",
     ]);
   });
 
   it('fails when the model address never appears', () => {
     expect(auditDestinations(['172.30.0.4:80/tcp'], INSTANCE).failures).toEqual([
-      'no destination to the model (203.0.113.9:443/tcp, 203.0.113.10:443/tcp)',
+      "no destination to any of the model host's addresses (203.0.113.9:443/tcp, 203.0.113.10:443/tcp)",
     ]);
     expect(auditDestinations(['172.30.0.4:80/tcp'], { ...INSTANCE, model: [] }).failures).toEqual([
-      'no destination to the model (no address resolved)',
+      "no destination to any of the model host's addresses (none resolved)",
     ]);
   });
 
@@ -570,7 +608,7 @@ describe('the destination audit', () => {
     ).toEqual(['2 destination(s) outside the allowed set: 10.1.0.1:80/tcp, [fd00::1]:80/tcp']);
     expect(auditDestinations(['203.0.113.9:443/tcp'], platform).failures).toEqual([
       '1 destination(s) outside the allowed set: 203.0.113.9:443/tcp',
-      'external destination(s) besides the model and DNS upstreams: 203.0.113.9:443/tcp',
+      "external destination(s) other than the model host's addresses and the DNS upstreams: 203.0.113.9:443/tcp",
     ]);
   });
 

@@ -3,6 +3,7 @@
 import type { ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
+import type { DnsReply } from './egress-capture.ts';
 import { modelRefusalTurn } from './model-refusal-oracle.ts';
 import type { PackageImage } from './offline-deployment-fixture.ts';
 
@@ -337,25 +338,39 @@ export function upstreamEntries(addresses: readonly string[]): string[] {
 }
 
 /**
- * The A records of the embedded DNS answers to A questions for `host`, matched by query ID: an
- * answer prints no question name, and its CNAME chain ends in exactly these records.
+ * The A answers of the DNS replies whose question is `host`, following its CNAME chain in answer
+ * order. The reply alone carries the question (tcpdump -vv): the query is never decoded (see
+ * egress-capture.ts), and a reply printed without its question is not tied to any name.
  */
-export function answeredAddresses(
-  record: { readonly dnsLookups: readonly string[]; readonly dnsAnswers: readonly string[] },
-  host: string,
-): string[] {
-  const ids = new Set(
-    record.dnsLookups.flatMap((lookup) => {
-      const [, id, type, name = ''] = /^(\d+)\S*(?: \[[^\]]*\])* (\S+)\? (\S+)/.exec(lookup) ?? [];
-      return id !== undefined && type === 'A' && dnsName(name) === dnsName(host) ? [id] : [];
-    }),
-  );
-  const found = record.dnsAnswers.flatMap((answer) => {
-    const [, id, records = ''] = /^(\d+)\S* (?:\S+ )?\d+\/\d+\/\d+ (.*)$/.exec(answer) ?? [];
-    if (id === undefined || !ids.has(id)) return [];
-    return records.split(', ').flatMap((item) => /^A (\S+)$/.exec(item)?.[1] ?? []);
+export function answeredAddresses(replies: readonly DnsReply[], host: string): string[] {
+  const found = replies.flatMap(({ question, answers }) => {
+    if (question === null || dnsName(question.name) !== dnsName(host)) return [];
+    const names = new Set([dnsName(host)]);
+    return answers.flatMap(({ name, type, data }) => {
+      const owned = name === null || names.has(dnsName(name));
+      if (owned && type === 'CNAME') names.add(dnsName(data));
+      return owned && type === 'A' ? [data] : [];
+    });
   });
   return [...new Set(found)];
+}
+
+/** Each reply as `<question> -> <answers or rcode>`, distinct, for the step log. */
+export function replyPairs(replies: readonly DnsReply[]): string[] {
+  const pairs = replies.map(({ question, rcode, answers }) => {
+    const asked = question === null ? '(no question)' : `${question.type}? ${question.name}`;
+    const answered = answers.map(({ type, data }) => `${type} ${data}`);
+    return `${asked} -> ${[...(rcode === null ? [] : [rcode]), ...answered].join(', ') || '(none)'}`;
+  });
+  return [...new Set(pairs)];
+}
+
+/** The replies, NXDomain included, whose question names `host` (as placeholderQueries). */
+export function placeholderReplies(replies: readonly DnsReply[], host: string): string[] {
+  const asked = replies.filter(
+    ({ question }) => question !== null && placeholderQueries([question.name], host).length > 0,
+  );
+  return replyPairs(asked);
 }
 
 /** `getent ahostsv4`: the distinct addresses, in order. */
@@ -440,7 +455,7 @@ export interface DestinationRules {
 export interface DestinationAudit {
   readonly outside: string[];
   readonly model: string[];
-  /** External destinations other than the model and the DNS upstreams. */
+  /** External destinations other than the model host's addresses (one class) and the upstreams. */
   readonly external: string[];
   readonly failures: string[];
 }
@@ -471,11 +486,11 @@ export function auditDestinations(
     );
   if (rules.requireModel && model.length === 0)
     failures.push(
-      `no destination to the model (${rules.model.join(', ') || 'no address resolved'})`,
+      `no destination to any of the model host's addresses (${rules.model.join(', ') || 'none resolved'})`,
     );
   if (external.length > 0)
     failures.push(
-      `external destination(s) besides the model and DNS upstreams: ${external.join(', ')}`,
+      `external destination(s) other than the model host's addresses and the DNS upstreams: ${external.join(', ')}`,
     );
   return { outside, model, external, failures };
 }

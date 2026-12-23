@@ -69,6 +69,8 @@ import {
   packageFonts,
   parseFontListing,
   placeholderQueries,
+  placeholderReplies,
+  replyPairs,
   telemetryFlag,
   turnOutcome,
   unreachableProblems,
@@ -601,7 +603,7 @@ it('audits the first instance start and a real model turn: destinations, DNS, im
     const container = `dsh-team-u-${employee.id}`;
     const getent = host.command(['exec', container, 'getent', 'ahostsv4', MODEL_HOST], 30_000);
     const resolved = {
-      dns: answeredAddresses(instance, MODEL_HOST),
+      dns: answeredAddresses(instance.dnsReplies, MODEL_HOST),
       getent: getent.status === 0 ? getentAddresses(getent.stdout) : [],
     };
     const upstreams = upstreamEntries(extServerAddresses(value.extServers));
@@ -621,8 +623,13 @@ it('audits the first instance start and a real model turn: destinations, DNS, im
       model: [],
       requireModel: false,
     });
+    // Decoded queries (none so far on this host) and every reply, NXDomain included.
     const queries = [...instance.dnsQueries, ...(platform?.dnsQueries ?? [])];
-    const placeholder = placeholderQueries(queries, PLACEHOLDER_HOST);
+    const replies = [...instance.dnsReplies, ...(platform?.dnsReplies ?? [])];
+    const placeholder = [
+      ...placeholderQueries(queries, PLACEHOLDER_HOST),
+      ...placeholderReplies(replies, PLACEHOLDER_HOST),
+    ];
     log('egress', {
       instance,
       platform,
@@ -631,6 +638,10 @@ it('audits the first instance start and a real model turn: destinations, DNS, im
       hosts,
       subnets,
       modelHost: MODEL_HOST,
+      dnsPairs: {
+        instance: replyPairs(instance.dnsReplies),
+        platform: replyPairs(platform?.dnsReplies ?? []),
+      },
       resolved,
       getentStatus: getent.status,
       instanceAudit,
@@ -801,6 +812,7 @@ it('keeps the files, the Office editor and the knowledge panel with the model un
     });
     log('unreachable', {
       instance,
+      dnsPairs: replyPairs(instance.dnsReplies),
       upstreams,
       audit,
       captureReadyMs: window.captureReadyMs,
