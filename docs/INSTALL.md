@@ -5,10 +5,10 @@
 ## 1. 前置条件
 
 - Linux amd64 主机，使用本机默认的 Docker daemon；不支持 rootless/userns、远程 Docker context 或 Docker Desktop。
-- Docker Engine 要支持 endpoint gateway priority（Engine 28.0 起），已验证的版本是 29.1.3；Docker Compose 2.33.1 或更新。用 `docker version` 和 `docker compose version` 查看。
+- Docker Engine 要支持 endpoint gateway priority，已验证的版本是 29.1.3；Docker Compose 2.33.1 或更新（`deploy/README.md`、`docs/DEPLOY.md` §1）。用 `docker version` 和 `docker compose version` 查看。
 - 操作用户的 uid 是 1000，并且有 Docker 权限（在 `docker` 组里）。平台容器以 uid 1000 运行，数据目录必须归它所有。操作用户不是 uid 1000 时，先由主机管理员建好 §3.1 的三个目录并交给 uid 1000；不要改成 root 运行平台，也不要把 Docker socket 放宽成所有人可写。Docker 权限近似宿主 root 权限，不能授予员工。
 - 磁盘：包目录约 2 GB；导入后的三个镜像（含解开的 Document Server 层）另外占用 Docker 数据根所在的分区，安装前这个分区至少留出 12 GiB。
-- 宿主机只需要 POSIX sh、coreutils、grep、sed、find、cmp 和 curl。
+- 宿主机只需要安装脚本 `deploy/install.sh`、`deploy/import.sh` 用到的 POSIX sh、coreutils、grep、sed、find、tar 和 cmp，以及本文命令用到的 curl 和 openssl。
 
 ## 2. 运营方提供的地址
 
@@ -67,11 +67,11 @@ stat -c %g /var/run/docker.sock
 | `DOCUMENT_SERVER_JWT_SECRET` | 一个长随机值，用下面的命令写入 |
 
 ```sh
-sed -i "s/^DOCUMENT_SERVER_JWT_SECRET=$/DOCUMENT_SERVER_JWT_SECRET=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')/" .env
+sed -i "s/^DOCUMENT_SERVER_JWT_SECRET=$/DOCUMENT_SERVER_JWT_SECRET=$(openssl rand -hex 32)/" .env
 grep -c '^DOCUMENT_SERVER_JWT_SECRET=.\{64\}$' .env
 ```
 
-第二条命令输出 `1`，说明已写入 64 位十六进制值；不要用 `cat` 或 `grep` 打印这一行。
+第二条命令输出 `1`，说明已写入 64 位十六进制值；不要用 `cat` 或 `grep` 打印这一行。这两条命令与 `docs/DEPLOY.md` 的「JWT 必须填写」相同（GNU sed）。
 
 `PLATFORM_IMAGE` 和 `PLATFORM_USER_IMAGE` 已由安装脚本写成本包的镜像标签，不要改，也不需要 `docker pull`。其余变量（日志级别、子网池、Cookie、可信代理、员工实例字体目录等）的含义见部署目录里 `docs/DEPLOY.md` §3 的变量表；子网池要由主机管理员确认不与宿主、局域网和其他 Docker 网络冲突，其余保持示例值即可。`docs/DEPLOY.md` 是从源码构建部署的手册，它的变量表把 `PLATFORM_IMAGE` 写成本地构建的标签，并要求先 `docker pull` Document Server：这两处不适用于离线安装，以本文为准。
 
@@ -81,7 +81,7 @@ grep -c '^DOCUMENT_SERVER_JWT_SECRET=.\{64\}$' .env
 docker compose --project-directory . --env-file .env -f deploy/compose.yml up -d
 ```
 
-Compose 以部署目录的名字作项目名，启动平台 `dsh-team-platform`、Document Server `dsh-team-documentserver` 和它的网络防火墙容器 `dsh-team-documentserver-net`，不拉取任何镜像。然后等 Document Server 变为 `healthy`（首次启动约 70–135 秒，最长约 5 分钟），每隔几秒执行一次：
+Compose 以部署目录的名字作项目名，启动平台 `dsh-team-platform`、Document Server `dsh-team-documentserver` 和它的网络防火墙容器 `dsh-team-documentserver-net`，不拉取任何镜像。然后等 Document Server 变为 `healthy`（健康检查在启动后 300 秒内显示 `starting`，见 `docs/DEPLOY.md`；离线安装的验证运行中约 4 分钟变为 `healthy`），每隔几秒执行一次：
 
 ```sh
 docker inspect --format '{{.State.Health.Status}}' dsh-team-documentserver
