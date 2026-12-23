@@ -29,6 +29,7 @@ const vitest = join(root, 'node_modules/vitest/vitest.mjs');
 const commands = {
   docker: [process.execPath, [vitest, 'run', '--project', 'docker']],
   model: [process.execPath, [vitest, 'run', '--project', 'model']],
+  offline: [process.execPath, [vitest, 'run', '--project', 'offline']],
   'dsh-api': ['bash', [join(root, 'scripts/probe-dsh-api.sh')]],
   'first-run': ['bash', [join(root, 'scripts/probe-first-run.sh')]],
 };
@@ -104,7 +105,8 @@ function runVerificationChild(env) {
 }
 
 function requireLocalRuntime() {
-  if (!command) throw new Error('usage: verify-browser-runtime.mjs docker|model|dsh-api|first-run');
+  if (!command)
+    throw new Error('usage: verify-browser-runtime.mjs docker|model|offline|dsh-api|first-run');
   if (platform() !== 'linux' || arch() !== 'x64' || process.getuid() === 0)
     throw new Error('browser isolation requires trusted nonroot Linux amd64');
   if (process.env.DOCKER_HOST || process.env.DOCKER_CONTEXT)
@@ -418,7 +420,7 @@ if (import.meta.main) {
         `browser image build failed; receipt=${join(directory, 'image.json')}\n`,
       );
     const known = [
-      'usage: verify-browser-runtime.mjs docker|model|dsh-api|first-run',
+      'usage: verify-browser-runtime.mjs docker|model|offline|dsh-api|first-run',
       'DMXAPI_KEY is required for real-model verification',
       'Trusted host Docker proxy configuration invalid',
       'browser isolation requires trusted nonroot Linux amd64',

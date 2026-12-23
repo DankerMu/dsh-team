@@ -233,6 +233,12 @@ it.each([
   [['model', 'office-writer', '--help'], {}, ['--help'], 'office-writer'],
   [['model', '--help'], { DSH_TEAM_MODEL_AGENTS: 'office-writer' }, ['--help'], null],
   [['docker', 'platform/test/user-image.docker.test.ts', '--help'], {}, null, null],
+  [
+    ['offline', '--reporter=default', '--reporter=json', '--outputFile.json=../r.json', '--help'],
+    {},
+    null,
+    null,
+  ],
 ] as const)(
   'hands vitest the Agent selection of %j only through the environment',
   async (args, extra, options, selection) => {
@@ -240,7 +246,7 @@ it.each([
     const run = await startWrapper([...args], false, undefined, extra);
     await withCleanup(run.root, async () => {
       const { code } = await settled(run, deadline);
-      // A docker command forwards every argument verbatim; a model command forwards only options.
+      // A docker or offline command forwards every argument verbatim; a model command only options.
       const lane = args[0];
       const forwarded = options ?? args.slice(1);
       expect(await spawns(run.root)).toEqual([
@@ -249,6 +255,23 @@ it.each([
       const started = JSON.parse(await readFile(join(run.root, 'started.json'), 'utf8')) as object;
       expect(started).toMatchObject({ selection });
       expect(code).toBe(0);
+    });
+  },
+  CASE_MS,
+);
+
+it(
+  'names every command, offline included, in its usage for an unknown one',
+  async () => {
+    const deadline = Date.now() + CASE_MS - SETTLE_MS;
+    const run = await startWrapper(['bogus'], false);
+    await withCleanup(run.root, async () => {
+      const { code, output } = await settled(run, deadline);
+      expect(output).toBe(
+        'usage: verify-browser-runtime.mjs docker|model|offline|dsh-api|first-run\n',
+      );
+      expect(await spawns(run.root)).toEqual([]);
+      expect(code).toBe(1);
     });
   },
   CASE_MS,
