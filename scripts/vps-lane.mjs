@@ -1,4 +1,6 @@
-// Parent-side exact-head VPS lane: `pnpm lane:vps <label> <sha> <branch>` (run) and
+// Parent-side exact-head VPS lane: `pnpm lane:vps <label> <sha> <branch>` (run),
+// `pnpm lane:vps:offline <label> <old-sha|-> <new-sha> <branch>` (offline, the offline packages'
+// steps instead of custody and test:deploy; scripts/vps-lane-offline.mjs) and
 // `pnpm lane:vps:post <pr> <label> [--note <text>]` (post, scripts/vps-lane-post.mjs).
 // Run builds the images locally, uploads them with hashes to giap-vps, prepares a private
 // staging directory, runs install/build, custody `pnpm test:docker`, then `pnpm test:deploy`,
@@ -25,6 +27,19 @@ import { createInterface } from 'node:readline';
 import { setImmediate as immediate, setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { buildImages, ROLES } from './vps-lane-build.mjs';
+import {
+  admitOffline,
+  offlineArguments,
+  offlineCounts,
+  offlineFailures,
+  offlineSummaryText,
+  packageNames,
+  packageRecords,
+  packageTars,
+  packLeftovers,
+  preparedPackages,
+  preparePackages,
+} from './vps-lane-offline.mjs';
 import { postLane } from './vps-lane-post.mjs';
 import {
   capture,
@@ -41,6 +56,7 @@ import {
   SHA,
   stepReason,
   summaryText,
+  tail,
   vitestCounts,
   writeSummary,
 } from './vps-lane-record.mjs';
@@ -114,14 +130,14 @@ function onSignal(name) {
   }
 }
 
+// What differs between the two kinds of run once admitted: message prefix, criteria, summary.txt.
+const KINDS = {
+  run: { prefix: 'lane:vps', failures: laneFailures, text: summaryText },
+  offline: { prefix: 'lane:vps:offline', failures: offlineFailures, text: offlineSummaryText },
+};
+
 const log = (message) =>
   process.stdout.write(`${new Date().toISOString().slice(11, 19)} ${message}\n`);
-const tail = (text) =>
-  String(text ?? '')
-    .trim()
-    .split('\n')
-    .at(-1)
-    ?.slice(-300) ?? '';
 
 function stop(step, reason) {
   return Object.assign(new LaneRefusal(`${step} failed: ${reason}`), { step, reason });
@@ -187,8 +203,7 @@ const toolchainLayout = (pins) => ({
   chrome: `${TOOLCHAIN}/chrome-${pins.chrome}/chrome-headless-shell-linux64/chrome-headless-shell`,
 });
 
-/** Argument grammar, label claim, branch and pins: all checked before any remote command. */
-function admit(args) {
+function runArguments(args) {
   const [label, sha, branch, ...extra] = args;
   if (
     extra.length ||
@@ -198,6 +213,13 @@ function admit(args) {
     branch.startsWith('-')
   )
     throw new LaneRefusal(USAGE, 2);
+  return { label, sha, branch };
+}
+
+/** Argument grammar, label claim, branch and pins: all checked before any remote command. */
+function admit(args, kind) {
+  const parsed = kind === 'offline' ? offlineArguments(args) : runArguments(args);
+  const { label, sha, branch } = parsed;
   const interval = override(INTERVAL_OVERRIDE);
   queryMs(); // refuses malformed query and transfer overrides before any write
   override(TRANSFER_OVERRIDE);
@@ -210,6 +232,7 @@ function admit(args) {
     encoding: 'utf8',
   });
   if (at.stdout?.trim() !== sha) throw new LaneRefusal(`branch ${branch} is not at ${sha}`);
+  if (kind === 'offline') admitOffline(root, parsed);
   const pins = readPins(root, sha);
   mkdirSync(dirname(dir), { recursive: true });
   try {
@@ -223,12 +246,18 @@ function admit(args) {
     label,
     head: sha,
     branch,
+    ...(kind === 'offline' ? { kind, old: parsed.old } : {}),
     state: 'running',
     pid: process.pid,
     failure: null,
     toolchain: pins,
   };
   const lane = { label, sha, branch, root, dir, interval, pins, summary, remoteStarted: false };
+  Object.assign(lane, {
+    kind: KINDS[kind],
+    uploads: UPLOADS,
+    offline: kind === 'offline' && parsed,
+  });
   writeSummary(dir, summary);
   return lane;
 }
@@ -319,7 +348,7 @@ function checkLeftovers() {
 
 /** Refuses, before any remote write, a staging filesystem this run's upload would crowd. */
 function checkDisk(lane) {
-  const names = [...UPLOADS, 'hashes.json'];
+  const names = [...lane.uploads, 'hashes.json'];
   const bytes = names.reduce((sum, name) => sum + statSync(join(lane.build, name)).size, 0);
   const result = ssh(
     'cd && df -Pk .local/share/dsh-team && { ls -1 .local/share/dsh-team/verify 2>/dev/null || true; }',
@@ -352,13 +381,15 @@ async function preUpload(lane) {
   capture('git', ['bundle', 'create', join(lane.build, 'source.bundle'), lane.branch], {
     cwd: lane.root,
   });
+  const packages = lane.packages ? { packages: packageNames(lane.packages) } : {};
   writeFileSync(
     join(lane.build, 'lane.json'),
-    JSON.stringify({ head: lane.sha, label: lane.label, toolchain: layout }),
+    JSON.stringify({ head: lane.sha, label: lane.label, toolchain: layout, ...packages }),
   );
   for (const helper of HELPERS) copyFileSync(join(SCRIPTS, helper), join(lane.build, helper));
+  if (lane.packages) lane.uploads = [...UPLOADS, ...packageTars(lane.build, lane.packages)];
   const hashes = {};
-  for (const name of UPLOADS)
+  for (const name of lane.uploads)
     hashes[name] =
       images[name.replace('-image.tar', '')]?.sha256 ?? (await sha256File(join(lane.build, name)));
   writeFileSync(join(lane.build, 'hashes.json'), JSON.stringify(hashes));
@@ -376,7 +407,7 @@ async function send(lane) {
     await checkpoint();
     const sent = spawnSync(
       'scp',
-      ['-q', ...SSH, ...UPLOADS, 'hashes.json', `${HOST}:${lane.remoteRoot}/`],
+      ['-q', ...SSH, ...lane.uploads, 'hashes.json', `${HOST}:${lane.remoteRoot}/`],
       { cwd: lane.build, encoding: 'utf8', timeout: next.timeout },
     );
     if (sent.status === 0) return;
@@ -402,8 +433,13 @@ async function upload(lane) {
   const prepared = ssh(remote(lane, 'prepare', lane.remoteRoot, lane.sha), { timeout: PREPARE_MS });
   if (prepared.status !== 0)
     throw stop('prepare', tail(prepared.stderr) || `exit ${String(prepared.status)}`);
-  lane.summary.prepare = { verified: true };
+  // An offline run compares each package's reported manifest digest with its own, before any unit.
+  const checked = lane.packages
+    ? preparedPackages(prepared.stdout, lane.packages)
+    : { record: { verified: true } };
+  lane.summary.prepare = checked.record;
   save(lane);
+  if (!checked.record.verified) throw stop('prepare', checked.reason);
 }
 
 /** Reads one remote staging file (read-only `cat`), retrying transport failures. */
@@ -626,10 +662,13 @@ async function deployAndFence(lane) {
     return;
   }
   log(`test:deploy exit ${String(lane.summary.deploy.exit)}; host fence`);
+  await hostFence(lane, remote(lane, 'fence', lane.remoteRoot, lane.summary.custody.invocation));
+}
+
+/** The remote fence `command`'s before and after snapshots, retried as any read; recorded. */
+async function hostFence(lane, command) {
   const fence = await poll(lane, 'host fence observation', () => {
-    const result = ssh(remote(lane, 'fence', lane.remoteRoot, lane.summary.custody.invocation), {
-      timeout: FENCE_MS,
-    });
+    const result = ssh(command, { timeout: FENCE_MS });
     if (result.status !== 0) return miss(result);
     try {
       const { before, after } = JSON.parse(result.stdout);
@@ -648,35 +687,72 @@ async function deployAndFence(lane) {
       );
 }
 
+/** Packs or reuses the offline packages before anything remote; a signal waits for the packer. */
+async function packages(lane) {
+  lane.packages = await preparePackages(lane.root, lane.offline, interrupt);
+  lane.summary.packages = packageRecords(lane.packages);
+  save(lane);
+}
+
+/** The offline unit, its log and counts, then the fence over the offline step's own journal. */
+async function offlineAndFence(lane) {
+  const { rows, reason, unknown } = await runUnit(lane, 'offline', ['test:offline']);
+  const row = rows?.find((candidate) => candidate.step === 'test:offline');
+  const text = await fetchText(lane, 'test-offline.log');
+  if (text !== undefined) writeFileSync(join(lane.dir, 'test-offline.log'), text);
+  const counts = await fetchText(lane, 'test-offline-counts.json');
+  if (counts !== undefined) writeFileSync(join(lane.dir, 'test-offline-counts.json'), counts);
+  lane.summary.offline = {
+    exit: row?.exit ?? null,
+    signal: row?.signal ?? null,
+    reason: reason ?? row?.reason ?? null,
+    counts: counts === undefined ? null : offlineCounts(counts),
+  };
+  if (unknown) {
+    // The offline tests may still be running: an after snapshot now would observe nothing settled.
+    process.stderr.write(
+      'lane:vps:offline: test:offline unit state UNKNOWN; no host fence, nothing removed\n',
+    );
+    return;
+  }
+  log(`test:offline exit ${String(lane.summary.offline.exit)}; host fence`);
+  await hostFence(lane, remote(lane, 'fence-offline', lane.remoteRoot));
+}
+
 function complete(lane) {
   lane.summary.state = 'completed';
-  lane.summary.failed = laneFailures(lane.summary);
+  lane.summary.failed = lane.kind.failures(lane.summary);
   save(lane);
-  writeFileSync(join(lane.dir, 'summary.txt'), summaryText(lane.summary));
+  writeFileSync(join(lane.dir, 'summary.txt'), lane.kind.text(lane.summary));
   const failed = lane.summary.failed;
-  if (failed.length) process.stderr.write(`lane:vps: not a pass: ${failed.join(', ')}\n`);
+  if (failed.length)
+    process.stderr.write(`${lane.kind.prefix}: not a pass: ${failed.join(', ')}\n`);
   else log(`lane passed; evidence in .run/vps-lane/${lane.label}/`);
   return failed.length ? 1 : 0;
 }
 
-/** The refusal for an interrupted run, exit 128 plus the signal number, and its failure record. */
+/**
+ * The refusal for an interrupted run, exit 128 plus the signal number, and its failure record;
+ * before upload, an offline run names what an unfinished packer left.
+ */
 function interruptedRun(lane) {
   const signal = interrupt.reason;
   const what = lane.remoteStarted
     ? `after the remote start; summary marked failed, nothing remote stopped (staging ${lane.remoteRoot})`
     : `before upload; this run's images and build directory removed, label ${lane.label} is free`;
   const refusal = new LaneRefusal(
-    `interrupted by ${signal} ${what}`,
+    `interrupted by ${signal} ${what}${lane.offline && !lane.remoteStarted ? packLeftovers(lane.root, lane.offline) : ''}`,
     128 + constants.signals[signal],
   );
   const reason = `${signal}; remote units and custody keep running`;
   return Object.assign(refusal, { step: 'interrupted', reason });
 }
 
-async function runLane(args) {
+async function runLane(args, kind) {
   for (const name of SIGNALS) process.on(name, onSignal);
-  const lane = admit(args);
+  const lane = admit(args, kind);
   try {
+    if (lane.offline) await packages(lane);
     await preUpload(lane);
     try {
       await upload(lane);
@@ -684,7 +760,8 @@ async function runLane(args) {
       rmSync(lane.build, { recursive: true, force: true });
     }
     await installAndBuild(lane);
-    if (await custody(lane)) await deployAndFence(lane);
+    if (lane.offline) await offlineAndFence(lane);
+    else if (await custody(lane)) await deployAndFence(lane);
     await checkpoint();
     return complete(lane);
   } catch (error) {
@@ -697,17 +774,17 @@ async function runLane(args) {
     lane.summary.state = 'failed';
     lane.summary.failure = { step: fault.step ?? 'lane', reason: fault.reason ?? fault.message };
     save(lane);
-    writeFileSync(join(lane.dir, 'summary.txt'), summaryText(lane.summary));
+    writeFileSync(join(lane.dir, 'summary.txt'), lane.kind.text(lane.summary));
     throw fault;
   }
 }
 
 const [operation, ...args] = process.argv.slice(2);
-const prefix = operation === 'post' ? 'lane:vps:post' : 'lane:vps';
+const prefix = operation === 'post' ? 'lane:vps:post' : (KINDS[operation]?.prefix ?? 'lane:vps');
 try {
-  if (operation === 'run') process.exitCode = await runLane(args);
+  if (Object.hasOwn(KINDS, operation ?? '')) process.exitCode = await runLane(args, operation);
   else if (operation === 'post') process.exitCode = postLane(args);
-  else throw new LaneRefusal('usage: vps-lane.mjs run|post <arguments>', 2);
+  else throw new LaneRefusal('usage: vps-lane.mjs run|offline|post <arguments>', 2);
 } catch (error) {
   process.stderr.write(`${prefix}: ${error.message}\n`);
   process.exitCode = error instanceof LaneRefusal ? error.code : 1;

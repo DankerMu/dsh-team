@@ -43,6 +43,17 @@ export default defineConfig({
       },
       {
         test: {
+          name: 'offline',
+          // Run only by `pnpm lane:vps:offline` on the trusted host, one file at a time.
+          include: ['platform/test/**/*.offline.test.ts'],
+          fileParallelism: false,
+          // A starting point without measurements (tasks.md 29.1); the cases of 33.2 and 38.5
+          // adjust it from their own runs, accounted here as the stack project does.
+          testTimeout: 1_800_000,
+        },
+      },
+      {
+        test: {
           name: 'stack',
           include: ['platform/test/**/*.stack.test.ts'],
           fileParallelism: false,

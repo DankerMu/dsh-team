@@ -4654,10 +4654,63 @@ Settled (28.2，2026-12-06)：
 
 依赖：第 28 组。
 
-- [ ] 29.1 `pnpm lane:vps:offline <label> <old-sha|-> <new-sha> <branch>`：新增 vitest 项目 `offline`（`platform/test/**/*.offline.test.ts`，不被 `pnpm test:docker` 选中，只由本车道运行）；在本机对一个或两个 40 位提交打包（含真实 Document Server 镜像），带哈希上传到 giap-vps 的受信目录，作为受信步骤依次运行离线安装证明（第 30、39 组）、升级回滚演练（第 33 组）和容量小规模运行（第 38 组），按现有车道的围栏和证据规则记录；`scripts/README.md` 写入命令（用户决定 2026-11-29：不写入 `AGENTS.md`）；验证：`pnpm test:integration platform/test/vps-lane.integration.test.ts` 新增用例覆盖参数拒绝、上传哈希不符时拒绝、步骤失败不记为通过
+- [ ] 29.1 `pnpm lane:vps:offline <label> <old-sha|-> <new-sha> <branch>`：新增 vitest 项目 `offline`（`platform/test/**/*.offline.test.ts`，不被 `pnpm test:docker` 选中，只由本车道运行）；在本机对一个或两个 40 位提交打包（含真实 Document Server 镜像），带哈希上传到 giap-vps 的受信目录，作为受信步骤依次运行离线安装证明（第 30、39 组）、升级回滚演练（第 33 组）和容量小规模运行（第 38 组），按现有车道的围栏和证据规则记录；`scripts/README.md` 写入命令（用户决定 2026-11-29：不写入 `AGENTS.md`）；验证：`pnpm test:integration platform/test/vps-lane-offline.integration.test.ts` 覆盖参数拒绝、上传哈希不符时拒绝、步骤失败不记为通过
 
 Suggested fixture level: expanded - 扩展受信车道的输入和远端步骤
 Minimal mergeable slice: atomic - 新子命令和它的拒绝用例同一 PR
+
+Fixture (29.1；#829): fixture level expanded。
+
+Risk packs: selected - 受信车道的输入与失败语义（参数拒绝、上传不一致时在任何受信步骤之前失败、步骤失败不记为通过、没有测试文件不算通过）；证据诚实性（离线运行不得被记成 `test:docker` 通过）；共享验证主机（围栏、自有资源、磁盘、单飞）；密钥处理（模型密钥只进需要它的那一步，不进参数和日志）；现有车道（`pnpm lane:vps` 与 `pnpm lane:vps:post` 的行为不变）。not selected - 平台源码；关键路径；HTTP 契约；数据库；真实的离线安装证明本身（30.2）。
+
+- 事实（只读核对）：
+  - 任务行：`pnpm lane:vps:offline <label> <old-sha|-> <new-sha> <branch>`；新增 vitest 项目 `offline`（`platform/test/**/*.offline.test.ts`，不被 `pnpm test:docker` 选中，只由本车道运行）；在本机对一个或两个 40 位提交打包，带哈希上传到 giap-vps 的受信目录，作为受信步骤依次运行离线安装证明（第 30、39 组）、升级回滚演练（第 33 组）和容量小规模运行（第 38 组），按现有车道的围栏和证据规则记录；命令写入 `scripts/README.md`（用户决定 2026-11-29：不写入 `AGENTS.md`）。
+  - 规格 `offline-delivery`「上传的包与本机不一致」：有一个文件的 sha256 与本机不同时，车道在运行任何受信步骤之前失败，不把这次运行记为通过。
+  - 28.2 留给本任务的：以子进程运行 `node scripts/offline-pack.mjs <sha>`，每个提交一次；包目录 `<root>/.run/offline-pack/dsh-team-<sha12>/` 要么完整要么不存在；已有目录被打包脚本拒绝，「复用还是删除由 29.1 决定」；包的身份是它的 `manifest.sha256`；包自带 `deploy/import.sh --verify-only`（校验文件集合和每个文件的 sha256，不调 Docker）。
+  - 现有车道（`scripts/vps-lane.mjs`、`vps-lane-remote.mjs`、`vps-lane-record.mjs`、`vps-lane-post.mjs`）：参数只认 `<label> <sha> <branch>`；上传的是一组平铺文件，远端 `prepare` 按 `hashes.json` 逐个核对；远端步骤清单写死为 `install`、`build`、`test:deploy`；通过判据要求 custody 和 `test:deploy`；`lane:vps:post` 发的 `dsh-team/docker` 状态含义是「`test:docker` 加 `test:deploy` 在这个 head 上通过」；围栏读取 custody 的资源日志和 `test-deploy-resources.jsonl`；步骤的环境里没有模型密钥；暂存根里已有一个 `images.json`（车道自己的，与包内同名文件不是一回事）。
+  - `platform/test/vps-lane.integration.test.ts` 有效行约 772，接近 800 行上限；`scripts/vps-lane.mjs` 约 623。`vps-lane.mjs` 在模块顶层分派命令行，它的 `preUpload`、`upload`、`runUnit`、`poll`、`checkpoint` 等是私有函数并依赖模块级的中断状态；别的模块导入它就会运行车道。
+  - 浏览器角色镜像只经 `scripts/verify-browser-runtime.mjs` 的资格检查交给用例（`test:docker`、`test:model` 都经它运行）；它的命令表里现在只有 docker 和 model 两项。
+  - 现有的 `vitestCounts`（`scripts/vps-lane-record.mjs`）只解析通过数的总数，有失败时为 null，没有跳过数，也没有按文件的数目。
+  - 主机上受信的模型密钥在 `~/.config/dsh-team/env`（基线 D16），`platform/test/ci-vps-worker.ts` 用 `process.loadEnvFile` 读取并只传 `DMXAPI_KEY`。
+  - 本任务合并时仓库里还没有任何 `*.offline.test.ts`（第一个是 30.2）；vitest 对没有文件的项目以失败退出。
+  - 主机（2026-12-22 只读查看）：根分区 59G，车道运行中可用约 24G；主机上没有 `onlyoffice/documentserver` 镜像；`tcpdump`、`nsenter` 已安装。
+- 决定（编排方按用户 2026-12-22 的授权作出）：
+  - 离线车道是独立的一种运行，不包含 `test:docker` 和 `test:deploy`：调试离线用例时不必每次多跑一小时的无关用例。因此它的结果不能经 `pnpm lane:vps:post` 发布：`post` 遇到离线运行的摘要必须拒绝；离线证据（`summary.txt`）由编排方贴进 PR 的 Runtime evidence。需要 Docker 证据门禁的 PR 仍要另跑一次 `pnpm lane:vps`。
+  - 远端只有一个离线步骤：在审查过的源码里经 `scripts/verify-browser-runtime.mjs` 运行整个 `offline` 项目（全部 `*.offline.test.ts`，串行），这样浏览器角色镜像和 `test:docker` 一样经资格检查交给用例（30.2 和 39.1 需要真实浏览器，不必为此再改一次车道）。各用例从环境里拿到包的位置；一个用例需要旧包而本次没有旧包时怎样处理，由那个用例的任务（33.2）决定，摘要如实记录每个文件通过、失败、跳过的数目，跳过不算通过。
+  - 新提交里没有任何 `*.offline.test.ts` 时，命令在打包之前拒绝并说明原因（否则要等打包和上传之后才由 vitest 报「没有测试文件」）。按 `git ls-tree -r --name-only <new-sha> -- platform/test` 判断，不看工作区。
+  - 已有的包目录：先在包目录里运行它自带的 `sh deploy/import.sh --verify-only .`，通过则复用，不通过则拒绝并指出目录，由操作者处理；车道从不删除包目录。理由：同一提交的源文件相同，重复打包只多花两次冷构建的时间；校验保证复用的包自洽。
+  - 上传：每个包在本次运行的 `build/` 下打成不压缩的 `package-<sha12>.tar`（上传后随 `build/` 一起删除），与现有文件一样平铺上传并按 `hashes.json` 核对。tar 的成员恰为 `manifest.sha256` 列出的路径加 `manifest.sha256` 本身：用 `-C <包目录>` 加显式文件列表打包，环境带 `COPYFILE_DISABLE=1`，参数只用 bsdtar 和 GNU tar 都接受的 `--no-xattrs --no-acls`（macOS 的 tar 否则会把扩展属性写成 `._*` 条目，远端包自带的校验会把它们当成清单外的文件拒绝）。离线运行的 `lane.json` 多一项 `packages: {"new": "<sha12>", "old": "<sha12>" 或 null}`，现有车道的 `lane.json` 不变。远端在暂存根下的 `packages/<sha12>/` 解开每个包（不与车道的 `images.json` 冲突），在包目录里运行包自带的 `sh deploy/import.sh --verify-only .`，再把每个包 `manifest.sha256` 的 sha256 写进 `prepare` 的 stdout JSON；本机把它与打包或复用时自己算出的值比较，不一致即记为 `prepare` 失败。期望值不随上传传输。任何一项不符都在启动任何单元之前失败。这样「任一文件不同」由三层挡住：tar 的哈希、包自己的清单、清单本身的哈希。
+  - 模型密钥：远端的 `steps` 只在离线步骤之前读取主机的 `~/.config/dsh-team/env`，用 `util.parseEnv` 解析、不改 `process.env`，只取 `DMXAPI_KEY` 放进这一步的环境，并把它的值加入这一步日志的脱敏值（与代理值共用现有的脱敏）。`install`、`build` 的环境与现在逐字节相同。文件不可读，或该变量缺失或为空时，不启动 vitest，该步骤记为失败（没有退出码），不是通过；原因里不出现值。本机一侧从不读取该文件；测试只在替身的远端 HOME 里放一个金丝雀值。
+  - 打包期间的中断：打包脚本没有信号处理。车道收到信号时不杀打包子进程，等它退出，再按现有的上传前中断处理（清空运行目录，按现有约定退出）；留下的 `.run/offline-pack/dsh-team-<sha12>.work` 或包标签由消息指出，车道不删。
+  - 时限：离线单元 7200 秒、用例 1 800 000 毫秒是没有实测数据时的起点；33.2 和 38.5 加入各自的用例时按实测调整，并在 `vitest.config.ts` 里仿照 `stack` 项目记账。
+- 命令与参数：
+  - 根 `package.json` 新增 `"lane:vps:offline": "node scripts/vps-lane.mjs offline"`，`vps-lane.mjs` 末尾的分派加 `offline` 操作，错误前缀为 `lane:vps:offline:`。编排函数留在 `vps-lane.mjs`，直接复用其中的 `preUpload`、`upload`、`runUnit`、`fetchText`、`poll`、`checkpoint` 和信号处理。不依赖这些私有状态的部分（参数文法、打包与复用、tar、通过判据、`summary.txt`）放进新模块 `scripts/vps-lane-offline.mjs`，它只导入 `vps-lane-record.mjs` 和 `vps-lane-remote.mjs`，不导入 `vps-lane.mjs`（循环导入被禁止，而且导入它就会运行命令行），中断信号经参数传入。`UPLOADS` 改为每次运行一份的列表（现有车道的值和顺序不变），磁盘检查、`hashes.json` 和 `scp` 都按它计算，因此磁盘检查把包的 tar 也计入。任何文件不得超过行数上限。
+  - 用法行固定为 `usage: pnpm lane:vps:offline <label> <old-sha|-> <new-sha> <branch>`。拒绝（退出码与现有车道的参数拒绝相同，零远端调用、不留运行目录）：参数个数不是四个；标签不合现有文法或目录已存在；`<new-sha>` 不是 40 位小写十六进制的提交；`<old-sha>` 既不是 `-` 也不是这样的提交；新旧相同（或前 12 位相同，包目录会相同）；`<branch>` 不在 `<new-sha>`；新提交里没有 `*.offline.test.ts`；现有车道已有的拒绝（钉定缺失等）。标签与现有车道共用 `.run/vps-lane/<label>/`。文法错误（参数个数、sha 格式）以用法行退出 2，其余拒绝退出 1，与现有车道相同。新增拒绝的原因文字固定为：`<old-sha> is not a commit in this repository`；`old and new packages would share dsh-team-<sha12>`；`new commit <sha> has no platform/test/**/*.offline.test.ts`；`package <绝对路径> failed its own deploy/import.sh --verify-only; the lane never removes it`。打包失败时原因为 `offline-pack <sha> failed: <打包脚本 stderr 的最后一行>`。
+- 运行顺序：准入 → 打包或复用（旧包在前，新包在后；任一失败即停，零远端调用）→ 现有的上传前检查和三个角色镜像的构建（离线用例可以用到浏览器镜像，沿用现有 `prepare` 不另写一套）→ 上传（现有文件加每个包的 tar）→ 远端 `prepare`（现有内容，加上解包、包自带的校验、在 stdout JSON 里报告每个包 `manifest.sha256` 的 sha256，并写出一个只含路径的 `packages.json`：`{"new": <目录>, "old": <目录或 null>}`；本机随即比较回报的哈希）→ `install`、`build` 单元（现有）→ 离线单元 → 围栏 → 摘要。
+  - 离线步骤在远端的步骤表里名为 `test:offline`，日志为 `test-offline.log`，资源日志为 `test-offline-resources.jsonl`，单元时限对它为 7200 秒。步骤表里它的参数为 `['exec', 'node', 'scripts/verify-browser-runtime.mjs', 'offline', '--reporter=default', '--reporter=json', '--outputFile.json=../test-offline-report.json']`（步骤执行器在前面加 `pnpm`；工作目录是 `<暂存根>/source`，报告因此落在 `<暂存根>/test-offline-report.json`）。`verify-browser-runtime.mjs` 的命令表增加 `offline: [process.execPath, [vitest, 'run', '--project', 'offline']]`，后面的参数照现有方式转发给 vitest；它的用法文本有两处（抛出的错误和已知消息表），都改为 `docker|model|offline|dsh-api|first-run`。环境比现有步骤多 `DSH_TEAM_OFFLINE_PACKAGES=<packages.json 的路径>` 和模型密钥。
+  - 计数：步骤结束后，`steps` 从报告里只取出每个文件的 `{file, passed, failed, skipped}`，写成 `<暂存根>/test-offline-counts.json`。车道只取回这个文件和已脱敏的日志；报告本身留在主机暂存目录（失败消息可能带出密钥）。`file` 为相对 `source/` 的路径，按路径排序；报告里状态为 `passed` 的计入 passed，`failed` 的计入 failed，`skipped`、`pending`、`todo` 的计入 skipped。报告缺失或无法解析即计数缺失，按不通过处理。现有的 `vitestCounts` 不改。
+  - 围栏：远端新增操作 `fence-offline <暂存根>`：前快照照旧；后快照只读 `test-offline-resources.jsonl`，且该日志必须存在。离线单元状态未知时不取后快照，摘要不是通过（与现有的 `test:deploy` 处理相同）。
+- 摘要与通过判据：`summary.json` 以 `"kind": "offline"` 标明这是离线运行（现有车道的摘要不加这个字段），记录新旧提交、每个包的 `manifest.sha256` 的 sha256 和是否复用、`prepare` 的核对结果、离线步骤的退出码和按文件的通过、失败、跳过数、围栏结果。通过当且仅当：运行完成、`prepare` 核对全部通过、离线步骤退出 0、计数存在、失败数为 0、通过数至少为 1、围栏无失败项。任何一项不满足时命令非零退出，`summary.txt` 的结论行为 `verdict NOT A PASS` 并列出原因。`summary.txt` 的格式照现有摘要，但章节是离线步骤，不出现 `test:docker` 或 `test:deploy` 的章节。
+- `pnpm lane:vps:post`：在现有的失败项检查之前先看 `kind`，遇到离线运行的摘要以 `label <label> is an offline run; paste its summary.txt by hand, it is never posted` 拒绝，不调用任何 `gh`（不发状态、不改 PR 描述、不重跑检查）。
+- vitest：`vitest.config.ts` 新增项目 `offline`：`include: ['platform/test/**/*.offline.test.ts']`，`fileParallelism: false`，用例时限 1 800 000 毫秒，不设 `passWithNoTests`。`pnpm test`、`pnpm test:integration`、`pnpm test:docker`、`pnpm test:deploy` 选中的文件集合不变。
+- 测试（新文件 `platform/test/vps-lane-offline.integration.test.ts`，沿用 `vps-lane-fixture.ts` 和 `vps-lane-fake.mjs` 的替身；现有 `vps-lane.integration.test.ts` 已接近行数上限，本 PR 把任务行的验证命令改为 `pnpm test:integration platform/test/vps-lane-offline.integration.test.ts`；新增的替身放不进现有夹具文件时另放一个夹具文件）：
+  - 每一种参数拒绝：固定的用法或原因、零 ssh/scp 调用、不留运行目录、不调用打包。
+  - 打包：一个提交和两个提交时子进程的调用次数、顺序和参数；打包失败即停且零远端调用；已有包目录校验通过时复用（不调用打包）、校验不过时拒绝且目录原样保留。
+  - 上传不一致：tar 在远端的哈希不符、包自带校验失败（含 tar 里混入一个 `._x` 条目）、清单哈希不符（替身在传输中把某个包的 tar 换成另一个自洽的包，并同步改写 `hashes.json` 里它的哈希，使第一、二层都通过，只有本机比较能拦住），各一例；都没有启动任何单元，摘要为失败，命令非零退出。tar 的成员列表恰为清单路径加清单本身。
+  - 完整通过：单元和步骤的顺序、离线步骤的环境里有包路径变量、`packages.json` 的内容、摘要各字段、围栏用的是离线步骤的资源日志。
+  - 步骤失败不记为通过：离线步骤非零退出；退出 0 但有失败用例；退出 0 但通过数为 0（全部跳过）；计数文件缺失或无法解析；围栏有失败项；单元状态未知；主机配置文件不可读或没有密钥变量（vitest 没有被启动）。每种都非零退出且摘要不是通过。
+  - 打包期间收到信号：等打包子进程退出后按上传前中断处理，零远端调用，包目录和 `.work` 不被车道删除。
+  - `scripts/verify-browser-runtime.mjs` 的现有测试为 `offline` 加一例（参数向量和报告参数的转发）。
+  - 模型密钥：离线步骤的环境里有该变量，`install`、`build` 没有；它的值不出现在调用记录、摘要、`summary.txt` 和步骤日志里。
+  - `post` 拒绝离线摘要：零 `gh` 写调用。
+  - 现有车道不变：现有两个车道测试文件不改断言全部通过（包括 `lane.json`、上传文件列表及其顺序、`install` 和 `build` 的环境）。
+- 文档：`scripts/README.md` 的车道一节加入命令、参数、包的复用规则、上传核对、通过判据、证据怎样进 PR（手工贴 `summary.txt`，不经 `post`）、磁盘占用的提示（每个包一份 tar 加一份解开的目录，再加角色镜像，都计入现有的磁盘检查，两个包时可能被它拒绝；暂存目录车道不删；用例 `docker load` 之后的占用不在检查之内）、旧提交的限制（旧提交必须包含当前检出的打包清单列出的全部文件，否则打包失败）；`platform/test/README.md` 加一句 `*.offline.test.ts` 的归属。不改 `AGENTS.md` 和 `constraints.yaml`。
+- 必须保持：`pnpm lane:vps <label> <sha> <branch>` 和 `pnpm lane:vps:post <pr> <label>` 的参数、步骤、判据、摘要格式和证据文本逐字不变；CI 的 Docker 证据门禁不变；车道只在 giap-vps 上对 `dsh-team` 前缀的自有资源做清理；不改主机的 daemon 和防火墙。
+- 证据：`pnpm check` 退出 0；`pnpm test:integration platform/test/vps-lane-offline.integration.test.ts` 退出 0；`openspec validate stage-3-agents-offline-capacity --strict --no-interactive` 通过；`pnpm lint:pr origin/main HEAD` 退出 0；先红；变异体（至少：清单哈希不核对、tar 哈希不符仍继续、全部跳过记为通过、离线步骤非零仍记为通过、计数缺失记为通过、`post` 接受离线摘要、密钥进了 `install` 的环境、没有测试文件时不拒绝、复用前不跑校验、删除了包目录、离线单元时限仍是 1800 秒）。真实运行不在本 PR：仓库里还没有离线用例，第一次真实运行在 30.2（#830），PR 描述如实写明，并写明届时可能回头修正车道。编排方在经审查的最终 SHA 上跑 `pnpm lane:vps` 并 `pnpm lane:vps:post`：上传到主机的远端助手改了，这次运行证明现有车道在新助手上仍然通过。
+- 不做：任何 `*.offline.test.ts`；`docs/INSTALL.md`；在车道里 `docker load` 包内镜像（由用例经 `install.sh` 做）；主机上 `onlyoffice/documentserver` 镜像的保留或清理规则（30.2 决定）；Docker 数据目录的磁盘预检；把离线证据并入 `dsh-team/docker` 状态。
+- 改动行数：超过 400 行时 `diff-limit-exempt` 由编排方按授权决定并在 PR 描述写明原因。
+
+Review focus (29.1): 上传的包有任何不一致时没有受信步骤被启动；没有测试文件、全部跳过、步骤失败、围栏失败都不是通过；离线摘要不能被 `post` 发成 Docker 证据；模型密钥只进离线步骤且不落日志；复用包之前一定校验、从不删除包目录；现有车道和它的证据文本逐字不变；共用逻辑经导出复用而不是复制；`vps-lane.mjs` 不超行数上限。
 
 ## 30. 离线安装证明与安装文档（`platform/test/`、`docs/`）
 
