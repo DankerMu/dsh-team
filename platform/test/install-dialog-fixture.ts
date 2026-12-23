@@ -7,7 +7,7 @@ import type { MappedHostPluginPageOptions } from '../../scripts/probe-mapped-hos
 import { isolatedBrowserRuntime, rescueChrome } from '../../scripts/probe-browser-runtime.mjs';
 import { instanceAddressLayout } from '../src/orchestrator/index.ts';
 import { catalogStates, readPluginCatalog } from '../src/plugin-catalog/index.ts';
-import { captureContainer } from './egress-capture.ts';
+import { CANARY, captureContainer } from './egress-capture.ts';
 import type { Boundary, EgressCapture } from './egress-capture.ts';
 import { createManagedPolicyEvidence } from './managed-policy-evidence.ts';
 import type { ManagedPolicyEvidence, ManagedPolicyStage } from './managed-policy-evidence.ts';
@@ -110,10 +110,6 @@ async function standInRequests(
   if (log === undefined) throw new Error(`${INVALID}: stand-in log`);
   return log.split('\n').filter((line) => line !== '');
 }
-
-// One datagram to the bridge gateway's discard port; the exec exits 0 only once it was sent.
-const CANARY = `const s = require('node:dgram').createSocket('udp4');
-s.send('1', 9, process.argv[1], (e) => { s.close(); process.exitCode = e ? 1 : 0; });`;
 
 interface EgressStage {
   label: 'start' | 'restart';

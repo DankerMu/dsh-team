@@ -6,12 +6,15 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { DockerCommand } from './docker-command.ts';
 import {
   captureContainer,
+  captureDestinations,
   confirmExited,
   countEgress,
   DRAIN_MS,
   EXIT_CONFIRM_MS,
   findTcpdump,
   liveness,
+  probeCapturePrivilege,
+  recordDestinations,
 } from './egress-capture.ts';
 import type { Boundary } from './egress-capture.ts';
 
@@ -81,14 +84,8 @@ function captureBounds(deadline: number): Pick<Boundary, 'listenMs' | 'closeMs' 
   return { listenMs: phase, closeMs: phase, exitConfirmMs: EXIT_CONFIRM_MS };
 }
 
-/** Called first in a case of CAPTURE_CASE_MS, so its bounds derive from that case's deadline. */
-function fakeCapture(
-  mode: string,
-  logs = 'booting\n',
-  state = '4242 true\n',
-  bound = 90,
-  bounds: Partial<Boundary> = {},
-) {
+/** The fake sudo/tcpdump pair and Docker answers one capture of either mode runs against. */
+function fakeTarget(mode: string, logs: string, state: string, bounds: Partial<Boundary>) {
   const deadline = Date.now() + CAPTURE_CASE_MS - CAPTURE_RESERVE_MS;
   const directory = mkdtempSync(join(tmpdir(), 'dsh-team-egress-'));
   cleanup.push(directory);
@@ -101,7 +98,7 @@ function fakeCapture(
     return { status: stdout === 'fail' ? 1 : 0, stdout, stderr: '' };
   };
   let sudo = -1;
-  const started = captureContainer(command, 'dsh-team-test-start', bound, BEFORE, {
+  const boundary: Partial<Boundary> = {
     ...captureBounds(deadline),
     ...bounds,
     spawn: (argv) => {
@@ -115,9 +112,29 @@ function fakeCapture(
     },
     children: (pid) => (pid === sudo ? [Number(readFileSync(pidFile, 'utf8'))] : []),
     comm: (pid) => (pid === sudo ? 'timeout' : 'tcpdump'),
-  });
+  };
   const tcpdump = () => Number(readFileSync(pidFile, 'utf8'));
-  return { started, spawned, docker, tcpdump, sudo: () => sudo };
+  return { command, boundary, spawned, docker, tcpdump, sudo: () => sudo };
+}
+
+/** Called first in a case of CAPTURE_CASE_MS, so its bounds derive from that case's deadline. */
+function fakeCapture(
+  mode: string,
+  logs = 'booting\n',
+  state = '4242 true\n',
+  bound = 90,
+  bounds: Partial<Boundary> = {},
+) {
+  const { command, boundary, ...target } = fakeTarget(mode, logs, state, bounds);
+  const started = captureContainer(command, 'dsh-team-test-start', bound, BEFORE, boundary);
+  return { started, ...target };
+}
+
+/** fakeCapture's destination-mode twin over the same fakes. */
+function fakeDestinations(mode: string) {
+  const { command, boundary, ...target } = fakeTarget(mode, 'booting\n', '4242 true\n', {});
+  const started = captureDestinations(command, 'dsh-team-test-start', 90, BEFORE, boundary);
+  return { started, ...target };
 }
 
 describe('a capture against fake sudo and tcpdump', { timeout: CAPTURE_CASE_MS }, () => {
@@ -416,4 +433,201 @@ it.each<readonly [string, number | undefined, string[], string]>([
   ['any other code', 7, ['EINVAL'], 'unobservable EINVAL'],
 ])('reports %s the way confirmExited reads it', (_case, pid, codes, expected) => {
   expect(liveness(pid, signals(codes))).toBe(expected);
+});
+
+const DESTINATION_ARGV = [
+  ...ARGV.slice(0, -1),
+  '(tcp[tcpflags] & (tcp-syn|tcp-ack)) == tcp-syn or udp or icmp or ip6',
+];
+
+describe(
+  'a destination capture against fake sudo and tcpdump',
+  { timeout: CAPTURE_CASE_MS },
+  () => {
+    it('records each outbound connection initiation once, lists the canary apart and keeps no payload', async () => {
+      const { started, spawned, tcpdump } = fakeDestinations('normal');
+
+      const capture = await started;
+      await capture.drain('198.18.0.17');
+      const evidence = await capture.stop();
+
+      expect(spawned).toEqual([DESTINATION_ARGV]);
+      expect(evidence).toEqual({
+        tcpdumpPid: tcpdump(),
+        attachMs: expect.any(Number) as unknown,
+        destinations: ['104.16.0.1:443/tcp', '198.18.0.17:53/udp', '[fd00::1]:80/tcp'],
+        canary: '198.18.0.17:9/udp',
+        dnsQueries: ['registry.npmjs.org.'],
+        dnsAnswers: [],
+        dnsDropped: 0,
+        captured: 7,
+        exitCode: 0,
+        exited: 'ESRCH',
+      });
+      expect(JSON.stringify(evidence)).not.toContain('payload-must-not-stay');
+    });
+
+    it.each([
+      [
+        'the canary went to another address',
+        '198.18.0.99',
+        'canary 198.18.0.99:9/udp not captured',
+      ],
+      ['no canary was announced', undefined, 'canary never announced'],
+    ])('fails the stop when %s', async (_case, gateway, message) => {
+      const capture = await fakeDestinations('normal').started;
+
+      if (gateway !== undefined) await capture.drain(gateway);
+
+      await expect(capture.stop()).rejects.toThrow(message);
+    });
+  },
+);
+
+const at = (line: string) => `10:00:00.000001 ${line}`;
+const CANARY_LINE = 'eth0 Out IP 172.30.0.2.41004 > 172.30.0.1.9: UDP, length 1';
+describe('destinations recorded from tcpdump lines', () => {
+  it('records outbound SYNs, UDP and other protocols by address, port and protocol', () => {
+    const recorded = recordDestinations(
+      [
+        'eth0 Out IP 172.30.0.2.41000 > 203.0.113.7.443: Flags [S], seq 1, win 64240, length 0',
+        'eth0 Out IP 172.30.0.2.41001 > 203.0.113.7.443: Flags [SEW], seq 1, length 0',
+        'eth0 Out IP 172.30.0.2.41002 > 172.30.0.1.53: 4660+ A? www.dmxapi.cn. (31)',
+        'eth0 Out IP 172.30.0.2 > 172.30.0.1: ICMP echo request, id 1, seq 1, length 64',
+        'eth0 Out IP6 fd00::2.41003 > fd00::1.80: Flags [S], seq 1, length 0',
+        'eth0 Out IP6 fe80::2 > ff02::2: ICMP6, router solicitation, length 16',
+        'eth0 Out IP6 fd00::2.5353 > ff02::fb.5353: 0 PTR (QM)? _ipp._tcp.local. (32)',
+        'eth0 Out IP 172.30.0.2 > 198.51.100.4: GREv0, length 40',
+        'eth0 Out IP 172.30.0.2.41004 > 172.30.0.1.9: UDP, length 1',
+      ].map(at),
+      '172.30.0.1',
+    );
+
+    expect(recorded).toEqual({
+      destinations: [
+        '203.0.113.7:443/tcp',
+        '172.30.0.1:53/udp',
+        '172.30.0.1/icmp',
+        '[fd00::1]:80/tcp',
+        'ff02::2/icmp6',
+        '[ff02::fb]:5353/udp',
+        '198.51.100.4/grev0',
+      ],
+      canary: '172.30.0.1:9/udp',
+      dnsQueries: ['www.dmxapi.cn.', '_ipp._tcp.local.'],
+      dnsAnswers: [],
+      dnsDropped: 0,
+    });
+  });
+
+  it.each([
+    [
+      'a SYN-ACK leaving the instance',
+      'eth0 Out IP 172.30.0.2.3080 > 172.30.0.3.51000: Flags [S.], seq 1, ack 2, length 0',
+    ],
+    [
+      'an IPv6 ACK leaving the instance',
+      'eth0 Out IP6 fd00::2.3080 > fd00::3.51000: Flags [.], ack 2, length 0',
+    ],
+    [
+      'an IPv6 data reply',
+      'eth0 Out IP6 fd00::2.3080 > fd00::3.51000: Flags [P.], seq 1:9, length 8',
+    ],
+    ['a loopback SYN', 'lo Out IP 127.0.0.1.41000 > 127.0.0.1.3080: Flags [S], seq 1, length 0'],
+    [
+      'a loopback DNS query',
+      'lo Out IP 127.0.0.1.41000 > 127.0.0.11.53: 5+ A? www.dmxapi.cn. (31)',
+    ],
+    ['an inbound SYN', 'eth0 In IP 172.30.0.3.51000 > 172.30.0.2.3080: Flags [S], seq 1, length 0'],
+    [
+      'an inbound DNS answer',
+      'eth0 In IP 172.30.0.1.53 > 172.30.0.2.41002: 4660 1/0/0 A 203.0.113.7 (47)',
+    ],
+  ])('does not count %s', (_case, line) => {
+    const recorded = recordDestinations([at(line), at(CANARY_LINE)], '172.30.0.1');
+
+    expect(recorded.destinations).toEqual([]);
+  });
+
+  it('keeps the embedded DNS answers seen on loopback, never as destinations', () => {
+    const recorded = recordDestinations(
+      [
+        'lo In IP 127.0.0.11.53 > 127.0.0.1.40000: 4321 2/0/0 CNAME a.example., A 192.0.2.1 (68)',
+        CANARY_LINE,
+      ].map(at),
+      '172.30.0.1',
+    );
+
+    expect(recorded).toMatchObject({
+      destinations: [],
+      dnsAnswers: ['4321 2/0/0 CNAME a.example., A 192.0.2.1'],
+    });
+  });
+
+  it('fails instead of dropping a 65th distinct destination', () => {
+    const syns = Array.from({ length: 65 }, (_, n) =>
+      at(`eth0 Out IP 172.30.0.2.41000 > 203.0.113.${String(n + 1)}.443: Flags [S], length 0`),
+    );
+
+    expect(() => recordDestinations(syns, '172.30.0.1')).toThrow(
+      new Error('Invalid egress capture: more than 64 destinations'),
+    );
+  });
+
+  it.each([
+    ['a line of no packet shape', '10:00:00 garbled secret', '"10:00:00 garbled secret"'],
+    [
+      'a UDP-looking line with one port',
+      at('eth0 Out IP 172.30.0.2.41000 > 172.30.0.1: secret'),
+      'eth0 Out IP 172.30.0.2.41000 > 172.30.0.1',
+    ],
+    [
+      'an address of no IP shape',
+      at('eth0 Out IP6 ::ffff:1.2.3.4.80 > fd00::1.80: Flags [S], secret'),
+      'eth0 Out IP6 ::ffff:1.2.3.4.80 > fd00::1.80',
+    ],
+  ])('fails on %s, naming its header only', (_case, line, header) => {
+    expect(() => recordDestinations([line], '172.30.0.1')).toThrow(
+      new Error(`Invalid egress capture: unparseable packet line ${header}`),
+    );
+  });
+
+  it('fails without the canary', () => {
+    expect(() => recordDestinations([], '172.30.0.1')).toThrow(
+      new Error('Invalid egress capture: canary 172.30.0.1:9/udp not captured'),
+    );
+  });
+});
+
+describe('the capture privilege probe', () => {
+  const PROBE_ARGV = [
+    ...['/usr/bin/sudo', '-n', '/usr/bin/timeout', '-k', '5', '1s', '/usr/bin/nsenter', '-t'],
+    ...['777', '-n', '/usr/bin/tcpdump', '-i', 'any', '-nn', '-l', '-s', '512'],
+    '(tcp[tcpflags] & (tcp-syn|tcp-ack)) == tcp-syn or udp or icmp or ip6',
+  ];
+
+  it('runs the destination capture one second in the given netns and accepts the timeout exit', () => {
+    const runs: (readonly string[])[] = [];
+
+    probeCapturePrivilege(777, (argv) => {
+      runs.push(argv);
+      return { status: 124, stderr: 'listening on any, link-type LINUX_SLL2 (Linux cooked v2)\n' };
+    });
+
+    expect(runs).toEqual([PROBE_ARGV]);
+  });
+
+  it.each([
+    ['sudo refuses', 1, 'sudo: a password is required\n'],
+    ['tcpdump never listens', 124, "tcpdump: any: You don't have permission\n"],
+    ['the bound kills it', null, ''],
+  ])('names sudo -n and the command when %s', (_case, status, stderr) => {
+    const run = () => ({ status, stderr });
+
+    expect(() => {
+      probeCapturePrivilege(777, run);
+    }).toThrow(
+      `Capture privilege unavailable: sudo -n must run ${PROBE_ARGV.join(' ')} unattended (exit ${String(status)}: ${stderr.split('\n', 1)[0] ?? ''})`,
+    );
+  });
 });

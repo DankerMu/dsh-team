@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
 import { once } from 'node:events';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -8,6 +8,11 @@ import type { DockerCommand } from './docker-command.ts';
 
 const INVALID = 'Invalid egress capture';
 const PORTS = ['53', '80', '443', '9'] as const;
+const PORT_FILTER = 'port 53 or port 80 or port 443 or udp port 9';
+// Connection initiations only: IPv4 TCP SYN without ACK, all UDP and ICMP; IPv6 whole (the
+// tcpflags offset is IPv4-only), its TCP replies dropped by the parser.
+const DESTINATION_FILTER = '(tcp[tcpflags] & (tcp-syn|tcp-ack)) == tcp-syn or udp or icmp or ip6';
+const DESTINATION_LIMIT = 64;
 type PortCounts = Record<(typeof PORTS)[number], number>;
 // tcpdump >= 4.99 on `-i any` (LINUX_SLL2): time, interface, direction, then the IP header.
 const PACKET = /^\d\d:\d\d:\d\d\.\d{6} (\S+) +(In|Out|B|M|P) +(IP6?) (\S+) > (\S+): (.*)$/;
@@ -19,6 +24,10 @@ export const EXIT_CONFIRM_MS = 2_000;
 /** drain's bound on the canary. */
 export const DRAIN_MS = 5_000;
 
+/** One datagram to the bridge gateway's discard port; the exec exits 0 only once it was sent. */
+export const CANARY = `const s = require('node:dgram').createSocket('udp4');
+s.send('1', 9, process.argv[1], (e) => { s.close(); process.exitCode = e ? 1 : 0; });`;
+
 export interface EgressCounts {
   /** `ptr`: Docker embedded-DNS replies whose answers are all PTR, counted apart from `53`. */
   lo: PortCounts & { ptr: number };
@@ -27,7 +36,7 @@ export interface EgressCounts {
   notable: string[];
   notableDropped: number;
 }
-interface EgressEvidence extends EgressCounts {
+interface CaptureFacts {
   tcpdumpPid: number;
   /** Spawn (right after `docker start` returned and the pid inspect) to tcpdump listening. */
   attachMs: number;
@@ -35,11 +44,30 @@ interface EgressEvidence extends EgressCounts {
   exitCode: number;
   exited: 'ESRCH';
 }
+type EgressEvidence = EgressCounts & CaptureFacts;
 export interface EgressCapture {
   /** Resolves once the udp/9 canary was printed (or after DRAIN_MS): every earlier packet was too. */
   drain: () => Promise<unknown>;
   /** Idempotent: SIGINT to sudo, bounded close, then tcpdump's exit confirmed. */
   stop: () => Promise<EgressEvidence>;
+}
+/** What the destination mode keeps: never a payload, at most 64 distinct destinations. */
+export interface DestinationRecord {
+  /** `<address>:<port>/tcp|udp` or `<address>/<protocol>`, IPv6 bracketed when a port follows. */
+  destinations: string[];
+  /** The udp/9 canary's entry, listed apart and never among `destinations`. */
+  canary: string;
+  dnsQueries: string[];
+  /** Docker's embedded DNS (127.0.0.11.53) answers on loopback, up to the first ` (`. */
+  dnsAnswers: string[];
+  /** DNS names or answers beyond 64 each, counted instead of kept. */
+  dnsDropped: number;
+}
+export interface DestinationCapture {
+  /** Names the canary's gateway, then resolves once its datagram was printed (or after DRAIN_MS). */
+  drain: (gateway: string) => Promise<unknown>;
+  /** Idempotent like EgressCapture's; also fails when the announced canary never appeared. */
+  stop: () => Promise<DestinationRecord & CaptureFacts>;
 }
 export interface Boundary {
   spawn: (argv: readonly string[]) => ChildProcess;
@@ -149,6 +177,117 @@ export function countEgress(lines: readonly string[], counts = emptyCounts()): E
   return counts;
 }
 
+/** One capture mode: its tcpdump filter, a line consumer that throws on a rejected line, the
+ * canary predicate and the stop's own result (which may fail the stop). */
+interface Recorder<R> {
+  readonly filter: string;
+  readonly take: (line: string) => void;
+  readonly canarySeen: () => boolean;
+  readonly result: () => R;
+}
+
+function portRecorder(): Recorder<EgressCounts> {
+  const counts = emptyCounts();
+  return {
+    filter: PORT_FILTER,
+    take: (line) => void countEgress([line], counts),
+    canarySeen: () => counts.other['9'] > 0,
+    result: () => counts,
+  };
+}
+
+const IPV4 = /^(\d{1,3}(?:\.\d{1,3}){3})(?:\.(\d{1,5}))?$/;
+// Hex and colons only: an IPv4-mapped form names no unambiguous port and is rejected.
+const IPV6 = /^([0-9a-f]*:[0-9a-f:]*)(?:\.(\d{1,5}))?$/;
+interface Endpoint {
+  readonly address: string;
+  readonly port: string | undefined;
+}
+
+function endpoint(token: string, ip: string): Endpoint | undefined {
+  const [, address, port] = (ip === 'IP' ? IPV4 : IPV6).exec(token) ?? [];
+  return address === undefined ? undefined : { address, port };
+}
+
+/** `tcp` (SYN without ACK is `syn`), `udp` when both ends carry ports, else the first token. */
+function protocol(rest: string, from: Endpoint, to: Endpoint) {
+  const ports = [from.port, to.port].filter((port) => port !== undefined).length;
+  const flags = /^Flags \[([^\]]*)\]/.exec(rest)?.[1];
+  if (flags !== undefined) return ports === 2 ? { name: 'tcp', syn: /^S[EW]*$/.test(flags) } : null;
+  if (ports !== 0) return ports === 2 ? { name: 'udp', syn: false } : null;
+  const name = /^([A-Za-z][A-Za-z0-9-]*)[,: ]/.exec(rest)?.[1]?.toLowerCase();
+  return name === undefined ? null : { name, syn: false };
+}
+
+function entry(to: Endpoint, name: string): string {
+  if (name !== 'tcp' && name !== 'udp') return `${to.address}/${name}`;
+  const host = to.address.includes(':') ? `[${to.address}]` : to.address;
+  return `${host}:${String(to.port)}/${name}`;
+}
+
+/** A packet line's interface, direction, endpoints and protocol; any other shape fails. */
+function destinationLine(line: string) {
+  const [, face, direction, ip, source = '', target = '', rest = ''] = PACKET.exec(line) ?? [];
+  if (face === undefined) throw new Error(`${INVALID}: unparseable packet line ${header(line)}`);
+  const [from, to] = [endpoint(source, String(ip)), endpoint(target, String(ip))];
+  const kind = from && to && protocol(rest, from, to);
+  if (!from || !to || !kind) {
+    const tokens = `${face} ${String(direction)} ${String(ip)} ${source} > ${target}`;
+    throw new Error(`${INVALID}: unparseable packet line ${tokens}${controls(line)}`);
+  }
+  return { face, direction, from, to, kind, rest };
+}
+
+/**
+ * Off-loopback outbound connection initiations by destination: TCP SYN without ACK, every UDP
+ * datagram and any other protocol. Replies, inbound and loopback lines are parsed, never counted;
+ * DNS query names (any UDP line) and the embedded resolver's answers are kept apart. Over 64
+ * distinct destinations fails rather than drops.
+ */
+function destinationRecorder() {
+  const seen = new Set<string>();
+  const record = { dnsQueries: [] as string[], dnsAnswers: [] as string[], dnsDropped: 0 };
+  let canary: string | undefined;
+  const keep = (list: string[], text: string): void => {
+    if (list.includes(text)) return;
+    if (list.length < DESTINATION_LIMIT) list.push(text);
+    else record.dnsDropped += 1;
+  };
+  const take = (line: string): void => {
+    const { face, direction, from, to, kind, rest } = destinationLine(line);
+    const query = kind.name === 'udp' ? / \S+\? (\S+) /.exec(` ${rest}`)?.[1] : undefined;
+    if (query !== undefined) keep(record.dnsQueries, query);
+    else if (face === 'lo' && `${from.address}.${String(from.port)}` === '127.0.0.11.53')
+      keep(record.dnsAnswers, (rest.split(' (', 1)[0] ?? '').slice(0, 120));
+    if (face === 'lo' || direction !== 'Out' || (kind.name === 'tcp' && !kind.syn)) return;
+    seen.add(entry(to, kind.name));
+    if (seen.size > DESTINATION_LIMIT)
+      throw new Error(`${INVALID}: more than ${String(DESTINATION_LIMIT)} destinations`);
+  };
+  return {
+    filter: DESTINATION_FILTER,
+    take,
+    announce: (gateway: string): void => {
+      canary = entry({ address: gateway, port: '9' }, 'udp');
+    },
+    canarySeen: () => canary !== undefined && seen.has(canary),
+    result: (): DestinationRecord => {
+      if (canary === undefined) throw new Error(`${INVALID}: canary never announced`);
+      if (!seen.has(canary)) throw new Error(`${INVALID}: canary ${canary} not captured`);
+      const destinations = [...seen].filter((text) => text !== canary);
+      return { destinations, canary, ...record };
+    },
+  } satisfies Recorder<DestinationRecord> & { announce: (gateway: string) => void };
+}
+
+/** The destination mode over finished lines, `gateway`'s udp/9 canary announced last. */
+export function recordDestinations(lines: readonly string[], gateway: string): DestinationRecord {
+  const recorder = destinationRecorder();
+  for (const line of lines) recorder.take(line);
+  recorder.announce(gateway);
+  return recorder.result();
+}
+
 /** The one tcpdump below sudo, its use_pty monitor (when there is one) and timeout. */
 export function findTcpdump(root: number, tree: Pick<Boundary, 'children' | 'comm'>): number {
   const found: number[] = [];
@@ -220,15 +359,30 @@ interface CaptureTarget {
   before: readonly string[];
 }
 
-/** Read-only capture in the target's netns: counted in memory, never written, no payload kept. */
-async function startCapture(target: CaptureTarget, boundary: Boundary): Promise<EgressCapture> {
+/** The one privileged argv both modes and the privilege probe run. */
+function captureArgv(pid: number, seconds: number, filter: string): string[] {
+  return [
+    ...['/usr/bin/sudo', '-n', '/usr/bin/timeout', '-k', '5', `${String(seconds)}s`],
+    ...['/usr/bin/nsenter', '-t', String(pid), '-n', '/usr/bin/tcpdump', '-i', 'any'],
+    ...['-nn', '-l', '-s', '512', filter],
+  ];
+}
+
+interface CaptureHandle<R> {
+  /** Resolves once the recorder saw its canary; `check` re-reads it after an announcement. */
+  readonly canary: Promise<undefined>;
+  readonly check: () => void;
+  readonly stop: () => Promise<R & CaptureFacts>;
+}
+
+/** Read-only capture in the target's netns: recorded in memory, never written, no payload kept. */
+async function startCapture<R>(
+  target: CaptureTarget,
+  boundary: Boundary,
+  recorder: Recorder<R>,
+): Promise<CaptureHandle<R>> {
   const startedAt = boundary.now();
-  const child = boundary.spawn([
-    ...['/usr/bin/sudo', '-n', '/usr/bin/timeout', '-k', '5', `${String(target.boundSeconds)}s`],
-    ...['/usr/bin/nsenter', '-t', String(target.pid), '-n', '/usr/bin/tcpdump', '-i', 'any'],
-    ...['-nn', '-l', '-s', '512', 'port 53 or port 80 or port 443 or udp port 9'],
-  ]);
-  const counts = emptyCounts();
+  const child = boundary.spawn(captureArgv(target.pid, target.boundSeconds, recorder.filter));
   const listening = Promise.withResolvers<string>();
   const canary = Promise.withResolvers<undefined>();
   let [stderr, partial, lines, blank] = ['', '', 0, false];
@@ -238,8 +392,11 @@ async function startCapture(target: CaptureTarget, boundary: Boundary): Promise<
     if (blank) throw new Error(`${INVALID}: line ${header(line)} after the interrupt newline`);
     blank = line === '';
     if (blank) return;
-    countEgress([line], counts);
+    recorder.take(line);
     lines += 1;
+  };
+  const check = (): void => {
+    if (recorder.canarySeen()) canary.resolve(undefined);
   };
   const exited = (): null => null;
   const closed = once(child, 'close').then(([code]) => code as number | null, exited);
@@ -258,13 +415,13 @@ async function startCapture(target: CaptureTarget, boundary: Boundary): Promise<
         rejection ??= error as Error; // take throws Error only
       }
     }
-    if (counts.other['9'] > 0) canary.resolve(undefined);
+    check();
   });
   let tcpdumpPid: number | undefined;
   let attachMs = 0;
   const sudo = (): string =>
     `sudo pid=${String(child.pid)} ${liveness(child.pid, boundary)} exitCode=${String(child.exitCode)} signalCode=${String(child.signalCode)}`;
-  async function finish(): Promise<EgressEvidence> {
+  async function finish(): Promise<R & CaptureFacts> {
     const early = child.exitCode !== null || child.signalCode !== null;
     if (!early) child.kill('SIGINT');
     const closing = boundary.now();
@@ -284,11 +441,12 @@ async function startCapture(target: CaptureTarget, boundary: Boundary): Promise<
     if (captured !== lines || !/^0 packets? dropped by kernel$/m.test(stderr)) {
       throw new Error(`${INVALID}: incomplete capture`);
     }
-    return { tcpdumpPid, attachMs, ...counts, captured, exitCode, exited: 'ESRCH' };
+    return { tcpdumpPid, attachMs, ...recorder.result(), captured, exitCode, exited: 'ESRCH' };
   }
-  let stopped: Promise<EgressEvidence> | undefined;
-  const capture: EgressCapture = {
-    drain: () => within(canary.promise, DRAIN_MS),
+  let stopped: Promise<R & CaptureFacts> | undefined;
+  const capture: CaptureHandle<R> = {
+    canary: canary.promise,
+    check,
     stop: () => (stopped ??= finish()),
   };
   try {
@@ -325,13 +483,14 @@ async function startCapture(target: CaptureTarget, boundary: Boundary): Promise<
  * asked only `inspect` and `logs`, which exit 0 in a passing run; sudo/tcpdump are not Docker
  * resources and go straight to `child_process`. The inner `timeout -k` is their only hard bound.
  */
-export async function captureContainer(
+async function attach<R>(
   command: DockerCommand,
   container: string,
   boundSeconds: number,
   before: readonly string[],
-  boundary: Partial<Boundary> = {},
-): Promise<EgressCapture> {
+  recorder: Recorder<R>,
+  boundary: Partial<Boundary>,
+): Promise<CaptureHandle<R>> {
   if (!Number.isSafeInteger(boundSeconds) || boundSeconds < 1)
     throw new Error(`${INVALID}: bound must be a positive integer of seconds`);
   const docker = (args: string[]): string => {
@@ -347,5 +506,67 @@ export async function captureContainer(
     throw new Error(`${INVALID}: container not running`);
   }
   const logs = (): string => docker(['logs', container]);
-  return startCapture({ pid: Number(pid), boundSeconds, logs, before }, { ...LIVE, ...boundary });
+  const capture = { pid: Number(pid), boundSeconds, logs, before };
+  return startCapture(capture, { ...LIVE, ...boundary }, recorder);
+}
+
+/** The counting mode by filter port (#409 39.C2). */
+export async function captureContainer(
+  command: DockerCommand,
+  container: string,
+  boundSeconds: number,
+  before: readonly string[],
+  boundary: Partial<Boundary> = {},
+): Promise<EgressCapture> {
+  const handle = await attach(command, container, boundSeconds, before, portRecorder(), boundary);
+  return { drain: () => within(handle.canary, DRAIN_MS), stop: handle.stop };
+}
+
+/** The destination mode (#830): every outbound connection initiation of the container's netns. */
+export async function captureDestinations(
+  command: DockerCommand,
+  container: string,
+  boundSeconds: number,
+  before: readonly string[],
+  boundary: Partial<Boundary> = {},
+): Promise<DestinationCapture> {
+  const recorder = destinationRecorder();
+  const handle = await attach(command, container, boundSeconds, before, recorder, boundary);
+  return {
+    drain: (gateway) => {
+      recorder.announce(gateway);
+      handle.check();
+      return within(handle.canary, DRAIN_MS);
+    },
+    stop: handle.stop,
+  };
+}
+
+// Only the bound's timeout ends the probe: tcpdump's SIGTERM exit becomes timeout's 124.
+const PROBE_STATUS = 124;
+type ProbeRun = (argv: readonly string[]) => { status: number | null; stderr: string };
+const LIVE_PROBE: ProbeRun = ([file = '', ...args]) => {
+  const result = spawnSync(file, args, {
+    env: { PATH: '/usr/bin:/bin' },
+    stdio: ['ignore', 'ignore', 'pipe'],
+    encoding: 'utf8',
+    // The 1s capture plus timeout's 5s kill grace and sudo's start.
+    timeout: 15_000,
+    killSignal: 'SIGKILL',
+  });
+  return { status: result.status, stderr: result.stderr };
+};
+
+/**
+ * The destination capture's exact privileged argv for one second in `pid`'s netns (the test's
+ * own): `sudo -n` must run it unattended and tcpdump must listen. Fails naming that command.
+ */
+export function probeCapturePrivilege(pid = process.pid, run = LIVE_PROBE): void {
+  const argv = captureArgv(pid, 1, DESTINATION_FILTER);
+  const { status, stderr } = run(argv);
+  if (status === PROBE_STATUS && /^listening on any, link-type LINUX_SLL2 /m.test(stderr)) return;
+  const first = stderr.split('\n', 1)[0] ?? '';
+  throw new Error(
+    `Capture privilege unavailable: sudo -n must run ${argv.join(' ')} unattended (exit ${String(status)}: ${first})`,
+  );
 }
