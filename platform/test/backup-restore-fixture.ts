@@ -75,9 +75,14 @@ export interface ScriptResult {
   stderr: string;
 }
 
+/** An assertion label carrying the end of a script's stderr: its reasons and Compose's progress,
+ * never a secret (the scripts print no `.env` value, token or volume content). */
+export const stderrTail = (label: string, result: ScriptResult) =>
+  `${label}, stderr ends ${JSON.stringify(result.stderr.slice(-800))}`;
+
 /** Where and how a script runs: the deployment directory, its compose argv (for COMPOSE_FILE
  * and COMPOSE_PROJECT_NAME), the managed DOCKER_CONFIG and a private scratch directory. */
-interface ScriptTarget {
+export interface ScriptTarget {
   readonly cwd: string;
   readonly compose: readonly string[];
   readonly dockerConfig: string;
@@ -88,7 +93,7 @@ interface ScriptTarget {
  * One script from the deployment directory's own deploy/, as `sh deploy/<script>.sh <args>`
  * under /bin/dash. `gated` runs for each call that would start the platform before it is let go.
  */
-async function runScript(
+export async function runScript(
   target: ScriptTarget,
   script: 'backup' | 'restore',
   args: readonly string[],

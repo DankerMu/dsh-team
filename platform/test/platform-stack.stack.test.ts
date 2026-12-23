@@ -67,7 +67,6 @@ import {
 import type { OfficeEditorEvidence } from './office-editor-stack-fixture.ts';
 import { officeExternalLine, officeExternalScenario } from './office-external-stack-fixture.ts';
 import {
-  docserviceSpawns,
   documentServerStarted,
   expectVolumesRetired,
   healthTimelineLine,
@@ -76,7 +75,7 @@ import {
 import * as link from './office-link-stack-fixture.ts';
 import { officeIdleLine, officeIdleScenario } from './office-idle-stack-fixture.ts';
 import type { OfficeIdleEvidence } from './office-idle-stack-fixture.ts';
-import { officeIsolationWithForgotten } from './office-forgotten-stack-fixture.ts';
+import { backupRoundTrip, officeIsolationWithForgotten } from './office-forgotten-stack-fixture.ts';
 import { officeIsolationLine } from './office-isolation-stack-fixture.ts';
 import { officeProfileLine, officeProfileScenario } from './office-profile-stack-fixture.ts';
 import type { OfficeProfileEvidence } from './office-profile-stack-fixture.ts';
@@ -566,9 +565,8 @@ async function converse(
     evidence.officeIdle = await officeIdleScenario({ ...office, reply, readBack });
     // #649: from idle-stopped A, a refused external Document Server shows the plugin's failure.
     evidence.officeExternal = await officeExternalScenario({ ...office, restart });
-    const spawns = await docserviceSpawns(run);
-    expect(spawns, 'docservice spawned again during the Office lanes').toBe(documentServer.spawns);
-    expect(health.spawns, 'docservice spawned again after the first healthy sample').toBe(spawns);
+    // 32.3: the docservice checks, then a backup and restore that brings back a forgotten copy.
+    await backupRoundTrip({ ...office, restart, documentServer, health });
   });
 }
 
@@ -681,6 +679,7 @@ async function composeScenario(
       project,
       network,
       overrides: [provider],
+      deploymentDirectory: join(directory, 'deployment'),
     };
     const { base, compose, documentServerJwt } = await writeComposeConfiguration(configuration);
     await requireDocumentServerImage(lifecycle.commandAsync, configuration);

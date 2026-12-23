@@ -21,6 +21,8 @@ import { DOCUMENT_SERVER } from './document-server-net-fixture.ts';
 import type { NamespaceRead } from './document-server-net-fixture.ts';
 import { withWorkFiles, WORK } from './sidebar-archive-stack-fixture.ts';
 import type { ArchiveEntry, ArchiveLane } from './sidebar-archive-stack-fixture.ts';
+import { backupWhileOpen, expectBackupRefused } from './backup-stack-fixture.ts';
+import type { BackupRefusal } from './backup-stack-fixture.ts';
 import { instanceRow } from './stack-admin-fixture.ts';
 import type { Admin } from './stack-admin-fixture.ts';
 import {
@@ -493,9 +495,12 @@ async function sameNameDocx(lane: OfficeEditorLane, instance: string, directory:
   const [nonceA, nonceB] = [lane.readBack.nonce, editorNonce()];
   const met = { distinct: false, A: false, B: false, info: {} as Record<string, unknown> };
   let busy: Busy | undefined;
+  let refused: BackupRefusal | undefined;
   const loaded = gate(SIDES, lane.session.timeout, async () => {
     await bothOpen(lane, b, met);
     busy = await busyNow(lane.run);
+    // 32.3: deploy/backup.sh refuses here too, listing both editors and stopping nothing.
+    refused = await backupWhileOpen(lane.run);
   });
   const saved = gate(SIDES, 120_000);
   const edit = (side: OfficeEditorLane, name: 'A' | 'B', nonce: string, where: string) => {
@@ -522,6 +527,7 @@ async function sameNameDocx(lane: OfficeEditorLane, instance: string, directory:
     ];
     const states = [sameNameState(aAfter, nonceA, nonceB), sameNameState(bAfter, nonceB, nonceA)];
     expect(states, 'A and B same-name DOCX after both browsers closed').toEqual(['own', 'own']);
+    expectBackupRefused(refused, [lane.session.email, lane.secondEmail]);
     const all = { distinct: true, A: true, B: true, info: EXPECTED_INFO };
     expect(met, 'A and B met at both gates, the Command Service as expected').toEqual(all);
     const { written, editor } = other.value;

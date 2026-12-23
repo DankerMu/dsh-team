@@ -9,9 +9,12 @@ import {
   forgottenRecord,
   forgottenShape,
   registeredKey,
+  removeForgotten,
   settleForgotten,
 } from './document-server-forgotten-fixture.ts';
 import type { ForgottenKey } from './document-server-forgotten-fixture.ts';
+import { expectNoDocserviceRespawn, forgottenRoundTrip } from './backup-stack-fixture.ts';
+import type { RoundTripLane } from './backup-stack-fixture.ts';
 import type { NamespaceRead } from './document-server-net-fixture.ts';
 import {
   editorNonce,
@@ -263,7 +266,7 @@ export const forgottenUnloads = (edit: StackBrowserEvidence, recover: StackBrows
 });
 
 /** A's lane plus B (started by the editor lane) and the Document Server namespace position. */
-type OfficeForgottenLane = OfficeIsolationLane & { readonly namespaceRead: NamespaceRead };
+export type OfficeForgottenLane = OfficeIsolationLane & { readonly namespaceRead: NamespaceRead };
 
 /** Reads the typed text of the DOCX in A's container; a timeout keeps the last-seen state. */
 const READ_DOCX = `import json, sys, zipfile
@@ -515,4 +518,38 @@ export async function officeIsolationWithForgotten(
     'Office forgotten lane and retiring B failed',
   );
   return { ...(await officeIsolationScenario(lane)), forgotten };
+}
+
+/**
+ * A fresh forgotten copy of A's DOCX made the way officeForgotten makes one (no B, no recovery),
+ * handed to `body` as A's key; the file and the copy are removed after it, also when it fails
+ * (after the settle window, as clearingForgottenOnError does).
+ */
+async function withFreshForgotten<T>(
+  lane: OfficeForgottenLane,
+  body: (kA: string) => Promise<T>,
+): Promise<T> {
+  const fresh = async (held: ForgottenKey) => {
+    await lane.exec(writeArgv(NAME));
+    const directory = join(lane.session.directory, 'backup-forgotten');
+    const { kA } = await editIntoForgotten(lane, editorNonce(), directory, held);
+    if (kA === null) throw new Error('Backup forgotten: the plugin minted no key for A');
+    if (!forgottenPresent(await awaitForgotten(lane, kA)))
+      throw new Error('Backup forgotten: no copy under A key');
+    // The close-time save lands seconds after the session closes; the copy is read once settled.
+    await settleForgotten();
+    const result = await body(kA);
+    expect(await removeForgotten(lane, kA, '(backup forgotten cleanup)')).toBe(1);
+    return result;
+  };
+  return withWorkFiles(lane, [NAME], 'Backup forgotten', () =>
+    clearingForgottenOnError(lane, '(backup forgotten)', fresh),
+  );
+}
+
+/** 32.3, the local stack lane's last step: the lane's docservice checks, then deploy/backup.sh and
+ * deploy/restore.sh bring back a fresh forgotten copy (backup-stack-fixture.ts). */
+export async function backupRoundTrip(lane: OfficeForgottenLane & RoundTripLane): Promise<void> {
+  await expectNoDocserviceRespawn(lane);
+  await withFreshForgotten(lane, (kA) => forgottenRoundTrip(lane, kA));
 }
