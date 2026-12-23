@@ -3,21 +3,32 @@ import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import type { PackageImage } from './offline-deployment-fixture.ts';
 import {
+  answeredAddresses,
   announcedAt,
+  attachedSubnets,
+  auditDestinations,
   containerStartArgs,
   eventTimeMs,
+  extServerAddresses,
   extServersLine,
   fontDifferences,
   fontListingArgs,
   fontMountProblems,
+  getentAddresses,
   imageEventArgs,
   imageIdMatches,
   ipamGateway,
+  isExternal,
   judgeImageEvents,
+  networkAddresses,
   openEventStream,
   packageFonts,
   parseFontListing,
+  placeholderQueries,
   telemetryFlag,
+  turnOutcome,
+  unreachableProblems,
+  upstreamEntries,
 } from './offline-install-evidence.ts';
 
 const digest = (fill: string) => `sha256:${fill.repeat(64)}`;
@@ -107,8 +118,53 @@ describe('image events judged for the package images', () => {
         'dsh-team-user:abc123def456': 1,
         'onlyoffice/documentserver:9.4.0': 1,
       },
+      controls: {
+        'dsh-team-platform:abc123def456': 'load',
+        'dsh-team-user:abc123def456': 'load',
+        'onlyoffice/documentserver:9.4.0': 'load',
+      },
       failures: [],
     });
+  });
+
+  it('accepts the Document Server image present before the install with its ID and not pulled', () => {
+    const verdict = judgeImageEvents(LOADS.slice(0, 2), IMAGES, [
+      'onlyoffice/documentserver:9.4.0',
+    ]);
+
+    expect(verdict.controls).toEqual({
+      'dsh-team-platform:abc123def456': 'load',
+      'dsh-team-user:abc123def456': 'load',
+      'onlyoffice/documentserver:9.4.0': 'present-before',
+    });
+    expect(verdict.failures).toEqual([]);
+  });
+
+  it('still requires a load of each package image present before the install', () => {
+    const verdict = judgeImageEvents(
+      LOADS.slice(2),
+      IMAGES,
+      IMAGES.map(({ tag }) => tag),
+    );
+
+    expect(verdict.controls).toEqual({
+      'dsh-team-platform:abc123def456': 'none',
+      'dsh-team-user:abc123def456': 'none',
+      'onlyoffice/documentserver:9.4.0': 'load',
+    });
+    expect(verdict.failures).toEqual([
+      'no load event for dsh-team-platform:abc123def456',
+      'no load event for dsh-team-user:abc123def456',
+    ]);
+  });
+
+  it('fails a pull of the image present before the install', () => {
+    const pull = event('pull', 'onlyoffice/documentserver:9.4.0');
+
+    expect(
+      judgeImageEvents([...LOADS.slice(0, 2), pull], IMAGES, ['onlyoffice/documentserver:9.4.0'])
+        .failures,
+    ).toEqual(['1 pull event(s) for the package images']);
   });
 
   it.each([
@@ -341,5 +397,235 @@ describe('an event stream', () => {
 
     await expect(stream.first(100)).rejects.toThrow('no event within 100 ms');
     await stream.stop();
+  });
+});
+
+describe('the allowed destination set', () => {
+  it('keeps only the ExtServers entries Docker forwards from the container namespace', () => {
+    expect(extServerAddresses(null)).toEqual([]);
+    expect(extServerAddresses('# ExtServers: [host(127.0.0.53)]')).toEqual([]);
+    expect(extServerAddresses('# ExtServers: [10.0.0.2 host(127.0.0.53) fd00::53]')).toEqual([
+      '10.0.0.2',
+      'fd00::53',
+    ]);
+    expect(() => extServerAddresses('# ExtServers: [dns.example]')).toThrow(
+      'unrecognised ExtServers entry dns.example',
+    );
+  });
+
+  it('allows each upstream on port 53 over UDP and TCP', () => {
+    expect(upstreamEntries(['10.0.0.2', 'fd00::53'])).toEqual([
+      '10.0.0.2:53/udp',
+      '10.0.0.2:53/tcp',
+      '[fd00::53]:53/udp',
+      '[fd00::53]:53/tcp',
+    ]);
+  });
+
+  it('takes the A records of the embedded answers to the A questions for the model host', () => {
+    const record = {
+      dnsLookups: [
+        '77+ [1au] A? www.dmxapi.cn.',
+        '78+ [1au] AAAA? www.dmxapi.cn.',
+        '90+ A? other.example.',
+      ],
+      dnsAnswers: [
+        '77 3/0/0 CNAME edge.cdn.example., A 203.0.113.9, A 203.0.113.10',
+        '78 2/0/0 CNAME edge.cdn.example., AAAA 2001:db8::9',
+        '90 1/0/0 A 198.51.100.1',
+        '91 1/0/0 A 198.51.100.2',
+      ],
+    };
+
+    expect(answeredAddresses(record, 'WWW.dmxapi.cn')).toEqual(['203.0.113.9', '203.0.113.10']);
+    expect(answeredAddresses({ ...record, dnsAnswers: [] }, 'www.dmxapi.cn')).toEqual([]);
+  });
+
+  it('reads the distinct addresses getent ahostsv4 printed', () => {
+    const stdout =
+      '203.0.113.9     STREAM www.dmxapi.cn\n203.0.113.9     DGRAM  \n203.0.113.11    RAW    \n';
+
+    expect(getentAddresses(stdout)).toEqual(['203.0.113.9', '203.0.113.11']);
+    expect(getentAddresses('')).toEqual([]);
+  });
+
+  it('reads the named containers addresses on a network, and fails on a missing one', () => {
+    const json = JSON.stringify({
+      a: { Name: 'dsh-team-platform', IPv4Address: '172.30.0.3/24', IPv6Address: '' },
+      b: { Name: 'dsh-team-documentserver-net', IPv4Address: '172.30.0.4/24' },
+      c: { Name: 'dsh-team-u-x', IPv4Address: '172.30.0.2/24' },
+    });
+
+    expect(networkAddresses(json, ['dsh-team-platform', 'dsh-team-documentserver-net'])).toEqual([
+      '172.30.0.3',
+      '172.30.0.4',
+    ]);
+    expect(() => networkAddresses(json, ['dsh-team-absent'])).toThrow(
+      'dsh-team-absent has no IPv4 address on the network',
+    );
+  });
+
+  it('reads the IPv4 prefix of each network a container is attached to', () => {
+    const json = JSON.stringify({
+      offline_default: { IPAddress: '172.18.0.2', IPPrefixLen: 16 },
+      'dsh-team-net-x': { IPAddress: '172.30.0.3', IPPrefixLen: 24 },
+      v6only: { IPAddress: '', IPPrefixLen: 0 },
+    });
+
+    expect(attachedSubnets(json)).toEqual(['172.18.0.2/16', '172.30.0.3/24']);
+  });
+
+  it.each([
+    ['10.1.2.3', false],
+    ['172.16.0.1', false],
+    ['172.31.255.255', false],
+    ['192.168.1.1', false],
+    ['127.0.0.1', false],
+    ['169.254.1.1', false],
+    ['224.0.0.251', false],
+    ['fd00::1', false],
+    ['fe80::1', false],
+    ['ff02::2', false],
+    ['172.32.0.1', true],
+    ['192.0.2.1', true],
+    ['203.0.113.9', true],
+    ['2001:db8::9', true],
+  ])('classifies %s as external: %s', (address, external) => {
+    expect(isExternal(address)).toBe(external);
+  });
+});
+
+describe('the destination audit', () => {
+  const INSTANCE = {
+    hosts: ['172.30.0.3', '172.30.0.4'],
+    upstreams: ['9.9.9.9:53/udp'],
+    model: ['203.0.113.9:443/tcp', '203.0.113.10:443/tcp'],
+    requireModel: true,
+  };
+
+  it('accepts the platform, the Document Server, a DNS upstream and the model', () => {
+    const destinations = [
+      '172.30.0.4:80/tcp',
+      '172.30.0.3:3080/tcp',
+      '9.9.9.9:53/udp',
+      '203.0.113.9:443/tcp',
+    ];
+
+    expect(auditDestinations(destinations, INSTANCE)).toEqual({
+      outside: [],
+      model: ['203.0.113.9:443/tcp'],
+      external: [],
+      failures: [],
+    });
+  });
+
+  it('judges a private destination outside the set', () => {
+    const audit = auditDestinations(['203.0.113.9:443/tcp', '172.30.0.9:22/tcp'], INSTANCE);
+
+    expect(audit.failures).toEqual(['1 destination(s) outside the allowed set: 172.30.0.9:22/tcp']);
+  });
+
+  it('judges a second external address besides the model', () => {
+    const audit = auditDestinations(['203.0.113.9:443/tcp', '198.51.100.7:443/tcp'], INSTANCE);
+
+    expect(audit.failures).toEqual([
+      '1 destination(s) outside the allowed set: 198.51.100.7:443/tcp',
+      'external destination(s) besides the model and DNS upstreams: 198.51.100.7:443/tcp',
+    ]);
+  });
+
+  it('fails when the model address never appears', () => {
+    expect(auditDestinations(['172.30.0.4:80/tcp'], INSTANCE).failures).toEqual([
+      'no destination to the model (203.0.113.9:443/tcp, 203.0.113.10:443/tcp)',
+    ]);
+    expect(auditDestinations(['172.30.0.4:80/tcp'], { ...INSTANCE, model: [] }).failures).toEqual([
+      'no destination to the model (no address resolved)',
+    ]);
+  });
+
+  it('allows the unreachable model address without requiring it', () => {
+    const unreachable = { ...INSTANCE, model: ['192.0.2.1:80/tcp'], requireModel: false };
+
+    expect(auditDestinations(['172.30.0.4:80/tcp', '192.0.2.1:80/tcp'], unreachable)).toEqual({
+      outside: [],
+      model: ['192.0.2.1:80/tcp'],
+      external: [],
+      failures: [],
+    });
+    expect(auditDestinations(['172.30.0.4:80/tcp'], unreachable).failures).toEqual([]);
+  });
+
+  it('allows the platform any private address on its networks and no external one', () => {
+    const platform = {
+      subnets: ['172.18.0.2/16', '172.30.0.3/24'],
+      upstreams: [],
+      model: [],
+      requireModel: false,
+    };
+    const allowed = ['172.30.0.2:3080/tcp', '172.18.0.5:2375/tcp', '172.30.0.1/icmp'];
+
+    expect(auditDestinations(allowed, platform).failures).toEqual([]);
+    expect(
+      auditDestinations([...allowed, '10.1.0.1:80/tcp', '[fd00::1]:80/tcp'], platform).failures,
+    ).toEqual(['2 destination(s) outside the allowed set: 10.1.0.1:80/tcp, [fd00::1]:80/tcp']);
+    expect(auditDestinations(['203.0.113.9:443/tcp'], platform).failures).toEqual([
+      '1 destination(s) outside the allowed set: 203.0.113.9:443/tcp',
+      'external destination(s) besides the model and DNS upstreams: 203.0.113.9:443/tcp',
+    ]);
+  });
+
+  it('finds DNS questions for the placeholder host, a subdomain or a searched name', () => {
+    const queries = [
+      'www.dmxapi.cn.',
+      'npm-mirror.offline.invalid.',
+      'NPM-MIRROR.offline.invalid.corp.example.',
+      'cdn.npm-mirror.offline.invalid.',
+      'offline.invalid.',
+    ];
+
+    expect(placeholderQueries(queries, 'npm-mirror.offline.invalid')).toEqual(queries.slice(1, 4));
+    expect(placeholderQueries(['www.dmxapi.cn.'], 'npm-mirror.offline.invalid')).toEqual([]);
+  });
+});
+
+describe('a model turn outcome', () => {
+  const events = (reason: Record<string, unknown> | null) => [
+    { seq: 1, type: 'turn/start', data: { turn: 1 } },
+    { seq: 2, type: 'user/message', data: { source: { rpcId: 'request-1' } } },
+    ...(reason === null ? [] : [{ seq: 5, type: 'turn/end', data: { turn: 1, reason } }]),
+  ];
+  const failed = (code: string) => events({ kind: 'error', error: { code, message: 'x' } });
+
+  it('correlates the terminal turn of the request with its reason and error code', () => {
+    expect(turnOutcome(failed('TIMEOUT'), 'request-1')).toEqual({
+      terminalSeq: 5,
+      kind: 'error',
+      errorCode: 'TIMEOUT',
+    });
+    expect(turnOutcome(events({ kind: 'completed' }), 'request-1')).toEqual({
+      terminalSeq: 5,
+      kind: 'completed',
+      errorCode: null,
+    });
+    expect(turnOutcome(events(null), 'request-1')).toEqual({
+      terminalSeq: null,
+      kind: null,
+      errorCode: null,
+    });
+    expect(turnOutcome(failed('TIMEOUT'), 'request-2').terminalSeq).toBeNull();
+  });
+
+  it.each([
+    ['a transport error', failed('TRANSPORT'), []],
+    ['a timeout', failed('TIMEOUT'), []],
+    [
+      'another error class',
+      failed('AUTH'),
+      ['the turn ended with AUTH, not a transport-class code'],
+    ],
+    ['a completed turn', events({ kind: 'completed' }), ['the turn ended completed, not in error']],
+    ['no end', events(null), ['the turn did not end']],
+  ])('judges %s against the unreachable model', (_case, history, problems) => {
+    expect(unreachableProblems(turnOutcome(history, 'request-1'))).toEqual(problems);
   });
 });

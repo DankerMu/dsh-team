@@ -3,6 +3,7 @@
 import type { ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
+import { modelRefusalTurn } from './model-refusal-oracle.ts';
 import type { PackageImage } from './offline-deployment-fixture.ts';
 
 const FONT_ROOT = '/usr/share/fonts/truetype/custom';
@@ -125,22 +126,31 @@ export interface ImageEventVerdict {
   readonly pulls: string[];
   /** `load` events per tag, matched by exact tag or recorded image ID: the positive control. */
   readonly loads: Record<string, number>;
+  /** The rule each image's control passed by, or `none`. */
+  readonly controls: Record<string, 'load' | 'present-before' | 'none'>;
   readonly failures: string[];
 }
 
 /**
- * Zero pulls of any of the images' repositories, and at least one load of each image: without the
- * second, a filter that matches nothing would pass the first.
+ * Zero pulls of any of the images' repositories, and a positive control per image: without it, a
+ * filter that matches nothing would pass the first. The control is a load, matched by the
+ * recorded manifest or config digest as well as the tag: on the containerd image store a `load`
+ * event names the manifest digest only (Actor.ID and Attributes.name), never a tag (lane o830a).
+ * The Document Server image stays on the host between runs and `docker load` of an image already
+ * present may emit no event, so for it alone `presentBefore` (tags present before the install
+ * with their recorded ID) passes the control too; the two package images always need a load.
  */
 export function judgeImageEvents(
   lines: readonly string[],
   images: readonly PackageImage[],
+  presentBefore: readonly string[] = [],
 ): ImageEventVerdict {
   const repositories = new Set(images.map(({ tag }) => repository(tag)));
   const verdict: ImageEventVerdict = {
     filtered: [],
     pulls: [],
     loads: Object.fromEntries(images.map(({ tag }) => [tag, 0])),
+    controls: {},
     failures: [],
   };
   for (const line of lines) {
@@ -159,9 +169,17 @@ export function judgeImageEvents(
   }
   if (verdict.pulls.length > 0)
     verdict.failures.push(`${String(verdict.pulls.length)} pull event(s) for the package images`);
-  for (const { tag } of images)
-    if (verdict.loads[tag] === 0) verdict.failures.push(`no load event for ${tag}`);
+  for (const image of images) {
+    verdict.controls[image.tag] = control(verdict.loads[image.tag] ?? 0, image, presentBefore);
+    if (verdict.controls[image.tag] === 'none')
+      verdict.failures.push(`no load event for ${image.tag}`);
+  }
   return verdict;
+}
+
+function control(loads: number, { tag, role }: PackageImage, presentBefore: readonly string[]) {
+  if (loads > 0) return 'load';
+  return role === 'documentserver' && presentBefore.includes(tag) ? 'present-before' : 'none';
 }
 
 /** deploy/import.sh's rule: a loaded image's ID is its recorded manifest or config digest. */
@@ -282,4 +300,224 @@ export function ipamGateway(json: string): string {
     if (typeof gateway === 'string' && /^\d{1,3}(?:\.\d{1,3}){3}$/.test(gateway)) return gateway;
   }
   throw new Error('network has no IPv4 IPAM gateway');
+}
+
+const DOTTED = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+const HEXCOLON = /^[0-9a-f]*:[0-9a-f:]*$/i;
+const hostPart = (address: string) => (address.includes(':') ? `[${address}]` : address);
+const dnsName = (name: string) => name.toLowerCase().replace(/\.$/, '');
+// Docker and DSH JSON: each consumed field is type-checked where it is read.
+const asRecord = (value: unknown): Record<string, unknown> =>
+  typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
+const jsonRecord = (json: string) => asRecord(JSON.parse(json));
+
+/**
+ * The `# ExtServers:` line's upstreams that Docker's embedded DNS reaches from the container's
+ * own namespace; a `host(…)` entry is forwarded from the host's namespace and never seen there.
+ */
+export function extServerAddresses(line: string | null): string[] {
+  if (line === null) return [];
+  const list = /\[([^\]]*)\]/.exec(line)?.[1] ?? '';
+  return list
+    .split(/\s+/)
+    .filter((entry) => entry !== '' && !/^host\(.*\)$/.test(entry))
+    .map((entry) => {
+      if (!DOTTED.test(entry) && !HEXCOLON.test(entry))
+        throw new Error(`unrecognised ExtServers entry ${entry}`);
+      return entry;
+    });
+}
+
+/** Each upstream on port 53, over UDP and (for truncated answers) TCP. */
+export function upstreamEntries(addresses: readonly string[]): string[] {
+  return addresses.flatMap((address) => [
+    `${hostPart(address)}:53/udp`,
+    `${hostPart(address)}:53/tcp`,
+  ]);
+}
+
+/**
+ * The A records of the embedded DNS answers to A questions for `host`, matched by query ID: an
+ * answer prints no question name, and its CNAME chain ends in exactly these records.
+ */
+export function answeredAddresses(
+  record: { readonly dnsLookups: readonly string[]; readonly dnsAnswers: readonly string[] },
+  host: string,
+): string[] {
+  const ids = new Set(
+    record.dnsLookups.flatMap((lookup) => {
+      const [, id, type, name = ''] = /^(\d+)\S*(?: \[[^\]]*\])* (\S+)\? (\S+)/.exec(lookup) ?? [];
+      return id !== undefined && type === 'A' && dnsName(name) === dnsName(host) ? [id] : [];
+    }),
+  );
+  const found = record.dnsAnswers.flatMap((answer) => {
+    const [, id, records = ''] = /^(\d+)\S* (?:\S+ )?\d+\/\d+\/\d+ (.*)$/.exec(answer) ?? [];
+    if (id === undefined || !ids.has(id)) return [];
+    return records.split(', ').flatMap((item) => /^A (\S+)$/.exec(item)?.[1] ?? []);
+  });
+  return [...new Set(found)];
+}
+
+/** `getent ahostsv4`: the distinct addresses, in order. */
+export function getentAddresses(stdout: string): string[] {
+  const found = stdout.split('\n').flatMap((line) => {
+    const [address = ''] = line.trim().split(/\s+/);
+    return DOTTED.test(address) ? [address] : [];
+  });
+  return [...new Set(found)];
+}
+
+/** `docker network inspect --format '{{json .Containers}}'`: each named container's IPv4. */
+export function networkAddresses(json: string, names: readonly string[]): string[] {
+  const containers = Object.values(jsonRecord(json)).map(asRecord);
+  return names.map((name) => {
+    const found = containers.find((entry) => entry.Name === name)?.IPv4Address;
+    const address = typeof found === 'string' ? found.split('/')[0] : undefined;
+    if (address === undefined || !DOTTED.test(address))
+      throw new Error(`${name} has no IPv4 address on the network`);
+    return address;
+  });
+}
+
+/** `docker container inspect --format '{{json .NetworkSettings.Networks}}'`: address/prefix each. */
+export function attachedSubnets(json: string): string[] {
+  return Object.values(jsonRecord(json)).flatMap((entry) => {
+    const { IPAddress: address, IPPrefixLen: prefix } = asRecord(entry);
+    return typeof address === 'string' && DOTTED.test(address) && typeof prefix === 'number'
+      ? [`${address}/${String(prefix)}`]
+      : [];
+  });
+}
+
+const ipv4 = (address: string) =>
+  address.split('.').reduce((value, octet) => value * 256 + Number(octet), 0);
+const IPV4_LOCAL = [
+  ['10.0.0.0', 8],
+  ['172.16.0.0', 12],
+  ['192.168.0.0', 16],
+  ['127.0.0.0', 8],
+  ['169.254.0.0', 16],
+  ['224.0.0.0', 24],
+  ['255.255.255.255', 32],
+] as const;
+
+/** Whether an IPv4 address lies in `address/prefix`. */
+function inSubnet(address: string, cidr: string): boolean {
+  const [base = '', bits = '32'] = cidr.split('/');
+  if (!DOTTED.test(address) || !DOTTED.test(base)) return false;
+  const size = 2 ** (32 - Number(bits));
+  return Math.floor(ipv4(address) / size) === Math.floor(ipv4(base) / size);
+}
+
+/** Outside the private, loopback, link-local and local-multicast ranges of IPv4 and IPv6. */
+export function isExternal(address: string): boolean {
+  if (DOTTED.test(address))
+    return !IPV4_LOCAL.some(([base, bits]) => inSubnet(address, `${base}/${String(bits)}`));
+  const lower = address.toLowerCase();
+  return !(lower === '::1' || /^(?:f[cd]|fe[89ab]|ff02)/.test(lower));
+}
+
+/** A destination entry's address: `a.b.c.d:port/proto`, `[v6]:port/proto` or `address/proto`. */
+function destinationAddress(destination: string): string {
+  const bracketed = /^\[([^\]]+)\]:/.exec(destination)?.[1];
+  if (bracketed !== undefined) return bracketed;
+  const [head = ''] = destination.split('/');
+  return DOTTED.test(head.split(':')[0] ?? '') ? (head.split(':')[0] ?? '') : head;
+}
+
+export interface DestinationRules {
+  /** Addresses reached on any port: the platform and the Document Server on the employee network. */
+  readonly hosts?: readonly string[];
+  /** `address/prefix` networks whose private addresses are reached on any port. */
+  readonly subnets?: readonly string[];
+  /** Exact DNS upstream entries (upstreamEntries). */
+  readonly upstreams: readonly string[];
+  /** Exact model entries; with `requireModel`, at least one of them must appear. */
+  readonly model: readonly string[];
+  readonly requireModel: boolean;
+}
+
+export interface DestinationAudit {
+  readonly outside: string[];
+  readonly model: string[];
+  /** External destinations other than the model and the DNS upstreams. */
+  readonly external: string[];
+  readonly failures: string[];
+}
+
+/** The captured destinations against the allowed set: contained in it, the model where required. */
+export function auditDestinations(
+  destinations: readonly string[],
+  rules: DestinationRules,
+): DestinationAudit {
+  const exact = new Set([...rules.upstreams, ...rules.model]);
+  const allowed = (destination: string) => {
+    const address = destinationAddress(destination);
+    return (
+      exact.has(destination) ||
+      (rules.hosts ?? []).includes(address) ||
+      (!isExternal(address) && (rules.subnets ?? []).some((cidr) => inSubnet(address, cidr)))
+    );
+  };
+  const outside = destinations.filter((destination) => !allowed(destination));
+  const model = destinations.filter((destination) => rules.model.includes(destination));
+  const external = destinations.filter(
+    (destination) => isExternal(destinationAddress(destination)) && !exact.has(destination),
+  );
+  const failures: string[] = [];
+  if (outside.length > 0)
+    failures.push(
+      `${String(outside.length)} destination(s) outside the allowed set: ${outside.join(', ')}`,
+    );
+  if (rules.requireModel && model.length === 0)
+    failures.push(
+      `no destination to the model (${rules.model.join(', ') || 'no address resolved'})`,
+    );
+  if (external.length > 0)
+    failures.push(
+      `external destination(s) besides the model and DNS upstreams: ${external.join(', ')}`,
+    );
+  return { outside, model, external, failures };
+}
+
+/** DNS questions naming `host`, a subdomain of it, or it with a search domain appended. */
+export function placeholderQueries(queries: readonly string[], host: string): string[] {
+  const target = dnsName(host);
+  return queries.filter((query) => {
+    const name = dnsName(query);
+    return name === target || name.endsWith(`.${target}`) || name.startsWith(`${target}.`);
+  });
+}
+
+export interface TurnOutcome {
+  readonly terminalSeq: number | null;
+  readonly kind: string | null;
+  readonly errorCode: string | null;
+}
+
+/** modelRefusalTurn's correlation over sessionEvents' events, with the terminal reason's kind. */
+export function turnOutcome(
+  events: readonly Record<string, unknown>[],
+  requestId: string,
+): TurnOutcome {
+  const turn = modelRefusalTurn(
+    events.map((event) => ({ event })),
+    requestId,
+  );
+  const end = events.find((event) => event.type === 'turn/end' && event.seq === turn.terminalSeq);
+  const reason = asRecord(asRecord(end?.data).reason);
+  const kind = turn.terminalSeq !== null && typeof reason.kind === 'string' ? reason.kind : null;
+  return { terminalSeq: turn.terminalSeq, kind, errorCode: turn.errorCode };
+}
+
+// pi-ai's codes for a connection that never answered (DSH packages/llm/llm-pi-ai/src/stream.ts).
+const TRANSPORT_CODES = ['TRANSPORT', 'TIMEOUT'];
+
+/** The unreachable model's turn ends in error with a transport-class code; no text is judged. */
+export function unreachableProblems(outcome: TurnOutcome): string[] {
+  if (outcome.terminalSeq === null) return ['the turn did not end'];
+  if (outcome.kind !== 'error') return [`the turn ended ${String(outcome.kind)}, not in error`];
+  return TRANSPORT_CODES.includes(outcome.errorCode ?? '')
+    ? []
+    : [`the turn ended with ${String(outcome.errorCode)}, not a transport-class code`];
 }
