@@ -52,9 +52,10 @@ export default defineConfig({
           // 238.7 s, the instance capture listening 167 ms and DSH Web ready 5 s after the start
           // event. With all three stages (lane o830b) the step took about 7 minutes: the real
           // turn ended in 4.2 s, the page checks in about 8 s and the unreachable turn in TIMEOUT
-          // after 79.8 s. The case bound stays: the longest case, the model-unreachable phase,
-          // sums its own bounds (the turn's 15 minutes included) to about 26 minutes
-          // (offline-install.offline.test.ts). The cases of 33.2 and 38.5 adjust it from their
+          // after 79.8 s (lane o830f: page checks 3.5 s workbench, 0.2 s files, 3.7 s editor,
+          // 0.8 s panel). The case bound stays: the longest case, the model-unreachable phase,
+          // sums its own bounds, about ten times those measurements (the turn's 10 minutes
+          // included), to about 24 minutes (offline-install.offline.test.ts). The cases of 33.2 and 38.5 adjust it from their
           // own runs, accounted here as the stack project does.
           testTimeout: 1_800_000,
         },

@@ -79,24 +79,24 @@ import {
 import type { EventStream } from './offline-install-evidence.ts';
 import { mappedSessionRpc, sessionEvents, startOwnedTurn } from './owned-completion-fixture.ts';
 import type { SessionRpc } from './owned-completion-fixture.ts';
+import { withRealModelKey } from './offline-model-key.ts';
 import { assertDocxReadback, offlineDocxScript } from './user-image-fixture.ts';
 import { processScript } from './web-startup-fixture.ts';
 
 const MODEL = { baseURL: 'https://www.dmxapi.cn/v1', name: 'deepseek-v4.1-flash' };
 const MODEL_HOST = new URL(MODEL.baseURL).hostname;
-// The model-unreachable phase (TEST-NET-1, RFC 5737) and its explicit placeholder key.
-const UNREACHABLE = {
-  baseURL: 'http://192.0.2.1/v1',
-  key: 'offline-placeholder-key',
-  entry: '192.0.2.1:80/tcp',
-};
+// Configured whenever the real key is not needed: without an explicit key the platform would keep
+// the last one. The real key is configured only around the proof turn (offline-model-key.ts).
+const PLACEHOLDER_KEY = 'offline-placeholder-key';
+// The model-unreachable phase (TEST-NET-1, RFC 5737).
+const UNREACHABLE = { baseURL: 'http://192.0.2.1/v1', entry: '192.0.2.1:80/tcp' };
 // An unresolvable placeholder (RFC 2606): the instance must never ask any registry.
 const PLUGIN_SOURCE = 'http://npm-mirror.offline.invalid/';
 const PLACEHOLDER_HOST = new URL(PLUGIN_SOURCE).hostname;
 const ADMIN_EMAIL = 'administrator@offline.example.test';
 const EMPLOYEE_EMAIL = 'employee@offline.example.test';
-// registerInstanceUser's password (instance-fixture.ts).
-const EMPLOYEE_PASSWORD = 'instance-acceptance-password';
+// Per run and never logged: the platform port is reachable from the host's network.
+const EMPLOYEE_PASSWORD = randomUUID();
 const PLATFORM = 'dsh-team-platform';
 const DOCUMENT_SERVER = 'dsh-team-documentserver';
 const DOCUMENT_SERVER_NET = 'dsh-team-documentserver-net';
@@ -125,17 +125,20 @@ const SETUP_MS = 20 * 60_000;
 const CLEANUP_MS = 10 * 60_000;
 // The first window spans the instance start, its readings and the model turn (PROOF_TURN_MS).
 const CAPTURE_SECONDS = 900;
-// The unreachable window: restart, the page checks (EDITOR_MS, PANEL_MS and the sidebar fixture's
-// own 30 s waits) and the turn's 15 minutes, about 26 minutes at worst, inside the offline
-// project's 30-minute case bound; the capture's own bound only has to outlast them.
+// Bounds are about ten times lane o830f's measurements, with floors for a swapping host: start
+// event and running within seconds, workbench 3.5 s, files 0.2 s, editor 3.7 s, panel 0.8 s, the
+// unreachable turn 79.8 s. The unreachable capture holds RUNNING_MS, the docker reads (30 s each,
+// about 5 of them), the page checks (the sidebar fixture's eight 30 s waits and the browser
+// launch, about 270 s, plus EDITOR_MS and PANEL_MS) and the turn: about 1,300 s at worst, below
+// its 1,800 s bound; the whole case adds the prerequisite, the DOCX, START_EVENT_MS and the
+// stop, about 1,500 s, below the offline project's 1,800 s case bound.
 const UNREACHABLE_CAPTURE_SECONDS = 1800;
-const START_EVENT_MS = 180_000;
-const RUNNING_MS = 180_000;
+const START_EVENT_MS = 60_000;
+const RUNNING_MS = 120_000;
 const PROOF_TURN_MS = 300_000;
-const UNREACHABLE_TURN_MS = 900_000;
-// The Document Server's first editor open in a cold instance; the panel answers at once.
-const EDITOR_MS = 240_000;
-const PANEL_MS = 60_000;
+const UNREACHABLE_TURN_MS = 600_000;
+const EDITOR_MS = 120_000;
+const PANEL_MS = 30_000;
 // Bounded step-log evidence: the raw image events on a shared daemon.
 const RAW_EVENTS = 200;
 
@@ -243,14 +246,33 @@ async function login(base: string, email: string, password: string): Promise<str
   return cookie;
 }
 
-const modelSettings = (baseURL: string) => ({
-  baseURL,
-  models: [{ name: MODEL.name }],
-  defaultModel: MODEL.name,
-});
+/** PUT model-config with `apiKey`; the answer never echoes the key and reports one configured. */
+async function configureModel(base: string, cookie: string, baseURL: string, apiKey: string) {
+  const configured = await api(base, '/_platform/api/admin/model-config', {
+    cookie,
+    method: 'PUT',
+    body: { baseURL, models: [{ name: MODEL.name }], defaultModel: MODEL.name, apiKey },
+  });
+  const text = await configured.text();
+  expect(configured.status).toBe(200);
+  expect(text.includes(apiKey)).toBe(false);
+  expect(JSON.parse(text)).toMatchObject({ baseURL, apiKeyConfigured: true });
+}
 
-/** The administrator by the documented PTY command, logged in, then the offline settings. */
-async function administer(host: OfflineHost, deployment: OfflineDeployment, key: string) {
+/** The administrator restarts the employee's instance; it starts over with the current settings. */
+async function restartInstance(base: string, cookie: string, userId: string) {
+  const path = `/_platform/api/admin/instances/${userId}/restart`;
+  const restarted = await api(base, path, { cookie, method: 'POST', body: {} });
+  expect(restarted.status).toBe(200);
+  await restarted.arrayBuffer();
+}
+
+/**
+ * The administrator by the documented PTY command, logged in, then the offline settings. The
+ * model gets its real address and name with the placeholder key: the real key would otherwise be
+ * configured, on a port published on every host interface, for the whole run.
+ */
+async function administer(host: OfflineHost, deployment: OfflineDeployment) {
   const password = randomUUID();
   host.createAdministrator(deployment, ADMIN_EMAIL, password);
   const { base } = deployment;
@@ -266,19 +288,17 @@ async function administer(host: OfflineHost, deployment: OfflineDeployment, key:
   const tools = await api(base, '/_platform/api/admin/web-tools', { cookie });
   expect(tools.status).toBe(200);
   expect(await tools.json()).toMatchObject({ webToolsEnabled: false });
-  // The real key enters the platform through this one request body only.
-  const model = { ...modelSettings(MODEL.baseURL), apiKey: key };
-  const configured = await api(base, '/_platform/api/admin/model-config', {
-    cookie,
-    method: 'PUT',
-    body: model,
-  });
-  const text = await configured.text();
-  expect(configured.status).toBe(200);
-  expect(text.includes(key)).toBe(false);
-  expect(JSON.parse(text)).toMatchObject({ baseURL: MODEL.baseURL, apiKeyConfigured: true });
+  await configureModel(base, cookie, MODEL.baseURL, PLACEHOLDER_KEY);
   return cookie;
 }
+
+// `free -m` with a minimal environment: this process holds DMXAPI_KEY.
+const freeMemory = () =>
+  spawnSync('free', ['-m'], {
+    encoding: 'utf8',
+    timeout: 30_000,
+    env: { PATH: '/usr/bin:/bin' },
+  }).stdout.trim();
 
 const spawnDocker = (host: OfflineHost, args: string[]) =>
   spawn('docker', args, { env: host.environment, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -317,7 +337,7 @@ beforeAll(async () => {
     });
     const { deployment } = installed();
     await step('administrator', async () => {
-      state.cookie = await administer(host, deployment, key);
+      state.cookie = await administer(host, deployment);
       log('administrator', {
         pluginRegistries: [PLUGIN_SOURCE],
         webToolsEnabled: false,
@@ -566,42 +586,75 @@ it('audits the first instance start and a real model turn: destinations, DNS, im
   prerequisite('administrator');
   await step('egress', async () => {
     const { host, deployment, images } = installed();
+    const { cookie: admin } = state;
+    if (admin === undefined) throw new Error('前置未完成: administrator');
     const registered = await registerDeploymentEmployee(
       host,
       { base: deployment.base, request: fetch },
       EMPLOYEE_EMAIL,
+      EMPLOYEE_PASSWORD,
     );
     const employee = { id: registered.id, cookie: registered.cookie, email: EMPLOYEE_EMAIL };
     state.employee = employee;
     const context = { host, deployment, employee };
-    const start = async () => {
-      const started = await api(deployment.base, '/_platform/api/instance/start', {
-        cookie: employee.cookie,
-        method: 'POST',
-        body: {},
-      });
-      expect(started.status).toBe(200);
-      await started.arrayBuffer();
-    };
-    const window = await captured(
-      context,
-      { start, seconds: CAPTURE_SECONDS, platform: true },
-      async (container) => ({
-        imageId: read(host, ['container', 'inspect', '--format', '{{.Image}}', container]),
-        telemetryDisabled: telemetryFlag(
-          read(host, [
-            ...['exec', container, 'python3', '-c'],
-            processScript(new URL(deployment.base).host),
-          ]),
-        ),
-        extServers: extServersLine(read(host, ['exec', container, 'cat', '/etc/resolv.conf'])),
-        memory: spawnSync('free', ['-m'], { encoding: 'utf8', timeout: 30_000 }).stdout.trim(),
-        turn: await proofTurn(context, container),
-      }),
-    );
-    const { value, instance, platform } = window;
     const container = `dsh-team-u-${employee.id}`;
-    const getent = host.command(['exec', container, 'getent', 'ahostsv4', MODEL_HOST], 30_000);
+    const key = process.env.DMXAPI_KEY ?? '';
+    const operations = {
+      configure: (which: 'real' | 'placeholder') =>
+        configureModel(
+          deployment.base,
+          admin,
+          MODEL.baseURL,
+          which === 'real' ? key : PLACEHOLDER_KEY,
+        ),
+      restart: async () => {
+        await restartInstance(deployment.base, admin, employee.id);
+        await running(deployment.base, employee.cookie);
+      },
+      now: () => performance.now(),
+    };
+    const report = (ms: number | null) => {
+      log('real-key', { configuredMs: ms && Math.round(ms) });
+    };
+    const { value: observed } = await withRealModelKey(operations, report, async (keyWindow) => {
+      // The key enters the instance's environment at its start, so it is written right before.
+      const start = async () => {
+        await keyWindow.open();
+        const started = await api(deployment.base, '/_platform/api/instance/start', {
+          cookie: employee.cookie,
+          method: 'POST',
+          body: {},
+        });
+        expect(started.status).toBe(200);
+        await started.arrayBuffer();
+      };
+      const captures = await captured(
+        context,
+        { start, seconds: CAPTURE_SECONDS, platform: true },
+        async () => {
+          const readings = {
+            imageId: read(host, ['container', 'inspect', '--format', '{{.Image}}', container]),
+            telemetryDisabled: telemetryFlag(
+              read(host, [
+                ...['exec', container, 'python3', '-c'],
+                processScript(new URL(deployment.base).host),
+              ]),
+            ),
+            extServers: extServersLine(read(host, ['exec', container, 'cat', '/etc/resolv.conf'])),
+            memory: freeMemory(),
+          };
+          try {
+            return { ...readings, turn: await proofTurn(context, container) };
+          } finally {
+            await keyWindow.close();
+          }
+        },
+      );
+      const lookup = ['exec', container, 'getent', 'ahostsv4', MODEL_HOST];
+      return { captures, getent: host.command(lookup, 30_000) };
+    });
+    const { captures: window, getent } = observed;
+    const { value, instance, platform } = window;
     const resolved = {
       dns: answeredAddresses(instance.dnsReplies, MODEL_HOST),
       getent: getent.status === 0 ? getentAddresses(getent.stdout) : [],
@@ -765,25 +818,9 @@ it('keeps the files, the Office editor and the knowledge panel with the model un
       );
     const container = `dsh-team-u-${employee.id}`;
     assertDocxReadback(read(host, ['exec', container, 'python3', '-c', offlineDocxScript]));
-    // A placeholder key: without one the platform keeps the real key and would hand it over.
-    const unreachable = { ...modelSettings(UNREACHABLE.baseURL), apiKey: UNREACHABLE.key };
-    const saved = await api(deployment.base, '/_platform/api/admin/model-config', {
-      cookie: admin,
-      method: 'PUT',
-      body: unreachable,
-    });
-    expect(saved.status).toBe(200);
-    await saved.arrayBuffer();
-    const restart = async () => {
-      const path = `/_platform/api/admin/instances/${employee.id}/restart`;
-      const restarted = await api(deployment.base, path, {
-        cookie: admin,
-        method: 'POST',
-        body: {},
-      });
-      expect(restarted.status).toBe(200);
-      await restarted.arrayBuffer();
-    };
+    // The explicit placeholder key: never the real key towards an unreachable address.
+    await configureModel(deployment.base, admin, UNREACHABLE.baseURL, PLACEHOLDER_KEY);
+    const restart = () => restartInstance(deployment.base, admin, employee.id);
     const window = await captured(
       { host, deployment, employee },
       { start: restart, seconds: UNREACHABLE_CAPTURE_SECONDS, platform: false },
@@ -808,7 +845,8 @@ it('keeps the files, the Office editor and the knowledge panel with the model un
       hosts: employeeHosts(host, employee),
       upstreams,
       model: [UNREACHABLE.entry],
-      requireModel: false,
+      // The turn's request must have left for the configured address (lanes o830b, o830f).
+      requireModel: true,
     });
     log('unreachable', {
       instance,

@@ -36,12 +36,14 @@ export async function registerDeploymentEmployee(
   lifecycle: Pick<UserImageLifecycle, 'registerResourceAsync'>,
   deployment: Pick<Deployment, 'base' | 'request'>,
   email: string,
+  password?: string,
 ) {
   const employee = await registerInstanceUser(
     deployment.base,
     deployment.base,
     email,
     deployment.request,
+    password,
   );
   const ownership = { 'dsh-team.user': employee.id };
   for (const [kind, name] of [
