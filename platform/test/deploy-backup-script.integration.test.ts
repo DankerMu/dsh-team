@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, expect, it, vi } from 'vitest';
 import {
@@ -79,11 +79,13 @@ function successCalls(s: Scene, mounts: string[] = []) {
     `${C} exec -T platform node platform/dist/cli.js --help`,
     `${C} exec -T platform node platform/dist/cli.js busy`,
     `${C} stop --timeout 30 platform`,
+    inspect('{{.State.Running}}'),
     'ps --filter label=dsh-team.user --format {{.Names}}',
     'volume ls --format {{.Name}}',
     ...EMPLOYEE_VOLUMES.map((name) => `volume inspect --format ${LABEL_FORMAT} ${name}`),
     `stop --time 30 dsh-team-u-${B} dsh-team-u-${A}`,
     `${C} stop --timeout 30 documentserver`,
+    inspect('{{.State.Running}}', 'dsh-team-documentserver'),
     ...archive(bind(s.data), 'admin.token'),
     ...archive(bind(s.managed)),
     ...EMPLOYEE_VOLUMES.flatMap((name) => archive(vol(name))),
@@ -265,6 +267,28 @@ it.concurrent.each([
   );
 });
 
+// A1: /srv -> /data style links. The directory is recorded through a link to its parent while the
+// backup directory resolves physically into it.
+it.concurrent.each([
+  ['the data directory', 1],
+  ['the managed configuration directory', 2],
+])('refuses a backup directory inside %s recorded through a link', async (_case, index) => {
+  const s = scene();
+  const link = join(s.root, 'srv link');
+  symlinkSync(join(s.root, 'srv data'), link);
+  const env = s.world.containers['dsh-team-platform']?.env ?? [];
+  const [data, managed] = [join(link, 'platform'), join(link, 'managed,config')];
+  env[index] = index === 1 ? `PLATFORM_DATA_DIR=${data}` : `PLATFORM_MANAGED_CONFIG_DIR=${managed}`;
+  const recorded = index === 1 ? [data, s.managed] : [s.data, managed];
+
+  await refused(
+    s,
+    [join(index === 1 ? s.data : s.managed, 'b1')],
+    1,
+    `backup: the backup directory is inside ${recorded[0] ?? ''}, ${recorded[1] ?? ''} or deploy/\n`,
+  );
+});
+
 it.concurrent('refuses when the platform container does not exist', async () => {
   const s = scene();
   delete s.world.containers['dsh-team-platform'];
@@ -422,6 +446,36 @@ it.concurrent.each([
     const written = writes(result.calls).map((c) => shown('backup', c));
     expect(written.filter((line) => line.startsWith('run '))).toEqual([]);
     expect(written.filter((line) => / stop |^stop /.test(line))).toHaveLength(stops);
+  },
+);
+
+// A2: `compose stop` stops only this directory's compose project; a container it does not own keeps
+// running, and archiving a live database or volume must not happen.
+it.concurrent.each([
+  ['dsh-team-platform', [`${C} stop --timeout 30 platform`]],
+  [
+    'dsh-team-documentserver',
+    [
+      `${C} stop --timeout 30 platform`,
+      `stop --time 30 dsh-team-u-${B} dsh-team-u-${A}`,
+      `${C} stop --timeout 30 documentserver`,
+    ],
+  ],
+])(
+  'fails when %s keeps running after its stop, archives nothing and restarts',
+  async (name, stops) => {
+    const s = scene();
+    s.world.unstoppable = [name];
+
+    const result = await failed(
+      s,
+      `backup: ${name} is still running after the stop: the compose project of this directory does not own it\n`,
+    );
+
+    expect(writes(result.calls).map((call) => shown('backup', call))).toEqual([
+      ...stops,
+      `${C} up -d`,
+    ]);
   },
 );
 

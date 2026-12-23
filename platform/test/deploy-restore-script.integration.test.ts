@@ -1,13 +1,14 @@
-import { existsSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, expect, it, vi } from 'vitest';
 import {
   A,
   B,
+  BACKUP_COMPOSE,
+  BACKUP_ENV,
   type BackupRecord,
   DS_PATHS,
   EMPLOYEE_VOLUMES,
-  ENV,
   IDS,
   LABEL_FORMAT,
   MOUNTS_FORMAT,
@@ -58,12 +59,15 @@ function prepared(change: (b: BackupRecord, s: Scene) => void = () => undefined)
   return { s, b };
 }
 
+/** The containers `compose stop` must have stopped, checked in this order. */
+const STOPPED = ['dsh-team-platform', 'dsh-team-documentserver', 'dsh-team-documentserver-net'];
 /** The calls of a restore that completes, per tasks.md group 32, from the first check on. */
 function successCalls(
   b: BackupRecord,
   present: string[],
   containers: string[],
   current = anonymous,
+  absent: string[] = [],
 ) {
   let n = 0;
   const run = (mode: string, mount: string, skip = '') =>
@@ -86,6 +90,10 @@ function successCalls(
       .map((name) => `volume inspect --format ${LABEL_FORMAT} ${name}`),
     `image inspect --format ${VOLUMES_FORMAT} ${IDS.documentserver}`,
     `${C} stop --timeout 30`,
+    ...STOPPED.flatMap((name) => [
+      `container inspect --format {{.State.Running}} ${name}`,
+      ...(absent.includes(name) ? ['ps -a --format {{.Names}}'] : []),
+    ]),
     'ps -a --filter label=dsh-team.user --format {{.Names}}',
     ...(containers.length
       ? [`stop --time 30 ${containers.join(' ')}`, `rm ${containers.join(' ')}`]
@@ -119,8 +127,11 @@ it.concurrent(
       stdout: `restore: restored ${dir(s)}\n`,
     });
     expect(lines(result)).toEqual(successCalls(b, EMPLOYEE_VOLUMES, INSTANCES));
+    // Every compose call sees the backup's .env and deploy/compose.yml, not the deployment's.
     const compose = result.calls.filter((call) => call.argv[0] === 'compose');
-    expect(new Set(compose.map((call) => call.env))).toEqual(new Set([sha256(ENV)]));
+    expect(new Set(compose.map(({ env = '', composeYml = '' }) => `${env} ${composeYml}`))).toEqual(
+      new Set([`${sha256(BACKUP_ENV)} ${sha256(BACKUP_COMPOSE)}`]),
+    );
     const fed = result.calls
       .filter((call) => call.argv.at(-2) === 'restore')
       .map((call) => call.stdin);
@@ -159,15 +170,19 @@ it.concurrent(
     const result = await restore(s, [dir(s), '--confirm']);
 
     expect(result).toMatchObject({ status: 0, stderr: '' });
-    expect(lines(result)).toEqual(successCalls(b, [], [], fresh));
+    expect(lines(result)).toEqual(
+      successCalls(b, [], [], fresh, ['dsh-team-platform', 'dsh-team-documentserver-net']),
+    );
     expect(
-      result.calls.filter((call) => call.argv[0] === 'compose').map((call) => call.env),
-    ).toEqual(Array(4).fill(sha256(ENV)));
+      result.calls
+        .filter((call) => call.argv[0] === 'compose')
+        .map(({ env = '', composeYml = '' }) => `${env} ${composeYml}`),
+    ).toEqual(Array(4).fill(`${sha256(BACKUP_ENV)} ${sha256(BACKUP_COMPOSE)}`));
     expect(tree(s.data)).toEqual({});
     const env = statSync(join(s.deployment, '.env'));
     expect(env.mode & 0o777).toBe(0o600);
     expect(tree(join(s.deployment, 'deploy'))).toEqual({
-      'compose.yml': `644 ${sha256('services: {}\n')}`,
+      'compose.yml': `644 ${sha256(BACKUP_COMPOSE)}`,
       'restore.sh': `755 ${sha256('restore stand-in\n')}`,
     });
   },
@@ -182,7 +197,7 @@ it.concurrent('keeps deploy/ files the backup does not hold and gives .env mode 
   expect(statSync(join(s.deployment, '.env')).mode & 0o777).toBe(0o600);
   expect(tree(join(s.deployment, 'deploy'))).toEqual({
     'backup.sh': `755 ${sha256('deploy/backup.sh bytes\n')}`,
-    'compose.yml': `644 ${sha256('services: {}\n')}`,
+    'compose.yml': `644 ${sha256(BACKUP_COMPOSE)}`,
     'restore.sh': `755 ${sha256('restore stand-in\n')}`,
   });
 });
@@ -217,6 +232,33 @@ it.concurrent(
     expect(result.stderr).toContain(
       `stopped at restoring the Document Server volume ${DS_PATHS[1] ?? ''};`,
     );
+  },
+);
+
+// A2: `compose stop` stops only this directory's compose project; a container it does not own keeps
+// running, and emptying the data directory under it must not happen.
+it.concurrent.each(STOPPED)(
+  'stops before any removal or unpacking when %s keeps running after the stop',
+  async (name) => {
+    const { s } = prepared();
+    s.world.unstoppable = [name];
+    const data = tree(s.data);
+
+    const result = await restore(s, [dir(s), '--confirm']);
+
+    expect({ status: result.status, stdout: result.stdout, stderr: result.stderr }).toEqual({
+      status: 1,
+      stdout: '',
+      stderr:
+        `restore: ${name} is still running after the stop: the compose project of this directory does not own it\n` +
+        'restore: stopped at stopping the services; the restore is unfinished, fix the cause and run the same command again\n',
+    });
+    expect(writes(result.calls).map((call) => shown('restore', call))).toEqual([
+      `${C} stop --timeout 30`,
+    ]);
+    expect(tree(s.data)).toEqual(data);
+    // The write-back came first: the operator's rerun uses the backup's .env and deploy/.
+    expect(result.calls.find((call) => call.argv[0] === 'compose')?.env).toBe(sha256(BACKUP_ENV));
   },
 );
 
@@ -323,20 +365,41 @@ it.concurrent('refuses a backup.json that does not match the layout', async () =
   await refused(s, [dir(s), '--confirm'], 1, 'restore: backup.json does not match the layout\n');
 });
 
-it.concurrent.each([
+const NOT_CANONICAL = [
   ['/', 'the root'],
-  [`/srv/../etc`, 'a .. component'],
+  ['/srv/../etc', 'a .. component'],
   ['srv/data', 'a relative path'],
   ['/srv/data/', 'a trailing slash'],
-])('refuses a recorded data directory %s (%s)', async (dataDir) => {
+  ['/srv//data', 'a double slash'],
+];
+it.concurrent.each(
+  (['dataDir', 'managedConfigDir'] as const).flatMap((key) =>
+    NOT_CANONICAL.map(([path = '', what = '']) => [key, path, what] as const),
+  ),
+)('refuses a recorded %s %s (%s)', async (key, path) => {
   const s = scene();
-  writeBackup(dir(s), { ...expected(s), dataDir });
+  writeBackup(dir(s), { ...expected(s), [key]: path });
 
   await refused(
     s,
     [dir(s), '--confirm'],
     1,
-    'restore: backup.json: dataDir is not a canonical absolute path\n',
+    `restore: backup.json: ${key} is not a canonical absolute path\n`,
+  );
+});
+
+it.concurrent('refuses a recorded Document Server mount with a .. component', async () => {
+  const mount = '/var/lib/../onlyoffice';
+  const { s } = prepared((b) => {
+    b.documentServerVolumes = [{ mount, digest: contentDigest(mount) }];
+  });
+
+  await refused(
+    s,
+    [dir(s), '--confirm'],
+    1,
+    `restore: backup.json: invalid Document Server mount ${mount}\n` +
+      `restore: Document Server mount not declared by ${TAGS.documentserver}: ${mount}\n`,
   );
 });
 
@@ -359,16 +422,41 @@ it.concurrent.each([
   );
 });
 
-it.concurrent('refuses a backup directory inside a directory it would empty', async () => {
+it.concurrent.each([
+  ['the data directory', 'dataDir'],
+  ['the managed configuration directory', 'managedConfigDir'],
+] as const)('refuses a backup directory inside %s', async (_case, key) => {
   const s = scene();
-  const b = { ...expected(s), dataDir: join(s.backups) };
+  const b = { ...expected(s), [key]: s.backups };
   writeBackup(dir(s), b);
 
   await refused(
     s,
     [dir(s), '--confirm'],
     1,
-    `restore: the backup directory is inside ${s.backups}, ${s.managed} or deploy/\n`,
+    `restore: the backup directory is inside ${b.dataDir}, ${b.managedConfigDir} or deploy/\n`,
+  );
+});
+
+// A1: /srv -> /data style links. The directory is recorded through a link to its parent while the
+// backup is named by its physical path: emptying the directory would delete the backup in use.
+it.concurrent.each([
+  ['the data directory', 'dataDir'],
+  ['the managed configuration directory', 'managedConfigDir'],
+] as const)('refuses a backup directory inside %s recorded through a link', async (_case, key) => {
+  const s = scene();
+  const link = join(s.root, 'srv link');
+  symlinkSync(join(s.root, 'srv data'), link);
+  const physical = key === 'dataDir' ? s.data : s.managed;
+  const b = { ...expected(s), [key]: join(link, physical.slice(physical.lastIndexOf('/') + 1)) };
+  const inside = join(physical, 'bk');
+  writeBackup(inside, b);
+
+  await refused(
+    s,
+    [inside, '--confirm'],
+    1,
+    `restore: the backup directory is inside ${b.dataDir}, ${b.managedConfigDir} or deploy/\n`,
   );
 });
 

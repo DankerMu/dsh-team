@@ -100,6 +100,29 @@ image_id() {
   hex "${1#sha256:}" 64 && [ "$1" = "sha256:${1#sha256:}" ]
 }
 
+# halted <name>: after a stop the fixed-name container is absent or not running. One still running
+# belongs to another compose project, which this directory's `compose stop` cannot reach.
+halted() {
+  if running=$(docker container inspect --format '{{.State.Running}}' "$1" 2> /dev/null); then
+    if [ "$running" != false ]; then
+      fail "$1 is still running after the stop: the compose project of this directory does not own it"
+    fi
+    return 0
+  fi
+  all=$(docker ps -a --format '{{.Names}}' 2> /dev/null) || fail "cannot inspect $1"
+  if printf '%s\n' "$all" | grep -q -x -F -e "$1"; then fail "cannot inspect $1"; fi
+}
+# inside <dir>: the backup directory lies in <dir> as recorded or, when <dir> exists, as resolved
+# (the backup directory is already resolved; a link in <dir>'s path would hide it otherwise).
+inside() {
+  case $target/ in "$1"/*) return 0 ;; esac
+  if [ -e "$1" ] || [ -L "$1" ]; then
+    real=$(CDPATH='' cd "$1" 2> /dev/null && pwd -P) || fail "cannot resolve $1"
+    case $target/ in "$real"/*) return 0 ;; esac
+  fi
+  return 1
+}
+
 force=false
 if [ "$#" -gt 0 ] && [ "$1" = --force ]; then
   force=true
@@ -164,9 +187,10 @@ while IFS= read -r line; do
 done << EOF
 $mounts
 EOF
-case $target/ in "$data"/* | "$managed"/* | "$deployment"/deploy/*)
-  fail "the backup directory is inside $data, $managed or deploy/" ;;
-esac
+case $target/ in "$deployment"/deploy/*) inside=true ;; *) inside=false ;; esac
+if $inside || inside "$data" || inside "$managed"; then
+  fail "the backup directory is inside $data, $managed or deploy/"
+fi
 
 # The busy check, before anything stops: only exit 0 with empty output is idle.
 tab=$(printf '\t')
@@ -221,6 +245,7 @@ mkdir -m 700 "$target.work" 2> /dev/null || fail "cannot create $target.work"
 work=$target.work
 stopped=true
 compose stop --timeout 30 platform > /dev/null || fail 'cannot stop the platform'
+halted dsh-team-platform
 # Only the platform creates employee containers and volumes: listed once it has stopped.
 names=$(docker ps --filter label=dsh-team.user --format '{{.Names}}' 2> /dev/null) ||
   fail 'cannot list the employee containers'
@@ -247,6 +272,7 @@ if [ "$#" -gt 0 ]; then
   docker stop --time 30 "$@" > /dev/null || fail 'cannot stop the employee containers'
 fi
 compose stop --timeout 30 documentserver > /dev/null || fail 'cannot stop the Document Server'
+halted dsh-team-documentserver
 time=$(date -u +%Y-%m-%dT%H:%M:%SZ) || fail 'cannot read the time'
 
 # archive <file> <mount> [<skip>]: the stream into .work/<file>, its digest compared with the one

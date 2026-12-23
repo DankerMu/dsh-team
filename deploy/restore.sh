@@ -87,6 +87,31 @@ healthy() {
 refuse() {
   printf 'restore: %s\n' "$*" >> "$tmp/reasons"
 }
+# halted <name>: after a stop the fixed-name container is absent or not running. One still running
+# belongs to another compose project, which this directory's `compose stop` cannot reach.
+halted() {
+  if running=$(docker container inspect --format '{{.State.Running}}' "$1" 2> /dev/null); then
+    if [ "$running" != false ]; then
+      fail "$1 is still running after the stop: the compose project of this directory does not own it"
+    fi
+    return 0
+  fi
+  all=$(docker ps -a --format '{{.Names}}' 2> /dev/null) || fail "cannot inspect $1"
+  if printf '%s\n' "$all" | grep -q -x -F -e "$1"; then fail "cannot inspect $1"; fi
+}
+# inside <dir>: the backup directory lies in <dir> as recorded or, when <dir> exists, as resolved
+# (the backup directory is already resolved; a link in <dir>'s path would hide it otherwise).
+inside() {
+  case $backup/ in "$1"/*) return 0 ;; esac
+  if [ -e "$1" ] || [ -L "$1" ]; then
+    real=$(CDPATH='' cd "$1" 2> /dev/null && pwd -P) || {
+      refuse "cannot resolve $1"
+      return 1
+    }
+    case $backup/ in "$real"/*) return 0 ;; esac
+  fi
+  return 1
+}
 
 if [ "$#" -ne 2 ] || [ "$2" != --confirm ]; then usage; fi
 case $1 in -* | '') usage ;; esac
@@ -220,9 +245,10 @@ if $layout; then
   managed_digest=$(key managedConfigDigest "$managedline")
   canonical "$data" || refuse 'backup.json: dataDir is not a canonical absolute path'
   canonical "$managed" || refuse 'backup.json: managedConfigDir is not a canonical absolute path'
-  case $backup/ in "$data"/* | "$managed"/* | "$deployment"/deploy/*)
-    refuse "the backup directory is inside $data, $managed or deploy/" ;;
-  esac
+  case $backup/ in "$deployment"/deploy/*) inside=true ;; *) inside=false ;; esac
+  if $inside || inside "$data" || inside "$managed"; then
+    refuse "the backup directory is inside $data, $managed or deploy/"
+  fi
   if [ -s "$tmp/listed" ]; then
     for file in env platform-data.tar managed-config.tar; do listed "$file"; done
   fi
@@ -312,6 +338,7 @@ put env ./.env
 chmod 600 ./.env || fail 'cannot write .env'
 step='stopping the services'
 compose stop --timeout 30 > /dev/null || fail 'cannot stop the services'
+for name in dsh-team-platform dsh-team-documentserver dsh-team-documentserver-net; do halted "$name"; done
 step='removing the employee containers'
 names=$(docker ps -a --filter label=dsh-team.user --format '{{.Names}}' 2> /dev/null) ||
   fail 'cannot list the employee containers'

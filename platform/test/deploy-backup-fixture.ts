@@ -53,12 +53,17 @@ export interface World {
   badStream: string;
   /** A call containing this writes HELD, waits for RELEASE, then exits 1. */
   hold: string;
+  /** Containers whose `{{.State.Running}}` stays `true` after any stop (another compose project
+   * owns them); every other existing container answers `false`. */
+  unstoppable: string[];
 }
 export interface Call {
   argv: string[];
   composeFile?: string;
   /** sha256 of the deployment directory's .env when a compose call starts. */
   env?: string;
+  /** sha256 of the deployment directory's deploy/compose.yml when a compose call starts. */
+  composeYml?: string;
   /** sha256 of what a restore helper read from its standard input. */
   stdin?: string;
 }
@@ -115,7 +120,8 @@ const scenes: string[] = [];
 const ENV_KEYS = ['PLATFORM_DATA_DIR', 'PLATFORM_MANAGED_CONFIG_DIR', 'PLATFORM_USER_IMAGE'];
 /** Each case's `docker`: POSIX sh, so a run of some 40 calls costs milliseconds, not node starts.
  * It logs every call (arguments joined by US, then RS-separated COMPOSE_FILE, the .env digest of
- * a compose call and the stdin digest of a restore helper, GS-terminated) and answers from the
+ * a compose call, the stdin digest of a restore helper and the deploy/compose.yml digest of a
+ * compose call, GS-terminated) and answers from the
  * files writeWorld() makes. Only the exact `--format` templates of the scripts are known; any
  * other call exits 2, so a template change fails the case. Writes never change the world. */
 const STAND_IN = `#!/bin/sh
@@ -137,13 +143,14 @@ for arg in "$@"; do
   mode=$last
   last=$arg
 done
-cf='' env='' stdin=''
+cf='' env='' stdin='' yml=''
 if [ "$1" = compose ]; then
   cf=\${COMPOSE_FILE-}
   env=$(sha256sum < .env | cut -c 1-64)
+  yml=$(sha256sum < deploy/compose.yml | cut -c 1-64)
 fi
 if [ "$1" = run ] && [ "$mode" = restore ]; then stdin=$(sha256sum | cut -c 1-64); fi
-{ printf '%s\\037' "$@"; printf '\\036%s\\036%s\\036%s\\035' "$cf" "$env" "$stdin"; } >> "$S/calls"
+{ printf '%s\\037' "$@"; printf '\\036%s\\036%s\\036%s\\036%s\\035' "$cf" "$env" "$stdin" "$yml"; } >> "$S/calls"
 hold=''
 read -r hold < "$S/hold" || :
 if [ -n "$hold" ]; then
@@ -166,6 +173,8 @@ case $1 in
     case $4 in
       '{{.Image}}') cat "$d/image" ;;
       '{{.Config.Image}}') cat "$d/config" ;;
+      '{{.State.Running}}')
+        if grep -q -x -F -e "$5" "$S/unstoppable"; then echo true; else echo false; fi ;;
       '${MOUNTS_FORMAT}') cat "$d/mounts" ;;
 ${ENV_KEYS.map((key) => `      '${ENV_FORMAT(key)}') grep '^${key}=' "$d/env" || echo ;;`).join('\n')}
       *) unknown ;;
@@ -190,6 +199,7 @@ ${ENV_KEYS.map((key) => `      '${ENV_FORMAT(key)}') grep '^${key}=' "$d/env" ||
     case "$*" in
       'ps --filter label=dsh-team.user --format {{.Names}}') all=0 ;;
       'ps -a --filter label=dsh-team.user --format {{.Names}}') all=1 ;;
+      'ps -a --format {{.Names}}') ls "$S" | sed -n -e 's/^c\\.//p'; exit 0 ;;
       *) unknown ;;
     esac
     awk -F '\\t' -v all="$all" '$2 == 1 || all == 1 { print $1 }' "$S/containers" ;;
@@ -199,7 +209,10 @@ ${ENV_KEYS.map((key) => `      '${ENV_FORMAT(key)}') grep '^${key}=' "$d/env" ||
     case "$*" in
       'exec -T platform node platform/dist/cli.js --help') cat "$S/help.out"; exit "$(cat "$S/help.status")" ;;
       'exec -T platform node platform/dist/cli.js busy') cat "$S/busy.out"; exit "$(cat "$S/busy.status")" ;;
-      'exec -T platform node -e '*) exit "$(cat "$S/health")" ;;
+      'exec -T platform node -e '*) [ "$#" -eq 6 ] || unknown; exit "$(cat "$S/health")" ;;
+      'stop --timeout 30 platform' | 'stop --timeout 30 documentserver' | 'stop --timeout 30') ;;
+      'up -d' | 'up --no-start' | 'up -d --wait') ;;
+      *) unknown ;;
     esac ;;
   run)
     src=$(printf '%s\\n' "$mount" | sed -e 's/^.*"src=\\([^"]*\\)".*$/\\1/' -e t -e 's/^.*src=\\([^,]*\\).*$/\\1/')
@@ -266,15 +279,17 @@ function writeWorld(state: string, world: World) {
   );
   file('bad-stream', [world.badStream]);
   file('hold', world.hold ? [world.hold] : []);
+  file('unstoppable', world.unstoppable);
 }
 
 /** The stand-in's log: one Call per GS-terminated record. */
 function readCalls(state: string): Call[] {
   const records = readFileSync(join(state, 'calls'), 'utf8').split('\x1d').filter(Boolean);
   return records.map((record) => {
-    const [args = '', composeFile = '', env = '', stdin = ''] = record.split('\x1e');
+    const [args = '', composeFile = '', env = '', stdin = '', composeYml = ''] =
+      record.split('\x1e');
     const call: Call = { argv: args.split('\x1f').slice(0, -1) };
-    if (call.argv[0] === 'compose') Object.assign(call, { composeFile, env });
+    if (call.argv[0] === 'compose') Object.assign(call, { composeFile, env, composeYml });
     if (stdin) call.stdin = stdin;
     return call;
   });
@@ -285,7 +300,11 @@ export function cleanup() {
 }
 
 const DEPLOY_FILES = { 'deploy/compose.yml': 0o644, 'deploy/backup.sh': 0o755 };
-export const ENV = `PLATFORM_IMAGE=${TAGS.platform}\nDOCUMENT_SERVER_JWT_SECRET=${CANARY}\n`;
+const ENV = `PLATFORM_IMAGE=${TAGS.platform}\nDOCUMENT_SERVER_JWT_SECRET=${CANARY}\n`;
+/** The .env a prepared backup holds: not the deployment's, so a compose call can show which. */
+export const BACKUP_ENV = `${ENV}PLATFORM_LOG_LEVEL=info\n`;
+/** The deploy/compose.yml a prepared backup holds; the deployment's own is `deploy/compose.yml bytes`. */
+export const BACKUP_COMPOSE = 'services: {}\n';
 
 function defaultWorld(data: string, managed: string): World {
   return {
@@ -308,6 +327,7 @@ function defaultWorld(data: string, managed: string): World {
         mounts: [],
         running: true,
       },
+      'dsh-team-documentserver-net': { running: true },
       [`dsh-team-u-${B}`]: { user: B, running: true },
       'dsh-team-restore-1': { user: A, running: true },
       [`dsh-team-u-${A}`]: { user: A, running: true },
@@ -334,6 +354,7 @@ function defaultWorld(data: string, managed: string): World {
     digests: {},
     badStream: '',
     hold: '',
+    unstoppable: [],
   };
 }
 /** The Document Server's three anonymous volumes, mounted in an order that is not byte order. */
@@ -555,9 +576,9 @@ export function archives(b: BackupRecord): Record<string, string> {
  * whose files keep their modes, and a manifest of every other file in byte order. */
 export function writeBackup(dir: string, b: BackupRecord, json = backupJson(b)) {
   const files: Record<string, [string, number]> = {
-    env: [ENV, 0o600],
+    env: [BACKUP_ENV, 0o600],
     'backup.json': [json, 0o600],
-    'deploy/compose.yml': ['services: {}\n', 0o644],
+    'deploy/compose.yml': [BACKUP_COMPOSE, 0o644],
     'deploy/restore.sh': ['restore stand-in\n', 0o755],
   };
   for (const [name, body] of Object.entries(archives(b))) files[name] = [body, 0o600];
