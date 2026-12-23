@@ -1,7 +1,9 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
+  accessSync,
   chmodSync,
+  constants,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -17,6 +19,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { expect } from 'vitest';
 
 // Shared by the deploy-backup-script and deploy-restore-script integration tests: the `docker`
 // stand-in they put on PATH, its world, snapshots and the backup.json layout (tasks.md group 32).
@@ -592,4 +595,22 @@ export function writeBackup(dir: string, b: BackupRecord, json = backupJson(b)) 
     .sort((x, y) => Buffer.compare(Buffer.from(x), Buffer.from(y)))
     .map((path) => `${hash(join(dir, path))}  ${path}\n`);
   writeFileSync(join(dir, 'manifest.sha256'), listed.join(''), { mode: 0o600 });
+}
+
+/**
+ * R2: `paths` at mode 0000 while `body` runs, as a platform directory owned by uid 1000 with mode
+ * 0700 looks to another operator: it exists, its parent is searchable, it cannot be entered. Fails
+ * first if the directories can still be entered (a root test run would otherwise pass vacuously).
+ */
+export async function withUnenterable<T>(paths: string[], body: () => Promise<T>): Promise<T> {
+  for (const path of paths) chmodSync(path, 0o000);
+  try {
+    for (const path of paths)
+      expect(() => {
+        accessSync(path, constants.X_OK);
+      }, `${path} must not be enterable (is the test running as root?)`).toThrow();
+    return await body();
+  } finally {
+    for (const path of paths) chmodSync(path, 0o700);
+  }
 }

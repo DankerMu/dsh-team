@@ -27,6 +27,7 @@ import {
   shown,
   tree,
   withDocumentServerVolumes,
+  withUnenterable,
   writes,
 } from './deploy-backup-fixture.ts';
 
@@ -288,6 +289,36 @@ it.concurrent.each([
     `backup: the backup directory is inside ${recorded[0] ?? ''}, ${recorded[1] ?? ''} or deploy/\n`,
   );
 });
+
+// R2: an operator other than uid 1000 cannot enter the platform's 0700 directories; the guard
+// resolves them through their parents and the backup goes ahead (helpers read them as root).
+it.concurrent('backs up when the data and managed directories cannot be entered', async () => {
+  const s = scene();
+
+  const result = await withUnenterable([s.data, s.managed], () => backup(s));
+
+  expect(result).toMatchObject({ status: 0, stderr: '', stdout: `backup: wrote ${target(s)}\n` });
+  expect(lines(result)).toEqual(successCalls(s));
+});
+
+// R2: a recorded directory that is itself a link is resolved through the link.
+it.concurrent(
+  'refuses a backup directory inside a data directory that is a link to its parent',
+  async () => {
+    const s = scene();
+    const link = join(s.root, 'data link');
+    symlinkSync(s.backups, link);
+    const env = s.world.containers['dsh-team-platform']?.env ?? [];
+    env[1] = `PLATFORM_DATA_DIR=${link}`;
+
+    await refused(
+      s,
+      [target(s)],
+      1,
+      `backup: the backup directory is inside ${link}, ${s.managed} or deploy/\n`,
+    );
+  },
+);
 
 it.concurrent('refuses when the platform container does not exist', async () => {
   const s = scene();

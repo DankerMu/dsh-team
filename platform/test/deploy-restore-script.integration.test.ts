@@ -28,6 +28,7 @@ import {
   shown,
   tree,
   withDocumentServerVolumes,
+  withUnenterable,
   writeBackup,
   writes,
 } from './deploy-backup-fixture.ts';
@@ -437,6 +438,38 @@ it.concurrent.each([
     `restore: the backup directory is inside ${b.dataDir}, ${b.managedConfigDir} or deploy/\n`,
   );
 });
+
+// R2: an operator other than uid 1000 cannot enter the platform's 0700 directories; the guard
+// resolves them through their parents and the restore goes ahead (helpers write them as root).
+it.concurrent('restores when the data and managed directories cannot be entered', async () => {
+  const { s, b } = prepared();
+
+  const result = await withUnenterable([s.data, s.managed], () =>
+    restore(s, [dir(s), '--confirm']),
+  );
+
+  expect(result).toMatchObject({ status: 0, stderr: '', stdout: `restore: restored ${dir(s)}\n` });
+  expect(lines(result)).toEqual(successCalls(b, EMPLOYEE_VOLUMES, INSTANCES));
+});
+
+// R2: a recorded directory that is itself a link is resolved through the link.
+it.concurrent(
+  'refuses a backup directory inside a managed directory that is a link to its parent',
+  async () => {
+    const s = scene();
+    const link = join(s.root, 'managed link');
+    symlinkSync(s.backups, link);
+    const b = { ...expected(s), managedConfigDir: link };
+    writeBackup(dir(s), b);
+
+    await refused(
+      s,
+      [dir(s), '--confirm'],
+      1,
+      `restore: the backup directory is inside ${s.data}, ${link} or deploy/\n`,
+    );
+  },
+);
 
 // A1: /srv -> /data style links. The directory is recorded through a link to its parent while the
 // backup is named by its physical path: emptying the directory would delete the backup in use.

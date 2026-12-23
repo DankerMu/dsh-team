@@ -100,16 +100,24 @@ halted() {
   if printf '%s\n' "$all" | grep -q -x -F -e "$1"; then fail "cannot inspect $1"; fi
 }
 # inside <dir>: the backup directory lies in <dir> as recorded or, when <dir> exists, as resolved
-# (the backup directory is already resolved; a link in <dir>'s path would hide it otherwise).
+# (the backup directory is already resolved; a link in <dir>'s path would hide it otherwise). A
+# <dir> that is not itself a link is resolved through its parent, which needs search permission
+# on the parent chain only: the platform's 0700 directories need not be enterable by the operator.
 inside() {
   case $backup/ in "$1"/*) return 0 ;; esac
-  if [ -e "$1" ] || [ -L "$1" ]; then
-    real=$(CDPATH='' cd "$1" 2> /dev/null && pwd -P) || {
-      refuse "cannot resolve $1"
-      return 1
-    }
-    case $backup/ in "$real"/*) return 0 ;; esac
+  if [ -L "$1" ]; then
+    real=$(CDPATH='' cd "$1" 2> /dev/null && pwd -P) || real=''
+  elif [ -e "$1" ]; then
+    up=${1%/*}
+    real=$(CDPATH='' cd "${up:-/}" 2> /dev/null && pwd -P) && real=${real%/}/${1##*/} || real=''
+  else
+    return 1
   fi
+  if [ -z "$real" ]; then
+    refuse "cannot resolve $1"
+    return 1
+  fi
+  case $backup/ in "$real"/*) return 0 ;; esac
   return 1
 }
 
