@@ -599,14 +599,14 @@ async function startCapture<R>(
     if (exitCode !== 0) throw new Error(`${INVALID}: capture exited ${String(exitCode)}`);
     // tcpdump counts packets: the port mode prints one line each, the destination mode frames them.
     const captured = Number(/^(\d+) packets? captured$/m.exec(stderr)?.[1]);
+    // The port mode's text stays verbatim; only the destination mode names its numbers.
+    const incomplete = (detail: string) =>
+      new Error(`${INVALID}: incomplete capture${recorder.framed ? `: ${detail}` : ''}`);
     const framed = recorder.framed?.() ?? lines;
     if (captured !== framed)
-      throw new Error(
-        `${INVALID}: incomplete capture: tcpdump captured ${String(captured)}, framed ${String(framed)}`,
-      );
+      throw incomplete(`tcpdump captured ${String(captured)}, framed ${String(framed)}`);
     const dropped = /^(\d+) packets? dropped by kernel$/m.exec(stderr)?.[1];
-    if (dropped !== '0')
-      throw new Error(`${INVALID}: incomplete capture: kernel dropped ${String(dropped)}`);
+    if (dropped !== '0') throw incomplete(`kernel dropped ${String(dropped)}`);
     return { tcpdumpPid, attachMs, ...recorder.result(), captured, exitCode, exited: 'ESRCH' };
   }
   let stopped: Promise<R & CaptureFacts> | undefined;

@@ -283,6 +283,17 @@ describe('a capture against fake sudo and tcpdump', { timeout: CAPTURE_CASE_MS }
     await expect(capture.stop()).rejects.toThrow(message);
   });
 
+  it.each(['dropped', 'extra'])(
+    'keeps the port mode error verbatim when tcpdump reports %s packets',
+    async (mode) => {
+      const capture = await fakeCapture(mode).started;
+
+      await expect(capture.stop()).rejects.toThrow(
+        new Error('Invalid egress capture: incomplete capture'),
+      );
+    },
+  );
+
   it.each([
     ['garbled', 'unparseable packet line "10:00:00 garbled"'],
     [
