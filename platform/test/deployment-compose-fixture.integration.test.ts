@@ -1,4 +1,15 @@
-import { copyFile, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import {
+  chmod,
+  copyFile,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readlink,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -6,6 +17,7 @@ import { parseEnv } from 'node:util';
 import { afterEach, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import {
+  composeEnvironment,
   requireDocumentServerImage,
   writeComposeConfiguration,
 } from './deployment-compose-fixture.ts';
@@ -306,4 +318,99 @@ it('passes the instance fonts directory to the platform at the identical read-on
     read_only: true,
     bind: { create_host_path: false },
   });
+});
+
+/** A repository root with the shipped example and a two-file deploy/ (one executable). */
+async function deploymentRoot() {
+  const repository = await mkdtemp(join(tmpdir(), 'dsh-team-compose-deployment-'));
+  directories.push(repository);
+  await copyFile(join(root, '.env.example'), join(repository, '.env.example'));
+  await mkdir(join(repository, 'deploy'));
+  await copyFile(join(root, 'deploy/compose.yml'), join(repository, 'deploy/compose.yml'));
+  await writeFile(join(repository, 'deploy/backup.sh'), 'backup stand-in\n');
+  await chmod(join(repository, 'deploy/backup.sh'), 0o755);
+  const base = {
+    repositoryRoot: repository,
+    directory: repository,
+    dataDir: join(repository, 'data'),
+    managedDir: join(repository, 'managed'),
+    port: 18_080,
+    userImage: 'sha256:user',
+    platformImage: 'sha256:platform',
+    dockerGid: 999,
+    runId: RUN,
+    project: 'dsh-team-test-project',
+    network: 'dsh-team-test-project_default',
+    overrides: [join(repository, 'observer.json')],
+    deploymentDirectory: join(repository, 'deployment'),
+  };
+  return { repository, deployment: base.deploymentDirectory, base };
+}
+const exists = (path: string) =>
+  lstat(path).then(
+    () => true,
+    () => false,
+  );
+
+it('points the argv into a deployment directory holding a 0600 .env and a byte copy of deploy/', async () => {
+  const { repository, deployment, base } = await deploymentRoot();
+  const fontsDir = join(repository, 'fonts');
+
+  const { compose } = await writeComposeConfiguration({
+    ...base,
+    documentServer: { image: 'sha256:platform', fontsDir },
+  });
+
+  const override = join(repository, 'compose.json');
+  expect(compose).toEqual([
+    'compose',
+    '--project-directory',
+    deployment,
+    '--env-file',
+    join(deployment, '.env'),
+    '--file',
+    join(deployment, 'deploy/compose.yml'),
+    '--file',
+    override,
+    '--file',
+    join(repository, 'observer.json'),
+    '--project-name',
+    'dsh-team-test-project',
+  ]);
+  expect((await stat(join(deployment, '.env'))).mode & 0o777).toBe(0o600);
+  expect(parseEnv(await readFile(join(deployment, '.env'), 'utf8')).PLATFORM_IMAGE).toBe(
+    'sha256:platform',
+  );
+  expect(await exists(join(repository, 'compose.env'))).toBe(false);
+  for (const [file, mode] of [
+    ['compose.yml', 0o644],
+    ['backup.sh', 0o755],
+  ] as const) {
+    const [copied, source] = [join(deployment, 'deploy', file), join(repository, 'deploy', file)];
+    expect(await readFile(copied)).toEqual(await readFile(source));
+    expect((await stat(copied)).mode & 0o777).toBe(mode);
+  }
+  expect(await exists(join(deployment, 'assets'))).toBe(false);
+  expect(composeEnvironment(compose)).toEqual({
+    COMPOSE_FILE: `${join(deployment, 'deploy/compose.yml')}:${override}:${join(repository, 'observer.json')}`,
+    COMPOSE_PROJECT_NAME: 'dsh-team-test-project',
+  });
+});
+
+it('links the repository fonts into a deployment directory for the real Document Server', async () => {
+  const { repository, deployment, base } = await deploymentRoot();
+
+  await writeComposeConfiguration(base);
+
+  expect((await lstat(join(deployment, 'assets/fonts'))).isSymbolicLink()).toBe(true);
+  expect(await readlink(join(deployment, 'assets/fonts'))).toBe(join(repository, 'assets/fonts'));
+});
+
+it('refuses to derive the compose environment from an argv without a file or a project', () => {
+  expect(() => composeEnvironment(['compose', '--project-name', 'p'])).toThrow(
+    'Compose argv names no file or project',
+  );
+  expect(() => composeEnvironment(['compose', '--file', 'a.yml'])).toThrow(
+    'Compose argv names no file or project',
+  );
 });

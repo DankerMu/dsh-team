@@ -39,6 +39,14 @@ export interface Deployment {
   observation: DeploymentObservation;
   /** Invocation-owned, nonsecret; only in memory, `compose.env` and both containers' environments. */
   documentServerJwt: string;
+  /** The real deployment directory, only when withDeployment's options ask for one. */
+  deploymentDirectory?: string;
+}
+
+/** Off by default: every existing case keeps its compose argv and `compose.env`. */
+export interface DeploymentOptions {
+  /** A real deployment directory below the private directory (tasks.md 32.2). */
+  readonly deploymentDirectory?: boolean;
 }
 
 /** Fixed names the delivered compose creates; all are admitted absent before any build. */
@@ -53,6 +61,7 @@ async function startDeployment(
   submitted: (observation: DeploymentObservation) => void,
   prepare?: (lifecycle: UserImageLifecycle, deployment: Deployment) => Promise<void>,
   setup?: DeploymentSetupEvidence,
+  options: DeploymentOptions = {},
 ): Promise<Deployment> {
   return deploymentSetupStep(setup, 'deployment-creation', async () => {
     await deploymentSetupStep(setup, 'fixed-name-admission', async () => {
@@ -109,6 +118,9 @@ async function startDeployment(
       const fontsDir = join(directory, 'document-server-fonts');
       await mkdir(fontsDir, { mode: 0o700 });
       const port = await unusedPort();
+      const deploymentDirectory = options.deploymentDirectory
+        ? join(directory, 'deployment')
+        : undefined;
       const configuration = {
         repositoryRoot: lifecycle.repositoryRoot,
         directory,
@@ -124,6 +136,7 @@ async function startDeployment(
         network,
         overrides: [observation.override],
         documentServer: { image: imageId, fontsDir },
+        ...(deploymentDirectory === undefined ? {} : { deploymentDirectory }),
       };
       const { base, compose, documentServerJwt } = await writeComposeConfiguration(configuration);
       // Before scenario preparation: a TLS proxy's `up` already reads the delivered file.
@@ -138,6 +151,7 @@ async function startDeployment(
         request: fetch,
         observation,
         documentServerJwt,
+        ...(deploymentDirectory === undefined ? {} : { deploymentDirectory }),
       };
     });
     if (prepare)
@@ -177,6 +191,7 @@ export async function withDeployment(
   run: (lifecycle: UserImageLifecycle, start: () => Promise<Deployment>) => Promise<void>,
   prepare?: (lifecycle: UserImageLifecycle, deployment: Deployment) => Promise<void>,
   setup?: DeploymentSetupEvidence,
+  options: DeploymentOptions = {},
 ): Promise<void> {
   const admit = () => {
     if (platform() !== 'linux' || arch() !== 'x64' || process.getuid?.() === 0)
@@ -211,6 +226,7 @@ export async function withDeployment(
                   },
                   prepare,
                   setup,
+                  options,
                 ),
               );
             } catch (error) {

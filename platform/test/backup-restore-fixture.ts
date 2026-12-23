@@ -1,0 +1,228 @@
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readdir, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { dockerProxyEnvironment } from '../../scripts/docker-proxy-environment.mjs';
+import { inspectAsync, record } from './container-start-docker-fixture.ts';
+import { waitForDeployment } from './deployment-account-fixture.ts';
+import { composeEnvironment } from './deployment-compose-fixture.ts';
+import type { Deployment } from './deployment-fixture.ts';
+import {
+  bindDeploymentObservation,
+  prepareDeploymentRestart,
+} from './deployment-observer-fixture.ts';
+import { DOCUMENT_SERVER, DOCUMENT_SERVER_NET } from './document-server-net-fixture.ts';
+import { DOCKER_CLI_PATH, isAbsentResource } from './docker-command.ts';
+import type { UserImageLifecycle } from './user-image-fixture.ts';
+
+// deploy/backup.sh and deploy/restore.sh against a real deployment (tasks.md 32.2, 32.3): the
+// scripts run as an operator would, in the deployment directory under /bin/dash, with real Docker
+// behind a PATH wrapper that only gates the platform's start for the deployment observer and can
+// fail one `docker stop`. Nothing here closes or bypasses the observer.
+
+/** Step lines for a failing run; never a secret, an environment value or file content. */
+export const step = (line: string) => process.stderr.write(`backup-restore ${line}\n`);
+
+// The platform stops within compose's 30s grace, the stand-in Document Server takes all 30s, the
+// instances theirs, then archives, `up` and up to 120s of health probes: 600s bounds one run
+// (32.2 cases budget it per script call) and keeps a hung script from outliving its case.
+const SCRIPT_MS = 600_000;
+// How long a gated call waits for the test before failing; the test answers within one inspect.
+const GATE_SECONDS = 120;
+const POLL_MS = 200;
+
+/** The Docker CLI the managed commands run, by absolute path, first in their PATH order. */
+function realDocker(): string {
+  const found = DOCKER_CLI_PATH.split(':')
+    .map((dir) => join(dir, 'docker'))
+    .find((path) => existsSync(path));
+  if (found === undefined) throw new Error('No docker CLI in the managed PATH');
+  return found;
+}
+
+/**
+ * POSIX sh: every call ends in `exec <real docker> "$@"`, so standard input and output, the exit
+ * status and signals are Docker's own (archives stream through it). Only a call that would start
+ * the platform (compose `up` other than `--no-start`, `start`, `restart`) first waits at a file
+ * gate, and a `stop` naming `failStop` exits 1 without calling Docker.
+ */
+function wrapper(real: string, gate: string, failStop: string | undefined): string {
+  const fail = failStop ? `case " $* " in ' stop '*' ${failStop} '*) exit 1 ;; esac\n` : '';
+  return `#!/bin/sh
+set -u
+${fail}starts=false
+case $1 in
+  compose) case " $* " in *' up '*) case " $* " in *' --no-start '*) ;; *) starts=true ;; esac ;; esac ;;
+  start | restart) starts=true ;;
+esac
+if $starts; then
+  : > '${gate}/'$$.wait
+  i=0
+  while [ ! -e '${gate}/'$$.go ]; do
+    i=$((i + 1))
+    [ "$i" -le ${String(GATE_SECONDS * 10)} ] || exit 1
+    sleep 0.1
+  done
+fi
+exec '${real}' "$@"
+`;
+}
+
+export interface ScriptResult {
+  status: number | null;
+  stdout: string;
+  stderr: string;
+}
+
+/** Where and how a script runs: the deployment directory, its compose argv (for COMPOSE_FILE
+ * and COMPOSE_PROJECT_NAME), the managed DOCKER_CONFIG and a private scratch directory. */
+interface ScriptTarget {
+  readonly cwd: string;
+  readonly compose: readonly string[];
+  readonly dockerConfig: string;
+  readonly scratch: string;
+}
+
+/**
+ * One script from the deployment directory's own deploy/, as `sh deploy/<script>.sh <args>`
+ * under /bin/dash. `gated` runs for each call that would start the platform before it is let go.
+ */
+async function runScript(
+  target: ScriptTarget,
+  script: 'backup' | 'restore',
+  args: readonly string[],
+  gated: () => Promise<void>,
+  failStop?: string,
+): Promise<ScriptResult> {
+  if (!existsSync('/bin/dash')) throw new Error('/bin/dash is missing');
+  const bin = await mkdtemp(join(target.scratch, 'script-bin-'));
+  const gate = join(bin, 'gate');
+  await mkdir(gate, { mode: 0o700 });
+  await writeFile(join(bin, 'docker'), wrapper(realDocker(), gate, failStop), { mode: 0o755 });
+  step(`${script} ${args.join(' ')}`);
+  // The managed commands' environment plus Compose's own file and project selection (macOS keeps
+  // sha256sum in /sbin); never DOCKER_HOST or DOCKER_CONTEXT, never the test's environment.
+  const child = spawn('/bin/dash', [`deploy/${script}.sh`, ...args], {
+    cwd: target.cwd,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: {
+      PATH: `${bin}:${DOCKER_CLI_PATH}:/usr/sbin:/sbin`,
+      DOCKER_CONFIG: target.dockerConfig,
+      ...dockerProxyEnvironment(),
+      ...composeEnvironment(target.compose),
+    },
+  });
+  let [stdout, stderr] = ['', ''];
+  child.stdout.setEncoding('utf8').on('data', (chunk: string) => (stdout += chunk));
+  child.stderr.setEncoding('utf8').on('data', (chunk: string) => (stderr += chunk));
+  const state = { done: false };
+  const timer = setTimeout(() => child.kill('SIGTERM'), SCRIPT_MS);
+  const closed = new Promise<number | null>((resolve) => {
+    child.on('close', (code) => {
+      state.done = true;
+      clearTimeout(timer);
+      resolve(code);
+    });
+  });
+  const released = new Set<string>();
+  while (!state.done) {
+    for (const name of await readdir(gate)) {
+      if (!name.endsWith('.wait') || released.has(name)) continue;
+      released.add(name);
+      await gated();
+      await writeFile(join(gate, name.replace(/\.wait$/, '.go')), '');
+    }
+    await delay(POLL_MS);
+  }
+  const status = await closed;
+  step(`${script} exited ${String(status)}`);
+  return { status, stdout, stderr };
+}
+
+/**
+ * runScript on an observed test:deploy deployment: at a gated start, a stopped platform first
+ * gets its observer generation reserved (prepareDeploymentRestart requires its clean exit);
+ * after the script, a restarted platform is bound to that generation and must become healthy.
+ */
+export async function runDeployScript(
+  lifecycle: UserImageLifecycle,
+  deployment: Deployment,
+  script: 'backup' | 'restore',
+  args: readonly string[],
+  failStop?: string,
+): Promise<ScriptResult> {
+  if (deployment.deploymentDirectory === undefined)
+    throw new Error('The deployment has no deployment directory');
+  const scratch = dirname(lifecycle.overlayDirectory);
+  const generation = { restarted: false };
+  const target = {
+    cwd: deployment.deploymentDirectory,
+    compose: deployment.compose,
+    dockerConfig: scratch,
+    scratch,
+  };
+  const result = await runScript(
+    target,
+    script,
+    args,
+    async () => {
+      const platform = await inspectAsync(lifecycle, 'dsh-team-platform');
+      if (record(platform.State).Running !== false) return;
+      step('gate: reserving the next platform generation');
+      await prepareDeploymentRestart(deployment.observation, lifecycle, String(platform.Id));
+      generation.restarted = true;
+    },
+    failStop,
+  );
+  if (generation.restarted) {
+    await bindDeploymentObservation(deployment.observation, lifecycle);
+    await waitForDeployment(deployment);
+  }
+  return result;
+}
+
+interface ContainerState {
+  id: string;
+  startedAt: string;
+  running: boolean;
+}
+/** The fixed containers, the employees' instances and the labels of their volumes. */
+export async function deploymentState(lifecycle: UserImageLifecycle, users: readonly string[]) {
+  const containers: Record<string, ContainerState | 'absent'> = {};
+  for (const name of [
+    'dsh-team-platform',
+    DOCUMENT_SERVER,
+    DOCUMENT_SERVER_NET,
+    ...users.map((id) => `dsh-team-u-${id}`),
+  ]) {
+    const result = await lifecycle.commandAsync(['container', 'inspect', name], 30_000);
+    if (isAbsentResource(result, 'container', name)) {
+      containers[name] = 'absent';
+      continue;
+    }
+    const found = await inspectAsync(lifecycle, name);
+    const state = record(found.State);
+    containers[name] = {
+      id: String(found.Id),
+      startedAt: String(state.StartedAt),
+      running: state.Running === true,
+    };
+  }
+  const volumes: Record<string, string> = {};
+  for (const id of users)
+    for (const name of [`dsh-team-home-${id}`, `dsh-team-work-${id}`]) {
+      const args = ['volume', 'inspect', '--format', '{{index .Labels "dsh-team.user"}}', name];
+      const result = await lifecycle.commandAsync(args, 30_000);
+      volumes[name] = result.status === 0 ? result.stdout.trim() : 'absent';
+    }
+  return { containers, volumes };
+}
+
+/** No helper container of either script outlives its run (`--rm`). */
+export async function helperContainers(lifecycle: UserImageLifecycle): Promise<string> {
+  const args = ['ps', '--all', '--filter', 'name=dsh-team-backup-', '--format', '{{.Names}}'];
+  const result = await lifecycle.commandAsync(args, 30_000);
+  if (result.status !== 0) throw new Error('Helper container inventory failed');
+  return result.stdout.trim();
+}
