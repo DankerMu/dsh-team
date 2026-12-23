@@ -39,6 +39,7 @@
     "test:docker": "node scripts/verify-browser-runtime.mjs docker",
     "verify:docker": "node scripts/trusted-docker-run.mjs",
     "lane:vps": "node scripts/vps-lane.mjs run",
+    "lane:vps:offline": "node scripts/vps-lane.mjs offline",
     "lane:vps:post": "node scripts/vps-lane.mjs post",
     "offline:pack": "node scripts/offline-pack.mjs",
     "test:deploy": "vitest run --project docker platform/test/deployment.docker.test.ts platform/test/deployment-document-server.docker.test.ts",

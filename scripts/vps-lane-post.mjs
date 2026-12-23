@@ -61,6 +61,11 @@ function checkedSummary(label) {
   if (!existsSync(join(directory, 'summary.json')))
     throw new LaneRefusal(`no lane summary for label ${label}`);
   const summary = readSummary(directory);
+  // An offline run's evidence is pasted by hand; it never becomes a dsh-team/docker status.
+  if (summary.kind === 'offline')
+    throw new LaneRefusal(
+      `label ${label} is an offline run; paste its summary.txt by hand, it is never posted`,
+    );
   const failures = laneFailures(summary);
   if (failures.length)
     throw new LaneRefusal(`lane summary is not a full pass: ${failures.join(', ')}`);

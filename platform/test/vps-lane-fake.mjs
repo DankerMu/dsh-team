@@ -187,14 +187,41 @@ function hang(step) {
   setTimeout(() => undefined, seconds * 1000);
 }
 
+/**
+ * The offline step, `exec node scripts/verify-browser-runtime.mjs offline <reporter options>`:
+ * records its argv and package variable, prints the model key it was given, and writes
+ * `scenario.offlineReport` (vitest JSON reporter shape; a string is written as is) to the
+ * `--outputFile.json` path; no report when absent.
+ */
+function offlineStep() {
+  const { DSH_TEAM_OFFLINE_PACKAGES: packages, DMXAPI_KEY: key } = process.env;
+  save('offline-run.json', { args, packages, cwd: process.cwd() });
+  out(`model key ${String(key)}\n`);
+  const report = scenario.offlineReport;
+  const output = args.find((value) => value.startsWith('--outputFile.json='))?.slice(18);
+  if (report === undefined || output === undefined) return;
+  const results = (rows) =>
+    rows.map(({ file, statuses }) => ({
+      name: join(process.cwd(), file),
+      status: statuses.includes('failed') ? 'failed' : 'passed',
+      assertionResults: statuses.map((status) => ({ status, title: status })),
+    }));
+  const text =
+    typeof report === 'string' ? report : JSON.stringify({ testResults: results(report) });
+  writeFileSync(join(process.cwd(), output), text);
+}
+
+const JOURNALS = { 'test:deploy': 'deployTargets', 'test:offline': 'offlineTargets' };
+
 function pnpm() {
   if (args[0] === '--silent' && args[1] === 'verify:docker') return custody();
-  const step = args[0] === 'install' ? 'install' : args[0];
+  const step = args[0] === 'exec' ? `test:${args[3]}` : args[0];
   const journal = process.env.DSH_TEAM_CI_RESOURCE_JOURNAL;
-  if (step === 'test:deploy' && journal)
-    for (const target of scenario.deployTargets ?? [])
+  if (JOURNALS[step] && journal)
+    for (const target of scenario[JOURNALS[step]] ?? [])
       appendFileSync(journal, `${JSON.stringify({ runId: 'd', target })}\n`);
   save(`pnpm-${step.replace(':', '-')}-env.json`, Object.keys(process.env).sort());
+  if (step === 'test:offline') offlineStep();
   out(scenario.output?.[step] ?? `${step} done\n`);
   process.stderr.write(scenario.errput?.[step] ?? '');
   process.exitCode = scenario.exits?.[step] ?? 0;

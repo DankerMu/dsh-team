@@ -86,6 +86,12 @@ export interface Scenario {
   hang?: Record<string, number>;
   /** A role whose build blocks, and `linger` seconds it outlasts SIGTERM (vps-lane-fake.mjs). */
   buildHold?: { role: string; linger: number };
+  /** The offline step's resource journal entries; no journal when absent or empty. */
+  offlineTargets?: { kind: string; name: string }[];
+  /** The offline step's report: per file its test statuses; a string is written as is. */
+  offlineReport?: { file: string; statuses: string[] }[] | string;
+  /** The fake packer's answers (vps-lane-offline-fake.mjs). */
+  pack?: { fail?: string; hold?: string; holdMs?: number };
 }
 
 export interface LaneOptions {
@@ -389,6 +395,11 @@ if [ -f "${state}/scp-delay" ]; then read -r s < "${state}/scp-delay"; rm "${sta
 [ -f "${state}/scp-hang" ] && exec sleep 600 < /dev/null > /dev/null 2>&1
 cp "\${files[@]}" "\${dest#giap-vps:}" || exit 1
 if [ -f "${state}/scp-tamper" ]; then printf x >> "\${dest#giap-vps:}/$(cat "${state}/scp-tamper")"; fi
+# scp-swap <name> <file>: the copied <name> becomes <file>, and its hashes.json digest follows it.
+if [ -f "${state}/scp-swap" ]; then
+  read -r name file < "${state}/scp-swap"; d=\${dest#giap-vps:}; cp "$file" "$d/$name" || exit 1
+  sum=$(sha256sum < "$d/$name") && sed -E "s/(\\"$name\\":\\")[0-9a-f]{64}/\\1\${sum%% *}/" "$d/hashes.json" > "$d/h" && mv "$d/h" "$d/hashes.json"
+fi
 touch "${state}/uploaded"
 `;
   // Records every tar call, local or remote, then runs the system tar.
@@ -425,7 +436,7 @@ export interface Lane {
   calls: () => { tool: string; args: string[] }[];
   /** Runs a root node script, under `umask` when given, sending `interrupts` in order. */
   lane: (
-    script: 'lane:vps' | 'lane:vps:post' | 'offline:pack',
+    script: 'lane:vps' | 'lane:vps:offline' | 'lane:vps:post' | 'offline:pack',
     args: string[],
     umask?: string,
     interrupts?: Interrupt[],

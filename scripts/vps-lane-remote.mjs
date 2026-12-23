@@ -1,8 +1,8 @@
 // Remote half of the parent-side VPS lane (`pnpm lane:vps`, scripts/vps-lane.mjs). The lane
 // uploads this file and the helpers it imports into its private
 // staging directory <R> and runs it with the pinned toolchain Node. It observes the host read-only
-// and never removes, stops or cancels anything; proxy fields are loaded here, never printed or
-// put in argv, and redacted from every step log.
+// and never removes, stops or cancels anything; proxy fields and the offline step's model key are
+// loaded here, never printed or put in argv, and redacted from every step log.
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
@@ -14,11 +14,13 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { delimiter, join, relative } from 'node:path';
 import { pipeline } from 'node:stream/promises';
+import { parseEnv } from 'node:util';
 import { canonicalImageReference, isAbsentResource } from './docker-absence.mjs';
 import { hostProxyEnvironment } from './docker-proxy-environment.mjs';
 import { capturePrivateOutput, proxyOutputSecrets } from './trusted-docker-output.mjs';
@@ -28,15 +30,35 @@ const STEPS = {
   install: ['install', '--frozen-lockfile'],
   build: ['build'],
   'test:deploy': ['test:deploy'],
+  // The whole `offline` vitest project, its browser role image qualified as for test:docker; the
+  // JSON report lands in <R>, beside source/, and never leaves the host.
+  'test:offline': [
+    'exec',
+    'node',
+    'scripts/verify-browser-runtime.mjs',
+    'offline',
+    '--reporter=default',
+    '--reporter=json',
+    '--outputFile.json=../test-offline-report.json',
+  ],
 };
+// The host's trusted model key file (baseline D16), read only for the offline step.
+const MODEL_ENV = '.config/dsh-team/env';
 const INVENTORY = ['containers', 'volumes', 'networks', 'images', 'labelledImages', 'activeUnits'];
 const SHA = /^[a-f0-9]{40}$/;
 export const INVOCATION = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const UNIT = /^dsh-team-lane-[a-z0-9-]{1,80}$/;
+const SHA12 = /^[a-f0-9]{12}$/;
 const OUTPUT_LIMIT = 64 * 1024 * 1024;
 
-/** RuntimeMaxSec of the unit running `names`: test:deploy ran 462-474 s on the host. */
-export const unitBound = (names) => (names.includes('test:deploy') ? 3600 : 1800);
+/**
+ * RuntimeMaxSec of the unit running `names`: test:deploy ran 462-474 s on the host; test:offline's
+ * 7200 s is a starting point without measurements (tasks.md 29.1).
+ */
+export function unitBound(names) {
+  if (names.includes('test:offline')) return 7200;
+  return names.includes('test:deploy') ? 3600 : 1800;
+}
 
 /** POSIX single-quote quoting for one shell word. */
 export function shellQuote(value) {
@@ -191,6 +213,45 @@ async function prepareLayout(root, role) {
   return { layout, manifestDigest: descriptor.digest, configId };
 }
 
+/**
+ * Unpacks each offline package lane.json names into packages/<sha12>/, where the package's own
+ * `deploy/import.sh --verify-only` must accept it; writes packages.json (directories only) and
+ * returns each package's manifest.sha256 digest for the lane to compare with its own.
+ */
+async function unpackPackages(root, packages, hashes, head) {
+  const valid = (sha12) => sha12 === null || SHA12.test(sha12 ?? '');
+  if (packages.new !== head.slice(0, 12) || !valid(packages.old) || packages.old === packages.new)
+    fail('lane.json names invalid packages');
+  const directories = {};
+  const reported = {};
+  for (const role of ['new', 'old']) {
+    const sha12 = packages[role];
+    [directories[role], reported[role]] = [null, null];
+    if (sha12 === null) continue;
+    const archive = `package-${sha12}.tar`;
+    if (!Object.hasOwn(hashes, archive)) fail(`hashes.json lacks ${archive}`);
+    const directory = join(root, 'packages', sha12);
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    command('tar', ['-xf', join(root, archive), '-C', directory]);
+    const verify = spawnSync('sh', ['deploy/import.sh', '--verify-only', '.'], {
+      cwd: directory,
+      encoding: 'utf8',
+      timeout: 600_000,
+    });
+    if (verify.status !== 0)
+      fail(
+        `package ${sha12} failed its own deploy/import.sh --verify-only: ${(verify.stderr ?? '').trim().slice(-300)}`,
+      );
+    directories[role] = directory;
+    reported[role] = await sha256File(join(directory, 'manifest.sha256'));
+  }
+  writeFileSync(join(root, 'packages.json'), JSON.stringify(directories), {
+    mode: 0o600,
+    flag: 'wx',
+  });
+  return reported;
+}
+
 async function prepare(root, head) {
   // The before snapshot comes first: a host with owned leftovers is refused before any unpack.
   const before = observe([]);
@@ -202,7 +263,8 @@ async function prepare(root, head) {
   const hashes = readJson(join(root, 'hashes.json'));
   for (const [name, digest] of Object.entries(hashes))
     if ((await sha256File(join(root, name))) !== digest) fail(`hash mismatch: ${name}`);
-  if (toolchain(root).lane.head !== head) fail('lane.json names another head');
+  const { lane } = toolchain(root);
+  if (lane.head !== head) fail('lane.json names another head');
   const source = join(root, 'source');
   command('git', ['clone', '-q', join(root, 'source.bundle'), source]);
   command('git', ['-C', source, 'checkout', '-q', head]);
@@ -211,7 +273,10 @@ async function prepare(root, head) {
   const roles = {};
   for (const role of ROLES) roles[role] = await prepareLayout(root, role);
   writeFileSync(join(root, 'images.json'), JSON.stringify({ roles }), { mode: 0o600, flag: 'wx' });
-  process.stdout.write(`${JSON.stringify({ verified: true, roles })}\n`);
+  const offline = lane.packages && {
+    packages: await unpackPackages(root, lane.packages, hashes, head),
+  };
+  process.stdout.write(`${JSON.stringify({ verified: true, roles, ...offline })}\n`);
 }
 
 function registeredTargets(journals) {
@@ -297,13 +362,10 @@ export function ownedInventory(run) {
   };
 }
 
-function fence(root, invocation) {
+/** The after snapshot over `journals`, printed with the before one and the failed fields. */
+function fence(root, journals) {
   const before = readJson(join(root, 'host-before.json'));
-  const custody = join(homedir(), '.local/share/dsh-team/docker-verification', invocation);
-  const after = observe([
-    { path: join(custody, 'resources.jsonl'), required: true },
-    { path: join(root, 'test-deploy-resources.jsonl'), required: false },
-  ]);
+  const after = observe(journals);
   writeFileSync(join(root, 'host-after.json'), JSON.stringify(after), { mode: 0o600 });
   process.stdout.write(
     `${JSON.stringify({ before, after, failed: fenceFailures(before, after) })}\n`,
@@ -324,6 +386,74 @@ async function runStep(pnpm, args, options, path, secrets) {
   return result;
 }
 
+/** The model key from the host's env file, parsed without touching process.env; never echoed. */
+function modelKey() {
+  let text;
+  try {
+    text = readFileSync(join(homedir(), MODEL_ENV), 'utf8');
+  } catch {
+    return { reason: `~/${MODEL_ENV} unreadable` };
+  }
+  const key = parseEnv(text).DMXAPI_KEY;
+  return key?.trim() ? { key } : { reason: `DMXAPI_KEY missing or empty in ~/${MODEL_ENV}` };
+}
+
+/**
+ * Each report file's `{file, passed, failed, skipped}`, file relative to source/ and sorted, into
+ * test-offline-counts.json; nothing when the report is missing or not vitest's JSON shape.
+ */
+function writeCounts(root) {
+  let results;
+  try {
+    results = readJson(join(root, 'test-offline-report.json')).testResults;
+  } catch {
+    return;
+  }
+  if (!Array.isArray(results)) return;
+  // vitest names each file by its resolved path; the staging root may be reached by a link.
+  const real = (path) => {
+    try {
+      return realpathSync(path);
+    } catch {
+      return path;
+    }
+  };
+  const source = real(join(root, 'source'));
+  const rows = [];
+  for (const result of results) {
+    const statuses = result?.assertionResults;
+    if (typeof result?.name !== 'string' || !Array.isArray(statuses)) return;
+    const count = (...names) => statuses.filter((test) => names.includes(test?.status)).length;
+    rows.push({
+      file: relative(source, real(result.name)),
+      passed: count('passed'),
+      failed: count('failed'),
+      skipped: count('skipped', 'pending', 'todo'),
+    });
+  }
+  rows.sort((a, b) => (a.file < b.file ? -1 : Number(a.file > b.file)));
+  writeFileSync(join(root, 'test-offline-counts.json'), JSON.stringify(rows), { mode: 0o600 });
+}
+
+/** The offline step: the model key and package paths join its environment only; never vitest
+ * without the key. */
+async function offlineStep(root, pnpm, options, log, secrets) {
+  const model = modelKey();
+  if (!model.key) {
+    writeFileSync(log, `${model.reason}; vitest not started\n`, { mode: 0o600 });
+    return { status: null, signal: null, reason: model.reason };
+  }
+  const env = {
+    ...options.env,
+    DSH_TEAM_OFFLINE_PACKAGES: join(root, 'packages.json'),
+    DMXAPI_KEY: model.key,
+  };
+  const args = STEPS['test:offline'];
+  const result = await runStep(pnpm, args, { ...options, env }, log, [...secrets, model.key]);
+  writeCounts(root);
+  return result;
+}
+
 /** Runs inside the systemd user unit; records one steps.jsonl row per step. */
 async function steps(root, names) {
   const { pnpm } = toolchain(root);
@@ -341,10 +471,15 @@ async function steps(root, names) {
       env: { ...environment, DSH_TEAM_CI_RESOURCE_JOURNAL: join(root, `${file}-resources.jsonl`) },
     };
     const log = join(root, `${file}.log`);
-    const result = await runStep(pnpm, STEPS[step], options, log, proxyOutputSecrets(proxy));
+    const secrets = proxyOutputSecrets(proxy);
+    const result =
+      step === 'test:offline'
+        ? await offlineStep(root, pnpm, options, log, secrets)
+        : await runStep(pnpm, STEPS[step], options, log, secrets);
     const seconds = Math.round((Date.now() - started) / 1000);
     const end = stopped ? { status: null, signal: 'SIGTERM' } : result;
     const row = { step, exit: end.status, signal: end.signal, seconds };
+    if (result.reason) row.reason = result.reason;
     appendFileSync(join(root, 'steps.jsonl'), `${JSON.stringify(row)}\n`, { mode: 0o600 });
     if (end.status !== 0) return;
   }
@@ -446,7 +581,15 @@ const known = (names) =>
 const OPERATIONS = {
   prepare: (root, [sha]) => prepare(root, head(sha)),
   launch: (root, [sha]) => launch(root, head(sha)),
-  fence: (root, [id]) => fence(root, invocation(id)),
+  fence: (root, [id]) => {
+    const custody = join(homedir(), '.local/share/dsh-team/docker-verification', invocation(id));
+    return fence(root, [
+      { path: join(custody, 'resources.jsonl'), required: true },
+      { path: join(root, 'test-deploy-resources.jsonl'), required: false },
+    ]);
+  },
+  'fence-offline': (root) =>
+    fence(root, [{ path: join(root, 'test-offline-resources.jsonl'), required: true }]),
   'custody-status': (root, [id]) => custody(root, 'status', invocation(id)),
   'custody-logs': (root, [id]) => custody(root, 'logs', invocation(id)),
   steps: (root, [sha, ...names]) => head(sha) && steps(root, known(names)),

@@ -18,6 +18,14 @@ const LISTED = 10;
 const gib = (bytes) => `${(bytes / GIB).toFixed(1)} GiB`;
 export const SCP_ATTEMPTS = 3;
 
+/** The last line of a command's output, at most 300 characters; '' when there is none. */
+export const tail = (text) =>
+  String(text ?? '')
+    .trim()
+    .split('\n')
+    .at(-1)
+    ?.slice(-300) ?? '';
+
 /** A refusal or stop the lane reports as one line; it never carries secret values. */
 export class LaneRefusal extends Error {
   /** @param {string} message @param {number} [code] */
@@ -172,25 +180,35 @@ export function runtimeEvidence(summary, note, eol) {
   ].join(eol);
 }
 
+/** The summary.txt lines both kinds of run share: its identity, state and step exits. */
+export const runLines = (summary) => [
+  `label ${summary.label} head ${summary.head} branch ${summary.branch}`,
+  `state ${summary.state}${summary.failure ? ` (failed at ${summary.failure.step}: ${summary.failure.reason})` : ''}`,
+  `steps ${(summary.steps ?? []).map((row) => `${row.step}=${row.signal ?? String(row.exit)}`).join(' ') || 'none'}`,
+];
+
+/** The summary.txt fence line, then the criteria and the verdict both kinds of run end with. */
+export const verdictLines = (fence, failed) => [
+  fence
+    ? `fence registered targets ${String(fence.after?.registeredTargets)}, failed fields: ${fenceFailures(fence.before, fence.after).join(', ') || 'none'}`
+    : 'fence not observed',
+  `criteria failed: ${failed.join(', ') || 'none'}`,
+  `verdict ${failed.length === 0 ? 'PASS' : 'NOT A PASS'}`,
+  '',
+];
+
 /** Human-readable companion of summary.json. */
 export function summaryText(summary) {
   const { custody, deploy, fence } = summary;
   const failed = summary.failed ?? laneFailures(summary);
   return [
-    `label ${summary.label} head ${summary.head} branch ${summary.branch}`,
-    `state ${summary.state}${summary.failure ? ` (failed at ${summary.failure.step}: ${summary.failure.reason})` : ''}`,
-    `steps ${(summary.steps ?? []).map((row) => `${row.step}=${row.signal ?? String(row.exit)}`).join(' ') || 'none'}`,
+    ...runLines(summary),
     custody
       ? `custody ${custody.invocation} state ${custody.state} head ${String(custody.head)} cleanup ${String(custody.cleanup)} stdout sha256 ${String(custody.stdoutSha256)} (status ${String(custody.statusStdoutSha256)}); ${counts(custody.tests)}`
       : 'custody not started',
     deploy
       ? `test:deploy exit ${String(deploy.exit)}; ${counts(deploy.tests)}`
       : 'test:deploy not run',
-    fence
-      ? `fence registered targets ${String(fence.after?.registeredTargets)}, failed fields: ${fenceFailures(fence.before, fence.after).join(', ') || 'none'}`
-      : 'fence not observed',
-    `criteria failed: ${failed.join(', ') || 'none'}`,
-    `verdict ${failed.length === 0 ? 'PASS' : 'NOT A PASS'}`,
-    '',
+    ...verdictLines(fence, failed),
   ].join('\n');
 }
