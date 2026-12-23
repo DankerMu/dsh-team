@@ -240,7 +240,7 @@ async function unpackPackages(root, packages, hashes, head) {
     });
     if (verify.status !== 0)
       fail(
-        `package ${sha12} failed its own deploy/import.sh --verify-only: ${(verify.stderr ?? '').trim().slice(-300)}`,
+        `package ${directory} failed its own deploy/import.sh --verify-only: ${(verify.stderr ?? '').trim().slice(-300)}`,
       );
     directories[role] = directory;
     reported[role] = await sha256File(join(directory, 'manifest.sha256'));
@@ -386,11 +386,11 @@ async function runStep(pnpm, args, options, path, secrets) {
   return result;
 }
 
-/** The model key from the host's env file, parsed without touching process.env; never echoed. */
-function modelKey() {
+/** The model key from `home`'s env file, parsed without touching process.env; never echoed. */
+export function modelKey(home = homedir()) {
   let text;
   try {
-    text = readFileSync(join(homedir(), MODEL_ENV), 'utf8');
+    text = readFileSync(join(home, MODEL_ENV), 'utf8');
   } catch {
     return { reason: `~/${MODEL_ENV} unreadable` };
   }
@@ -402,7 +402,7 @@ function modelKey() {
  * Each report file's `{file, passed, failed, skipped}`, file relative to source/ and sorted, into
  * test-offline-counts.json; nothing when the report is missing or not vitest's JSON shape.
  */
-function writeCounts(root) {
+export function writeCounts(root) {
   let results;
   try {
     results = readJson(join(root, 'test-offline-report.json')).testResults;

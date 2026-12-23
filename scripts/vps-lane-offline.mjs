@@ -64,7 +64,7 @@ export function admitOffline(root, { sha, old }) {
 }
 
 /** `node scripts/offline-pack.mjs <sha>` in `root`; never killed: a signal waits for its exit. */
-function pack(root, sha, signal) {
+function pack(root, sha) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, ['scripts/offline-pack.mjs', sha], {
       cwd: root,
@@ -78,13 +78,7 @@ function pack(root, sha, signal) {
     child.once('close', (code, ended) => {
       if (code === 0) return resolve();
       const reason = tail(stderr) || (ended ? `signal ${ended}` : `exit ${String(code)}`);
-      const failure = new LaneRefusal(`offline-pack ${sha} failed: ${reason}`);
-      // An interrupted run names what the packer may leave; the lane removes none of it.
-      const sha12 = sha.slice(0, 12);
-      const work = join(root, '.run', 'offline-pack', `dsh-team-${sha12}.work`);
-      if (signal.aborted)
-        failure.leftover = `; offline-pack ${sha} did not finish: the lane removes neither ${work} nor a dsh-team-platform:${sha12} or dsh-team-user:${sha12} tag it may have left`;
-      return reject(failure);
+      return reject(new LaneRefusal(`offline-pack ${sha} failed: ${reason}`));
     });
   });
 }
@@ -103,7 +97,7 @@ export async function preparePackages(root, { sha, old }, signal) {
     const sha12 = commit.slice(0, 12);
     const directory = join(root, '.run', 'offline-pack', `dsh-team-${sha12}`);
     const reused = existsSync(directory);
-    if (!reused) await pack(root, commit, signal);
+    if (!reused) await pack(root, commit);
     else if (
       spawnSync('sh', ['deploy/import.sh', '--verify-only', '.'], {
         cwd: directory,
@@ -118,6 +112,22 @@ export async function preparePackages(root, { sha, old }, signal) {
   }
   signal.throwIfAborted();
   return packages;
+}
+
+/**
+ * For an interrupted run, what an unfinished packer left: each commit whose `.work` directory
+ * exists, with the package tags it may have built. The lane removes none of it.
+ */
+export function packLeftovers(root, { sha, old }) {
+  return [old, sha]
+    .filter((commit) => commit !== null)
+    .map((commit) => {
+      const sha12 = commit.slice(0, 12);
+      const work = join(root, '.run', 'offline-pack', `dsh-team-${sha12}.work`);
+      if (!existsSync(work)) return '';
+      return `; offline-pack ${commit} did not finish: the lane removes neither ${work} nor a dsh-team-platform:${sha12} or dsh-team-user:${sha12} tag it may have left`;
+    })
+    .join('');
 }
 
 /** lane.json's `packages`: each package's sha12, null for no old one. */

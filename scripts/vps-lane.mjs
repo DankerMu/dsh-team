@@ -36,6 +36,7 @@ import {
   packageNames,
   packageRecords,
   packageTars,
+  packLeftovers,
   preparedPackages,
   preparePackages,
 } from './vps-lane-offline.mjs';
@@ -731,16 +732,16 @@ function complete(lane) {
 }
 
 /**
- * The refusal for an interrupted run, exit 128 plus the signal number, and its failure record; it
- * names what an interrupted packer may have left (`error.leftover`).
+ * The refusal for an interrupted run, exit 128 plus the signal number, and its failure record;
+ * before upload, an offline run names what an unfinished packer left.
  */
-function interruptedRun(lane, error) {
+function interruptedRun(lane) {
   const signal = interrupt.reason;
   const what = lane.remoteStarted
     ? `after the remote start; summary marked failed, nothing remote stopped (staging ${lane.remoteRoot})`
     : `before upload; this run's images and build directory removed, label ${lane.label} is free`;
   const refusal = new LaneRefusal(
-    `interrupted by ${signal} ${what}${error?.leftover ?? ''}`,
+    `interrupted by ${signal} ${what}${lane.offline && !lane.remoteStarted ? packLeftovers(lane.root, lane.offline) : ''}`,
     128 + constants.signals[signal],
   );
   const reason = `${signal}; remote units and custody keep running`;
@@ -765,7 +766,7 @@ async function runLane(args, kind) {
     return complete(lane);
   } catch (error) {
     // A signal decides, whatever failed after it: a child it stopped, or the abort itself.
-    const fault = (await interrupted()) ? interruptedRun(lane, error) : error;
+    const fault = (await interrupted()) ? interruptedRun(lane) : error;
     if (!lane.remoteStarted) {
       rmSync(lane.dir, { recursive: true, force: true });
       throw fault;
