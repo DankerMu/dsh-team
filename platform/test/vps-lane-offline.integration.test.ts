@@ -1,10 +1,19 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
-import { appendFile, mkdir, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { expect, it } from 'vitest';
+import {
+  admitOffline,
+  offlineArguments,
+  offlineCounts,
+  offlineFailures,
+} from '../../scripts/vps-lane-offline.mjs';
 import { stepReason } from '../../scripts/vps-lane-record.mjs';
+import { modelKey, writeCounts } from '../../scripts/vps-lane-remote.mjs';
 import { PACK_FAILURE, writePackage } from './vps-lane-offline-fake.mjs';
 import {
   MODEL_ENV,
@@ -23,15 +32,20 @@ import {
   NODE_PIN,
   OTHER,
   expectNoRemoteMutation,
+  passed,
   pnpmCalls,
   post,
+  run,
   sshCommands,
+  summary,
   tools,
 } from './vps-lane-fixture.ts';
 import type { LaneOptions, Scenario } from './vps-lane-fixture.ts';
 
 const fixture = useOfflineLanes();
 const PACKER = 'scripts/offline-pack.mjs';
+// A second offline test file, sorting before OFFLINE_TEST.
+const CAPACITY_TEST = 'platform/test/capacity.offline.test.ts';
 // The existing lane's uploads, in its order (scripts/README.md § Parent-side VPS lane, step 3).
 const UPLOADS = [
   'source.bundle',
@@ -89,34 +103,66 @@ const listedPaths = (directory: string) =>
     .filter(Boolean)
     .map((line) => line.slice(66));
 
+/** The exit code a refusal carries; undefined when `call` does not throw. */
+function refusalCode(call: () => unknown) {
+  try {
+    call();
+  } catch (error) {
+    return (error as { code?: number }).code;
+  }
+  return undefined;
+}
+
 interface Refusal {
   args: string[];
   message: string;
   status: number;
 }
 
-it.each<[string, (lane: OfflineLane) => Promise<Refusal> | Refusal, LaneOptions?]>([
-  ['three arguments', (l) => ({ args: ['x', '-', l.sha], message: OFFLINE_USAGE, status: 2 }), {}],
-  [
-    'five arguments',
-    (l) => ({ args: ['x', '-', l.sha, 'main', 'more'], message: OFFLINE_USAGE, status: 2 }),
-  ],
-  [
-    'a label outside the grammar',
-    (l) => ({ args: ['../x', '-', l.sha, 'main'], message: OFFLINE_USAGE, status: 2 }),
-  ],
-  [
-    'a new sha that is not 40 lowercase hex',
-    (l) => ({ args: ['x', '-', l.sha.slice(0, 7), 'main'], message: OFFLINE_USAGE, status: 2 }),
-  ],
+it.each([
+  ['three arguments', ['x', '-', 'a'.repeat(40)]],
+  ['five arguments', ['x', '-', 'a'.repeat(40), 'main', 'more']],
+  ['a label outside the grammar', ['../x', '-', 'a'.repeat(40), 'main']],
+  ['a new sha that is not 40 lowercase hex', ['x', '-', 'abcdef1', 'main']],
   [
     'an old sha that is neither - nor 40 lowercase hex',
-    (l) => ({ args: ['x', l.old.toUpperCase(), l.sha, 'main'], message: OFFLINE_USAGE, status: 2 }),
+    ['x', 'A'.repeat(40), 'a'.repeat(40), 'main'],
   ],
-  [
-    'a branch named like an option',
-    (l) => ({ args: ['x', '-', l.sha, '-main'], message: OFFLINE_USAGE, status: 2 }),
-  ],
+  ['a branch named like an option', ['x', '-', 'a'.repeat(40), '-main']],
+  ['an empty branch', ['x', '-', 'a'.repeat(40), '']],
+])('reads %s as the usage refusal, exit 2', (_name, args) => {
+  expect(() => offlineArguments(args)).toThrow(OFFLINE_USAGE);
+  expect(refusalCode(() => offlineArguments(args))).toBe(2);
+});
+
+it('reads the old sha - as no old package', () => {
+  expect(offlineArguments(['x', '-', 'a'.repeat(40), 'main'])).toEqual({
+    label: 'x',
+    sha: 'a'.repeat(40),
+    branch: 'main',
+    old: null,
+  });
+});
+
+it(
+  'refuses an old sha sharing only the first 12 digits of the new one, exit 1',
+  async () => {
+    const lane = await fixture();
+    const old = `${lane.sha.slice(0, 12)}${'0'.repeat(28)}`;
+
+    const refuse = () => {
+      admitOffline(lane.repo, { sha: lane.sha, old });
+    };
+
+    expect(refuse).toThrow(`old and new packages would share dsh-team-${lane.sha.slice(0, 12)}`);
+    expect(refusalCode(refuse)).toBe(1);
+  },
+  CASE_MS,
+);
+
+// One process-level case per refusal stage: no pack, no remote call, no run directory.
+it.each<[string, (lane: OfflineLane) => Promise<Refusal> | Refusal, LaneOptions?]>([
+  ['a grammar error', (l) => ({ args: ['x', '-', l.sha], message: OFFLINE_USAGE, status: 2 }), {}],
   [
     'an old sha that is no commit',
     (l) => ({
@@ -129,14 +175,6 @@ it.each<[string, (lane: OfflineLane) => Promise<Refusal> | Refusal, LaneOptions?
     'an old sha equal to the new one',
     (l) => ({
       args: ['x', l.sha, l.sha, 'main'],
-      message: `old and new packages would share dsh-team-${l.sha.slice(0, 12)}`,
-      status: 1,
-    }),
-  ],
-  [
-    'an old sha sharing the first 12 digits of the new one',
-    (l) => ({
-      args: ['x', `${l.sha.slice(0, 12)}${'0'.repeat(28)}`, l.sha, 'main'],
       message: `old and new packages would share dsh-team-${l.sha.slice(0, 12)}`,
       status: 1,
     }),
@@ -206,9 +244,54 @@ it(
 );
 
 it(
+  'leaves a plain lane:vps run as it was: uploads, lane.json, summary, environments and fence',
+  async () => {
+    const lane = await fixture();
+    await lane.scenario((scenario) => {
+      scenario.statuses = [{ head: lane.sha, state: 'running' }, passed(lane.sha)];
+    });
+
+    const result = await run(lane, 'plain', lane.sha);
+
+    expect(result.stderr).toBe('');
+    expect(result.status).toBe(0);
+    expect(tools(lane, 'scp').map((call) => call.args.slice(SCP_FILES, -1))).toEqual([
+      [...UPLOADS, 'hashes.json'],
+    ]);
+    const recorded = summary(lane, 'plain');
+    const root = recorded.remoteRoot;
+    const laneJson = JSON.parse(readFileSync(join(root, 'lane.json'), 'utf8')) as object;
+    expect(Object.keys(laneJson)).toEqual(['head', 'label', 'toolchain']);
+    const hashes = JSON.parse(readFileSync(join(root, 'hashes.json'), 'utf8')) as object;
+    expect(Object.keys(hashes)).toEqual(UPLOADS);
+    for (const key of ['kind', 'old', 'packages', 'offline'])
+      expect(recorded).not.toHaveProperty(key);
+    for (const step of ['install', 'build', 'test-deploy']) {
+      expect(envNames(lane, step)).not.toContain('DMXAPI_KEY');
+      expect(envNames(lane, step)).not.toContain('DSH_TEAM_OFFLINE_PACKAGES');
+    }
+    const invocation = recorded.custody?.invocation ?? '';
+    const fences = sshCommands(lane).filter((command) => / fence(-offline)? /.test(command));
+    expect(fences).toHaveLength(1);
+    expect(fences[0]).toContain(`mjs' fence '${root}' '${invocation}'`);
+    expect(existsSync(join(root, 'packages.json'))).toBe(false);
+    expect(summaryText(lane, 'plain')).not.toContain('offline');
+    expect(summaryText(lane, 'plain')).toContain('criteria failed: none\nverdict PASS\n');
+  },
+  CASE_MS,
+);
+
+it(
   'a two-commit run packs old then new, uploads both packages, runs the offline step and passes',
   async () => {
     const lane = await fixture();
+    // Two files, the second sorting first; pending and todo count as skipped, never as passed.
+    await lane.scenario((scenario) => {
+      scenario.offlineReport = [
+        { file: OFFLINE_TEST, statuses: ['passed', 'passed', 'skipped'] },
+        { file: CAPACITY_TEST, statuses: ['passed', 'pending', 'todo'] },
+      ];
+    });
 
     const result = await offline(lane, 'pass', lane.old);
 
@@ -239,7 +322,10 @@ it(
       offline: {
         exit: 0,
         reason: null,
-        counts: [{ file: OFFLINE_TEST, passed: 2, failed: 0, skipped: 1 }],
+        counts: [
+          { file: CAPACITY_TEST, passed: 1, failed: 0, skipped: 2 },
+          { file: OFFLINE_TEST, passed: 2, failed: 0, skipped: 1 },
+        ],
       },
     });
     expect(recorded.steps.map(({ step, exit }) => [step, exit])).toEqual([
@@ -286,43 +372,13 @@ it(
     expect(existsSync(newDir) && existsSync(oldDir)).toBe(true);
     expect(existsSync(join(lane.runDir('pass'), 'build'))).toBe(false);
     const text = summaryText(lane, 'pass');
-    expect(text).toContain(`${OFFLINE_TEST} 2 passed, 0 failed, 1 skipped`);
+    expect(text).toContain(
+      `; ${CAPACITY_TEST} 1 passed, 0 failed, 2 skipped; ${OFFLINE_TEST} 2 passed, 0 failed, 1 skipped\n`,
+    );
     expect(text).toContain('criteria failed: none\nverdict PASS\n');
     for (const absent of ['test:docker', 'test:deploy', 'custody'])
       expect(text).not.toContain(absent);
     expectNoRemoteMutation(lane);
-  },
-  CASE_MS,
-);
-
-it(
-  'reuses an existing package its own import script accepts, never packing it again',
-  async () => {
-    const lane = await fixture();
-    writePackage(lane.packageDir(lane.sha), lane.sha.slice(0, 12));
-
-    const result = await offline(lane, 'reuse', '-');
-
-    expect(result.stderr).toBe('');
-    expect(result.status).toBe(0);
-    expect(packs(lane)).toEqual([]);
-    const recorded = offlineSummary(lane, 'reuse');
-    expect(recorded.packages).toEqual({
-      new: expect.objectContaining({ sha: lane.sha, reused: true }) as object,
-      old: null,
-    });
-    const root = recorded.remoteRoot;
-    const new12 = lane.sha.slice(0, 12);
-    expect(tools(lane, 'scp')[0]?.args.slice(SCP_FILES, -1)).toEqual([
-      ...UPLOADS,
-      `package-${new12}.tar`,
-      'hashes.json',
-    ]);
-    expect(JSON.parse(readFileSync(join(root, 'packages.json'), 'utf8'))).toEqual({
-      new: join(root, 'packages', new12),
-      old: null,
-    });
-    expect(summaryText(lane, 'reuse')).toContain('(reused)');
   },
   CASE_MS,
 );
@@ -393,7 +449,22 @@ it.each<[string, (lane: OfflineLane) => Promise<string>]>([
       // GNU tar, the host's, extracts it and the package's own check refuses the unlisted file.
       return process.platform === 'darwin'
         ? 'tar: Error exit delayed from previous errors.'
-        : `package ${sha12} failed its own deploy/import.sh --verify-only: import: unlisted ._x`;
+        : `/packages/${sha12} failed its own deploy/import.sh --verify-only: import: unlisted ._x`;
+    },
+  ],
+  [
+    'a package whose archive changed after its manifest, its tar hash rewritten in transit',
+    async (lane) => {
+      const sha12 = lane.sha.slice(0, 12);
+      writePackage(lane.packageDir(lane.sha), sha12);
+      const swap = join(lane.local, 'swap');
+      writePackage(swap, sha12);
+      await appendFile(join(swap, 'images/platform.tar'), 'x');
+      packageTar(swap, join(lane.local, 'swap.tar'));
+      await writeFile(join(lane.state, 'scp-swap'), `package-${sha12}.tar ${lane.local}/swap.tar`);
+      // The same manifest as the lane's own: only the package's own check can refuse it.
+      expect(manifestDigest(swap)).toBe(manifestDigest(lane.packageDir(lane.sha)));
+      return `/packages/${sha12} failed its own deploy/import.sh --verify-only: import: digest mismatch: images/platform.tar`;
     },
   ],
   [
@@ -429,79 +500,46 @@ it.each<[string, (lane: OfflineLane) => Promise<string>]>([
   CASE_MS,
 );
 
-it.each<[string, (scenario: Scenario) => void, string[]]>([
-  [
-    'an offline step exiting non-zero',
-    (scenario) => (scenario.exits['test:offline'] = 1),
-    ['offline-exit'],
-  ],
-  [
-    'an exit 0 with a failed test',
-    (scenario) =>
-      (scenario.offlineReport = [{ file: OFFLINE_TEST, statuses: ['passed', 'failed'] }]),
-    ['offline-failed'],
-  ],
-  [
-    'an exit 0 with every test skipped',
-    (scenario) =>
-      (scenario.offlineReport = [{ file: OFFLINE_TEST, statuses: ['skipped', 'pending', 'todo'] }]),
-    ['offline-passed'],
-  ],
-  ['no report', (scenario) => delete scenario.offlineReport, ['offline-counts']],
-  [
-    'an unparseable report',
-    (scenario) => (scenario.offlineReport = '{"testResults": ['),
-    ['offline-counts'],
-  ],
+it.each<[string, (scenario: Scenario) => void, (root: string) => unknown[]]>([
   [
     'a registered target left on the host',
     (scenario) => scenario.hostBefore.present.push(OFFLINE_TARGET.name),
-    ['fence-registered-targets'],
+    () => [[OFFLINE_TARGET.kind, OFFLINE_TARGET.name]],
   ],
   [
     'no offline resource journal',
     (scenario) => (scenario.offlineTargets = []),
-    ['fence-registered-targets'],
+    (root) => [['journal', join(root, 'test-offline-resources.jsonl'), 'missing']],
   ],
 ])(
-  'records %s as not a pass',
-  async (_name, change, failed) => {
+  'records %s as a fence failure, not a pass',
+  async (_name, change, present) => {
     const lane = await fixture();
     await lane.scenario(change);
 
     const result = await offline(lane, 'notpass', '-');
 
     expect(result.status).toBe(1);
-    expect(result.stderr).toBe(`lane:vps:offline: not a pass: ${failed.join(', ')}\n`);
-    expect(offlineSummary(lane, 'notpass')).toMatchObject({ state: 'completed', failed });
+    expect(result.stderr).toBe('lane:vps:offline: not a pass: fence-registered-targets\n');
+    const recorded = offlineSummary(lane, 'notpass');
+    expect(recorded).toMatchObject({ state: 'completed', failed: ['fence-registered-targets'] });
+    const after = JSON.parse(
+      readFileSync(join(lane.runDir('notpass'), 'host-after.json'), 'utf8'),
+    ) as { registeredPresent: unknown[] };
+    expect(after.registeredPresent).toEqual(present(recorded.remoteRoot));
     expect(summaryText(lane, 'notpass')).toContain(
-      `criteria failed: ${failed.join(', ')}\nverdict NOT A PASS\n`,
+      'criteria failed: fence-registered-targets\nverdict NOT A PASS\n',
     );
   },
   CASE_MS,
 );
 
-it.each<[string, (lane: OfflineLane) => Promise<void>, string]>([
-  [
-    'an unreadable host env file',
-    (lane) => rm(join(lane.remote, MODEL_ENV)),
-    `~/${MODEL_ENV} unreadable`,
-  ],
-  [
-    'a host env file without the key',
-    (lane) => writeFile(join(lane.remote, MODEL_ENV), 'OTHER=1\n'),
-    `DMXAPI_KEY missing or empty in ~/${MODEL_ENV}`,
-  ],
-  [
-    'a host env file with an empty key',
-    (lane) => writeFile(join(lane.remote, MODEL_ENV), 'DMXAPI_KEY=\n'),
-    `DMXAPI_KEY missing or empty in ~/${MODEL_ENV}`,
-  ],
-])(
-  'never starts vitest with %s, and records the step as failed without an exit',
-  async (_name, arrange, reason) => {
+it(
+  'never starts vitest without the host model key, and records the step as failed without an exit',
+  async () => {
     const lane = await fixture();
-    await arrange(lane);
+    await rm(join(lane.remote, MODEL_ENV));
+    const reason = `~/${MODEL_ENV} unreadable`;
 
     const result = await offline(lane, 'nokey', '-');
 
@@ -515,6 +553,30 @@ it.each<[string, (lane: OfflineLane) => Promise<void>, string]>([
   },
   CASE_MS,
 );
+
+it.each([
+  ['no env file', null, { reason: `~/${MODEL_ENV} unreadable` }],
+  [
+    'an env file without the key',
+    'OTHER=1\n',
+    { reason: `DMXAPI_KEY missing or empty in ~/${MODEL_ENV}` },
+  ],
+  ['an empty key', 'DMXAPI_KEY=\n', { reason: `DMXAPI_KEY missing or empty in ~/${MODEL_ENV}` }],
+  ['a blank key', 'DMXAPI_KEY="  "\n', { reason: `DMXAPI_KEY missing or empty in ~/${MODEL_ENV}` }],
+  ['a key', '# model\nDMXAPI_KEY=k3y\n', { key: 'k3y' }],
+])('reads the host model key from %s', async (_name, text, expected) => {
+  const home = await mkdtemp(join(tmpdir(), 'dsh-team-model-key-'));
+  try {
+    if (text !== null) {
+      await mkdir(join(home, '.config/dsh-team'), { recursive: true });
+      await writeFile(join(home, MODEL_ENV), text);
+    }
+
+    expect(modelKey(home)).toEqual(expected);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
 
 it(
   'takes no host fence while the offline unit state is UNKNOWN, and is not a pass',
@@ -543,15 +605,33 @@ it(
 );
 
 it(
-  'hands the model key only to the offline step, never to a log or record, and post refuses the run',
+  'reuses a verified package, hands the model key only to the offline step, and post refuses the run',
   async () => {
     const lane = await fixture();
+    writePackage(lane.packageDir(lane.sha), lane.sha.slice(0, 12));
 
     const result = await offline(lane, 'key', '-');
     const posted = await post(lane, 'key');
 
     expect(result.status).toBe(0);
-    expect(packs(lane)).toEqual([[PACKER, lane.sha]]);
+    expect(packs(lane)).toEqual([]);
+    const recorded = offlineSummary(lane, 'key');
+    expect(recorded.packages).toEqual({
+      new: expect.objectContaining({ sha: lane.sha, reused: true }) as object,
+      old: null,
+    });
+    const root = recorded.remoteRoot;
+    const new12 = lane.sha.slice(0, 12);
+    expect(tools(lane, 'scp')[0]?.args.slice(SCP_FILES, -1)).toEqual([
+      ...UPLOADS,
+      `package-${new12}.tar`,
+      'hashes.json',
+    ]);
+    expect(JSON.parse(readFileSync(join(root, 'packages.json'), 'utf8'))).toEqual({
+      new: join(root, 'packages', new12),
+      old: null,
+    });
+    expect(summaryText(lane, 'key')).toContain('(reused)');
     expect(envNames(lane, 'test-offline')).toEqual(
       expect.arrayContaining(['DMXAPI_KEY', 'DSH_TEAM_OFFLINE_PACKAGES', 'HTTP_PROXY']),
     );
@@ -559,11 +639,7 @@ it(
       expect(envNames(lane, step)).not.toContain('DMXAPI_KEY');
       expect(envNames(lane, step)).not.toContain('DSH_TEAM_OFFLINE_PACKAGES');
     }
-    const { remoteRoot } = offlineSummary(lane, 'key');
-    const logs = [
-      join(lane.runDir('key'), 'test-offline.log'),
-      join(remoteRoot, 'test-offline.log'),
-    ];
+    const logs = [join(lane.runDir('key'), 'test-offline.log'), join(root, 'test-offline.log')];
     for (const log of logs) expect(readFileSync(log, 'utf8')).toContain('model key [REDACTED]\n');
     const records = [
       readFileSync(join(lane.state, 'calls.log'), 'utf8'),
@@ -589,22 +665,26 @@ it(
   CASE_MS,
 );
 
-// The fake pack's hold; long enough that a lane not waiting for it exits first.
+// The fake pack's hold: long enough that a lane not waiting for it clears its run first.
 const HOLD_MS = 1500;
+// The wait for the fake pack's last record, well inside CASE_MS.
+const CLOSE_MS = 20_000;
 
-it(
-  'a SIGINT during a pack waits for the packer, then clears the run and names what it left',
-  async () => {
+it.each([
+  ['to the lane alone, waiting for the packer', false],
+  ['to the process group, which also ends the packer', true],
+] as const)(
+  'a SIGINT during a pack %s, then clears the run and names what it left',
+  async (_name, group) => {
     const lane = await fixture();
     await lane.scenario((scenario) => {
       scenario.pack = { hold: lane.sha, holdMs: HOLD_MS };
     });
-    const held = join(lane.state, 'pack-held');
+    const [held, closed] = ['pack-held', 'pack-closed'].map((name) => join(lane.state, name));
 
     const result = await offline(lane, 'held', '-', [
-      { signal: 'SIGINT', when: () => existsSync(held) },
+      { signal: 'SIGINT', group, when: () => existsSync(held ?? '') },
     ]);
-    const closed = existsSync(join(lane.state, 'pack-closed'));
 
     const work = `${lane.packageDir(lane.sha)}.work`;
     const sha12 = lane.sha.slice(0, 12);
@@ -612,13 +692,151 @@ it(
       `lane:vps:offline: interrupted by SIGINT before upload; this run's images and build directory removed, label held is free; offline-pack ${lane.sha} did not finish: the lane removes neither ${work} nor a dsh-team-platform:${sha12} or dsh-team-user:${sha12} tag it may have left\n`,
     );
     expect(result.status).toBe(130);
-    expect(closed).toBe(true);
     expect(existsSync(work)).toBe(true);
     expect(lane.calls()).toEqual([{ tool: 'offline-pack', args: [PACKER, lane.sha] }]);
     expect(existsSync(lane.runDir('held'))).toBe(false);
+    if (group) return;
+    // The packer outlived the signal: the run directory still existed when it exited.
+    const deadline = Date.now() + CLOSE_MS;
+    while (!existsSync(closed ?? '') && Date.now() < deadline) await delay(20);
+    expect(JSON.parse(readFileSync(closed ?? '', 'utf8'))).toEqual(['held']);
   },
   CASE_MS,
 );
+
+const SNAPSHOT = {
+  daemonPid: '4242',
+  docker0: { ifindex: 3 },
+  foreignContainers: {},
+  ownedInventory: Object.fromEntries(
+    ['containers', 'volumes', 'networks', 'images', 'labelledImages', 'activeUnits'].map((kind) => [
+      kind,
+      [],
+    ]),
+  ),
+  registeredPresent: [],
+};
+const DIGEST = 'd'.repeat(64);
+/** A completed offline summary meeting every criterion; each case breaks one fact. */
+const passing = () => ({
+  kind: 'offline',
+  state: 'completed',
+  head: 'b'.repeat(40),
+  packages: { new: { sha12: 'b'.repeat(12), manifestSha256: DIGEST }, old: null } as Record<
+    string,
+    { sha12: string; manifestSha256: string } | null
+  >,
+  prepare: {
+    verified: true,
+    reported: { new: DIGEST, old: null } as Record<string, string | null>,
+  },
+  offline: {
+    exit: 0 as number | null,
+    counts: [{ file: OFFLINE_TEST, passed: 1, failed: 0, skipped: 0 }] as unknown,
+  },
+  fence: { before: SNAPSHOT, after: SNAPSHOT } as object | null,
+});
+const row = (passed: number, failed: number, skipped: number) => ({
+  file: OFFLINE_TEST,
+  passed,
+  failed,
+  skipped,
+});
+
+it.each<[string, (summary: ReturnType<typeof passing>) => void, string[]]>([
+  ['nothing', () => undefined, []],
+  ['a non-zero step exit', (s) => (s.offline.exit = 1), ['offline-exit']],
+  ['a step without an exit', (s) => (s.offline.exit = null), ['offline-exit']],
+  ['a failed test', (s) => (s.offline.counts = [row(3, 1, 0)]), ['offline-failed']],
+  ['every test skipped', (s) => (s.offline.counts = [row(0, 0, 3)]), ['offline-passed']],
+  ['a report without files', (s) => (s.offline.counts = []), ['offline-passed']],
+  ['missing counts', (s) => (s.offline.counts = null), ['offline-counts']],
+  [
+    'malformed counts',
+    (s) => (s.offline.counts = [{ file: OFFLINE_TEST, passed: '1' }]),
+    ['offline-counts'],
+  ],
+  ['a mismatched package digest', (s) => (s.prepare.reported.new = 'e'.repeat(64)), ['prepare']],
+  ['an unverified prepare', (s) => (s.prepare.verified = false), ['prepare']],
+  [
+    'an old package the remote never reported',
+    (s) => (s.packages.old = { sha12: 'c'.repeat(12), manifestSha256: DIGEST }),
+    ['prepare'],
+  ],
+  ['a summary of another kind', (s) => (s.kind = 'run'), ['lane-state']],
+  ['an unfinished run', (s) => (s.state = 'failed'), ['lane-state']],
+  ['no fence', (s) => (s.fence = null), ['fence-snapshot']],
+])('fails exactly the offline criteria broken by %s', (_name, change, failed) => {
+  const summary = passing();
+  change(summary);
+
+  expect(offlineFailures(summary)).toEqual(failed);
+});
+
+it.each([
+  ['an unparseable file', '{"testResults": [', null],
+  ['an object', '{"file": "a"}', null],
+  ['a negative count', '[{"file":"a","passed":-1,"failed":0,"skipped":0}]', null],
+  [
+    'counted rows',
+    '[{"file":"a","passed":1,"failed":0,"skipped":2}]',
+    [{ file: 'a', passed: 1, failed: 0, skipped: 2 }],
+  ],
+])('reads %s of fetched counts', (_name, text, expected) => {
+  expect(offlineCounts(text)).toEqual(expected);
+});
+
+/** writeCounts over a staging root holding `report` as test-offline-report.json, if any. */
+async function counts(report: string | null) {
+  const root = realpathSync(await mkdtemp(join(tmpdir(), 'dsh-team-offline-counts-')));
+  try {
+    await mkdir(join(root, 'source'));
+    if (report !== null)
+      await writeFile(join(root, 'test-offline-report.json'), report.replaceAll('@ROOT@', root));
+    writeCounts(root);
+    const file = join(root, 'test-offline-counts.json');
+    return existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as unknown) : undefined;
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}
+/** A vitest JSON report naming each file below `<root>/source` by a placeholder root. */
+const vitestReport = (files: [string, string[]][]) =>
+  JSON.stringify({
+    testResults: files.map(([file, statuses]) => ({
+      name: `@ROOT@/source/${file}`,
+      assertionResults: statuses.map((status) => ({ status })),
+    })),
+  });
+
+it('counts skipped, pending and todo tests as skipped, one row per file in path order', async () => {
+  const report = vitestReport([
+    [OFFLINE_TEST, ['passed', 'failed', 'skipped', 'pending', 'todo']],
+    [CAPACITY_TEST, ['passed', 'passed']],
+  ]);
+
+  const rows = await counts(report);
+
+  expect(rows).toEqual([
+    { file: CAPACITY_TEST, passed: 2, failed: 0, skipped: 0 },
+    { file: OFFLINE_TEST, passed: 1, failed: 1, skipped: 3 },
+  ]);
+});
+
+it('counts one skipped, one pending and one todo test as three skipped and none passed', async () => {
+  const report = vitestReport([[OFFLINE_TEST, ['skipped', 'pending', 'todo']]]);
+
+  expect(await counts(report)).toEqual([{ file: OFFLINE_TEST, passed: 0, failed: 0, skipped: 3 }]);
+});
+
+it.each([
+  ['no report', null],
+  ['an unparseable report', '{"testResults": ['],
+  ['a report without testResults', '{"numTotalTests": 1}'],
+  ['a file without assertion results', '{"testResults": [{"name": "x"}]}'],
+])('writes no counts for %s', async (_name, report) => {
+  expect(await counts(report)).toBeUndefined();
+});
 
 it("names the offline unit's own bound when its step is stopped there", () => {
   expect(stepReason('test:offline', { signal: 'SIGTERM' })).toBe(

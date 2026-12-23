@@ -5,7 +5,9 @@
 import { createHash } from 'node:crypto';
 import {
   appendFileSync,
+  existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -46,7 +48,8 @@ export function writePackage(directory, sha12, variant = 'packed') {
 /**
  * `scenario.pack.fail` names a sha that fails before any write; `scenario.pack.hold` one that
  * claims its `.work`, writes <state>/pack-held, stays `holdMs` and exits 130 leaving the `.work`
- * as a pack ended by a signal does, writing <state>/pack-closed last.
+ * as a pack ended by a signal does, writing last <state>/pack-closed: the run directories under
+ * `.run/vps-lane/` that still exist at that moment.
  */
 export async function pack(state, argv) {
   const [script = '', sha = ''] = argv.slice(1);
@@ -67,7 +70,11 @@ export async function pack(state, argv) {
   if (hold === sha) {
     writeFileSync(join(state, 'pack-held'), '');
     await delay(holdMs);
-    writeFileSync(join(state, 'pack-closed'), '');
+    const runs = join(process.cwd(), '.run', 'vps-lane');
+    writeFileSync(
+      join(state, 'pack-closed'),
+      JSON.stringify(existsSync(runs) ? readdirSync(runs) : []),
+    );
     process.exitCode = 130;
     return;
   }
