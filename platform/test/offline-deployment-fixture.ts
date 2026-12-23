@@ -44,10 +44,10 @@ const COMPOSE_PROJECT = 'com.docker.compose.project';
 const SOURCE_LABEL = 'dsh-team.source-sha';
 const FIXED = ['dsh-team-platform', DOCUMENT_SERVER, DOCUMENT_SERVER_NET] as const;
 const MINIMUM_COMPOSE = [2, 33, 1] as const;
-// One package's three images once loaded (user 601 M and platform 89 M archives, the Document
-// Server's 1.2 G archive unpacked to several GiB of layers) plus the running containers' writable
-// layers and logs, doubled for a shared host; the lane checks only its staging filesystem. A first
-// estimate (2026-12-23 measurements of 81f5585d): adjust it after the first real run.
+// Kept after the first real run (lane o830a, 2026-12-23): the host had about 25 GiB free; the
+// run's 6.1 G of staging sat outside the Docker data root, the 4.27 GB Document Server image on it.
+// The floor leaves room for the loaded package images, the containers' writable layers and logs,
+// and the other workloads of the shared host.
 const MINIMUM_FREE_GIB = 12;
 // The doc's start_period (300 s), then three 30 s probes, and room for a loaded host.
 const DOCUMENT_SERVER_MS = 480_000;

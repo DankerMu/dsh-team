@@ -99,22 +99,29 @@ export function ownedTurnCompleted(events: readonly Record<string, unknown>[], p
   return true;
 }
 
-/** Creates one real Session and completes exactly one deterministic prompt within 60s. */
-export async function completeOwnedTurn(rpc: SessionRpc, prompt: string): Promise<string> {
+/** Creates one real Session in /data/work and queues one prompt; its request ID names the turn. */
+export async function startOwnedTurn(rpc: SessionRpc, prompt: string) {
   const created = await rpc('session/create', {
     request: { cwd: '/data/work', agentPreset: 'standard' },
   });
   if (typeof created.sessionId !== 'string') throw new Error('Missing owned Session');
   const sessionId = created.sessionId;
+  const requestId = randomUUID();
   const accepted = await rpc('session/prompt', {
     request: {
       sessionId,
-      requestId: randomUUID(),
+      requestId,
       content: [{ type: 'text', text: prompt }],
       mode: 'queue',
     },
   });
   if (accepted.accepted !== true) throw new Error('Owned Session prompt not accepted');
+  return { sessionId, requestId };
+}
+
+/** Creates one real Session and completes exactly one deterministic prompt within 60s. */
+export async function completeOwnedTurn(rpc: SessionRpc, prompt: string): Promise<string> {
+  const { sessionId } = await startOwnedTurn(rpc, prompt);
   const signal = AbortSignal.timeout(60_000);
   while (!ownedTurnCompleted(await sessionEvents(rpc, sessionId), prompt))
     await delay(250, undefined, { signal });
