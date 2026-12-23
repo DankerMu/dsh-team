@@ -5093,11 +5093,100 @@ Review focus (31.1):
 
 - [ ] 32.1 `deploy/backup.sh` 和 `deploy/restore.sh`（POSIX sh，design 决定 14）：备份先调 `busy`，忙碌或未知时列出员工并零改动退出，`--force` 继续并把中断写进 `backup.json`；恢复前核对校验和、`backup.json` 记录的镜像 ID 在主机上存在、卷不多于清单，任一不满足即零写入拒绝；员工卷按记录的名称和 `dsh-team.user` 标签写回，Document Server 按 `compose up --no-start` 后写入其当前卷；临时目录集成测试覆盖各拒绝路径且拒绝时 `docker` 写操作调用数为 0；验证：测试通过，`pnpm lint:shell` 通过
 - [ ] 32.2 真实往返（平台与员工数据）：`pnpm test:deploy` 新增 `platform/test/backup-restore.docker.test.ts` 并加入根脚本 `test:deploy` 的文件列表：备份运行中的部署（两个员工各有文件和 Session）、改动后恢复并核对；一个员工有运行中回合时备份零改动拒绝、`--force` 记录中断；以 PATH 中的 `docker` 包装器对一个实例容器的停止注入失败（其余调用透传真实 Docker），备份非零退出、无归档、已停的服务被重新启动；验证：giap-vps `pnpm test:deploy` 通过并清理自有资源（该车道的 Document Server 是替身，下一项补真实部分）
-- [ ] 32.3 真实往返（Document Server 数据）：本机 `pnpm test:stack` 新增用例（真实 Document Server 镜像）：制造一个 forgotten 副本后备份、移除该副本、恢复，副本回到原样；员工打开 DOCX 编辑器时备份零改动拒绝；验证：本机 `pnpm test:stack <该用例>` 通过并清理自有资源
+- [ ] 32.3 真实往返（Document Server 数据）：本机 `pnpm test:stack` 新增用例（真实 Document Server 镜像）：制造一个 forgotten 副本后备份、移除该副本、恢复，副本回到原样；员工打开 DOCX 编辑器时备份零改动拒绝；验证：本机 `pnpm test:stack` 通过并清理自有资源
 - [ ] 32.4 `docs/DEPLOY.md` 新增备份与恢复章节（忙碌检查与 `--force`、停机影响、备份目录保密、只支持整系统恢复、新主机恢复步骤）；验证：`pnpm fmt:check` 通过
 
 Suggested fixture level: expanded - 破坏性的恢复操作、持久数据
 Minimal mergeable slice: 32.1–32.3 同一 PR（备份和恢复只有经真实往返互相验证才能证明归档可用）；32.4 随后
+
+Fixture (32.1–32.3；#832): fixture level expanded。
+
+Risk packs: selected - 破坏性操作与持久数据（恢复会清空并重写员工卷、数据目录、受管配置目录、`.env` 和 `deploy/`；预检不过时零写入；只碰 `dsh-team` 前缀的资源和本部署的 compose 服务）；停机与恢复服务（任何失败路径都把已停的 compose 服务重新启动，不留半个备份目录）；密钥处理（备份里有 `.env`、数据库和员工卷，脚本从不打印它们的内容）；共享验证主机（辅助容器不残留、Document Server 的匿名卷不成孤儿、不抢部署锁）；部署测试夹具（部署观察器、受管 Docker 账本、围栏）；可移植性（POSIX sh，一律以 `/bin/dash` 运行；主机只有 Docker 和 coreutils）；离线包清单。not selected - 平台源码（不改 `platform/src/`；`busy` 已由 31.1 交付）；关键路径；HTTP 契约；升级回滚（33.x）；`docs/DEPLOY.md` 的章节（32.4，#833）。
+
+- 事实（只读核对；Compose 的几条行为只读了代码和先例，没有实际运行，见「需要真实运行确认」）：
+  - 规格 `backup-upgrade`「先停机的整系统备份」「整系统恢复」「备份与恢复的真实往返」和 design 决定 14 规定了内容和顺序，这里不重抄，只写它们没有定的部分。契约行：32.1–32.3 同一 PR。
+  - `busy` 的输出和解析规则由 31.1 的 fixture 规定（退出 0 且 stdout 为空才是空闲；退出 1 且每行恰好三个制表符分隔的字段、原因属于 `回合运行中`、`编辑器打开`、`状态未知` 才是忙碌或未知；其余一切是「无法确认」）；帮助里有没有单词 `busy` 用来判断平台是否支持它（现在的帮助行为 `Usage: admin create <email> | admin delete <email> | probe ragflow | busy`）。
+  - 现有部署脚本的约定（`deploy/import.sh`、`deploy/install.sh`）：`#!/bin/sh`、`set -eu`、`LC_ALL=C`、用法错误退出 2、其余失败以 `<脚本名>: <原因>` 写到 stderr 退出 1、`printf` 不用 `echo`、`sha256sum` 只走标准输入、清单行文法为 `<64 位十六进制><两个空格><路径>`；测试用 `/bin/dash` 加 PATH 里的 `docker` 替身记录调用，并对文件树做前后快照。
+  - `deploy/compose.yml`：平台绑定挂载数据目录和受管配置目录，没有健康检查，也没有 `stop_grace_period`；`documentserver-net` 是网络持有者；`documentserver` 的数据在镜像声明的三个匿名卷里（`/var/lib/onlyoffice`、`/var/log/onlyoffice`、`/var/www/onlyoffice/Data`），`down` 之后它们成为无名的孤立卷。
+  - 员工资源：卷 `dsh-team-home-<id>`、`dsh-team-work-<id>`，标签 `dsh-team.user=<id>`；容器 `dsh-team-u-<id>`。平台镜像以 uid 1000 运行，里面有 GNU tar 和 `sha256sum`；员工卷里的文件属 uid 1001。
+  - 数据目录里有 `platform.db` 及其 `-wal`、`-shm`，以及平台每次启动写入、关闭时删除的 `admin.token`（文档已写明不要备份它）。
+  - 部署观察器是平台容器里的一个预加载：平台每次启动之前，测试进程必须先为下一代登记（`prepareDeploymentRestart`，要求上一个进程以 0 退出），启动之后再绑定；不登记就重启，平台会在预加载阶段失败。配置不变时 `compose stop` 之后的 `compose up -d` 只启动原来的容器。先例里停平台用 30 秒宽限。
+  - 部署测试的 compose 调用带多个 `--file`（归属标签、观察器、Document Server 替身）和 `--project-name`，环境文件在私有目录里；车道上的 Document Server 是替身，没有任何匿名卷。
+  - 受管账本只记录经 `scripts/docker-command.mjs` 的调用；主机上没有监听 Docker 事件的东西。约束来自围栏（登记的目标全部消失、没有 `dsh-team*` 残留、外部容器集合不变）和按归属标签的清点。清理按标签核对归属：恢复重建的员工卷必须仍带 `dsh-team.user=<id>`。
+  - `pnpm test:stack` 只接受无参数或 `office-knowledge`；31.1 的本机栈证据是并入现有车道的一步，没有新增选择器。
+- 决定（编排方按用户 2026-12-22 的授权作出）：
+  - 调用方式：在部署目录里运行，`sh deploy/backup.sh [--force] <备份目录>`、`sh deploy/restore.sh <备份目录> --confirm`。当前目录没有 `.env` 或 `deploy/compose.yml` 时拒绝。
+  - compose 调用：脚本不带 `-f` 和 `-p`，先 `COMPOSE_FILE=${COMPOSE_FILE:-deploy/compose.yml}; export COMPOSE_FILE`，再 `docker compose --project-directory . --env-file .env <动词>`。生产上与文档约定的 `-f deploy/compose.yml` 等价；带覆盖文件的部署（包括测试）经 Compose 自己的 `COMPOSE_FILE`、`COMPOSE_PROJECT_NAME` 传入，脚本里没有任何测试专用开关。这一条写进 `deploy/README.md`，33.1 的升级脚本沿用。
+  - 停止：平台、Document Server 用 `compose stop --timeout 30 <服务>`；员工实例容器按「名字为 `dsh-team-u-*` 且带 `dsh-team.user` 标签、正在运行」选取，用一条 `docker stop --time 30 <全部名字>` 停止。员工实例容器和 `dsh-team-home-*`、`dsh-team-work-*` 卷的清单在平台停止之后才取（平台是唯一会新建它们的进程）；卷用 `docker volume ls --format '{{.Name}}'` 列出再按前缀过滤（`--filter name=` 是子串匹配）。清单里有名字不合 `dsh-team-(home|work)-[a-z0-9]{12}`，或 `dsh-team.user` 标签不等于名字后缀的卷时，按失败处理（执行同一个收尾、重启服务、非零退出），并写明这个卷名：否则会做出一份恢复预检永远拒绝的备份。备份不停网络持有者。脚本只停止和启动，从不 `down`、不删除 compose 的容器（否则 Document Server 的匿名卷成为围栏看不到的孤儿）。
+  - 路径和镜像的来源：从 `dsh-team-platform` 容器读取，不要求平台在运行。`docker container inspect --format` 只取 `{{.Image}}`、`{{.Config.Image}}`，以及 `Config.Env` 里的 `PLATFORM_DATA_DIR`、`PLATFORM_MANAGED_CONFIG_DIR`、`PLATFORM_USER_IMAGE` 三项（在模板里按 `=` 前的键筛选，不输出别的环境变量）。用户镜像 ID 用 `docker image inspect --format '{{.Id}}' <标签>` 取；Document Server 取 `dsh-team-documentserver` 的 `{{.Image}}`、`{{.Config.Image}}`。平台容器不存在时零改动拒绝。不解析 `.env`，不调用 `compose config`；每个 `docker inspect` 都只用 `--format` 取指名的字段，从不取完整 JSON（持有者和 Document Server 的环境里有 JWT）。两个路径写进 `backup.json`，恢复时从它读取。
+  - 归档由一次性辅助容器完成：备份时镜像是平台容器的镜像 ID，恢复时一律用 `backup.json` 记录的平台镜像 ID（预检已确认它在主机上；新主机上还没有平台容器）；两个脚本的辅助容器都叫 `dsh-team-backup-<进程号>-<序号>`（`dsh-team-restore-*` 已被平台自己的辅助容器使用），`docker run --rm --name … --network none --user 0`，源只读挂在镜像里不存在的路径上，容器里 `tar --format=pax --numeric-owner -cf - .` 写到标准输出，宿主重定向落盘；恢复时归档从标准输入进容器。宿主不需要 tar，备份目录不挂进容器。数据目录的归档排除 `./admin.token`。归档完整性：辅助容器在写出归档流的同时把流的 sha256 写到标准错误（容器里用带 `pipefail` 的 bash 加 `tee`），宿主对落盘的文件重算并比较，不一致即失败（磁盘写满时归档被截断不能算成功）。辅助容器的标准错误重定向到 `.work` 里的一个临时文件，它的最后一行必须恰为 `<64 位十六进制>  -`，否则失败；前面的行（如 tar 的 `socket ignored`）不打印、只忽略。这个文件不进清单，在写清单之前删除。每一步都显式 `|| fail`，不放进会让 `set -e` 失效的 `if` 或 `||` 上下文；脚本里不用 `local`（shellcheck 的 sh 模式会拒绝）。
+  - Document Server：备份时读 `dsh-team-documentserver` 的挂载，对每个类型为卷的挂载按挂载路径归档；一个也没有（车道上的替身）是合法情形。恢复时先 `compose up --no-start`，再读它当前的挂载，把每个记录的挂载路径对应到当前的卷后写入；记录的挂载路径在当前容器上不存在时（预检已按镜像声明的卷排除了这种情况），按写入开始之后的失败处理：非零退出并写明停在哪一步。
+  - 备份目录：备份目录和 `<备份目录>.work` 都必须不存在，且（解析后：备份目录还不存在，用其父目录的 `pwd -P` 加上最后一个分量，再做前缀比较）不在数据目录、受管配置目录或 `deploy/` 之内，否则零改动拒绝。工作在 `<备份目录>.work`（0700）里进行，全部完成后改名为 `<备份目录>`；`.work` 只在本次运行创建了它之后才由收尾删除。所以备份目录要么完整、要么不存在。
+  - 备份目录的内容：`platform-data.tar`、`managed-config.tar`、每个员工卷 `volume-<卷名>.tar`、每个 Document Server 卷 `documentserver-<序号>.tar`、`env`（`.env` 的副本，0600）、`deploy/`（部署目录 `deploy/` 的副本）、`backup.json`、`manifest.sha256`（除它自己之外每个文件一行，文法与离线包清单相同）。备份目录和其中的子目录为 0700；归档、`env`、`backup.json`、`manifest.sha256` 为 0600；`deploy/` 的副本以 `cp -p` 保持源文件的模式，恢复时同样保持。
+  - `backup.json` 由 POSIX sh 写出和读回，布局逐字节如下（两空格缩进，数组项之间是 `,` 加换行；空数组写成同一行的 `[]`；员工卷按名字的字节序排，Document Server 卷按挂载路径的字节序排，`interrupted` 按 `busy` 的输出顺序排）：
+
+    ```
+    {
+      "time": "<YYYY-MM-DDTHH:MM:SSZ>",
+      "images": [
+        {"role": "platform", "tag": "<标签>", "id": "sha256:<64 位十六进制>"},
+        {"role": "user", "tag": "<标签>", "id": "sha256:<64 位十六进制>"},
+        {"role": "documentserver", "tag": "<标签>", "id": "sha256:<64 位十六进制>"}
+      ],
+      "dataDir": "<绝对路径>", "dataDigest": "<64 位十六进制>",
+      "managedConfigDir": "<绝对路径>", "managedConfigDigest": "<64 位十六进制>",
+      "volumes": [
+        {"name": "dsh-team-home-<id>", "user": "<id>", "archive": "volume-dsh-team-home-<id>.tar", "digest": "<64 位十六进制>"}
+      ],
+      "documentServerVolumes": [
+        {"mount": "<挂载路径>", "archive": "documentserver-<序号>.tar", "digest": "<64 位十六进制>"}
+      ],
+      "interrupted": [
+        {"user": "<id>", "reason": "<原因>"}
+      ]
+    }
+    ```
+
+    只有原因的项写成 `{"reason": "<原因>"}`。读回时逐行与这个布局比对，不符即拒绝。路径或名字里含 `"`、`\` 或控制字符时，备份零改动拒绝。时间用 `date -u +%Y-%m-%dT%H:%M:%SZ`。这个布局、下面的输出文字和退出码（用法错误 2，其余失败 1）是 33.1 的升级和回滚要依赖的接口。
+
+  - 内容摘要：由另一次辅助容器运行算出并从标准输出取回：对每个条目（含根条目 `.`）的类型、权限、属主、路径、修改时间（含纳秒），符号链接的目标，以及常规文件的 sha256，按路径排序后再取 sha256；摘要不计 socket（tar 不归档 socket）；数据目录的摘要同样排除 `admin.token`。恢复写回之后用同一算法重算并与 `backup.json` 比较（规格的「逐卷重算摘要与备份一致」）。重打的归档不会逐字节相同，所以比较的是内容摘要而不是归档文件。
+  - 备份的流程和失败处理：参数和目录检查 → 从平台容器取路径和镜像 → 帮助判断与 `busy`（零改动拒绝，或 `--force` 继续并打印、记录）→ 停平台 → 取员工容器和卷的清单 → 停员工容器、停 Document Server → 归档 → 写 `backup.json` 和清单 → 改名 → `compose up -d`，再确认平台 `/healthz`（在平台容器里用 node 请求，每秒一次，最多 120 秒；真实 Document Server 要 70–135 秒才就绪，规格只要求平台健康，所以这里不加 `--wait`）→ 退出 0。
+  - 忙碌判断的分类：`compose exec -T platform node platform/dist/cli.js --help` 以 0 退出且输出不含单词 `busy`，原因为「忙碌状态未知（平台早于忙碌检查）」；这次调用本身非零退出（平台没运行、compose 失败），与 `busy` 的每一种「无法确认」形态同类，原因为「忙碌状态无法确认」。`--force` 越过这两种情况，`interrupted` 记一条只有原因的项。
+  - 输出文字：忙碌拒绝写到 stderr，每个受影响员工一行 `backup: <邮箱>\t<原因>`；平台早于忙碌检查或无法确认时只有一行 `backup: <原因>`；最后一行固定为 `backup: 忙碌或状态未知，什么都没有停止；确认没有员工在工作后加 --force 重跑`，退出 1。`--force` 时写到 stdout，每项一行 `backup: interrupted: <用户标识>\t<原因>`（只有原因时为 `backup: interrupted: <原因>`）。重新启动失败时的最后一行为 `backup: 备份已完成，服务没有恢复运行：<备份目录>`。从第一次停止起，任何失败和 HUP、INT、TERM 都执行同一个收尾：删除 `.work`，`compose up -d` 把已停的 compose 服务重新启动（员工实例保持停止），以非零退出。备份完成但重新启动失败时，备份目录保留，退出非零。
+  - 恢复的预检（全部通过之前零写入、零 Docker 写操作）：有 `--confirm`（否则用法行，退出 2）；备份目录的文件集合恰为清单加清单本身，每个摘要一致；`backup.json` 的布局合法；记录的每个镜像 ID 在主机上存在；主机上没有清单之外的 `dsh-team-home-*`、`dsh-team-work-*` 卷；主机上已存在的记录在案的员工卷，标签等于记录值（卷的标签不能改，不符时恢复会「成功」而员工启动不了）；记录的每个 Document Server 挂载路径属于记录的镜像声明的卷（`docker image inspect` 的 `Config.Volumes`）；`backup.json` 记录的数据目录和受管配置目录是规范的绝对路径：不是 `/`，不以 `/` 结尾，不含 `//`，没有为 `.` 或 `..` 的路径分量，不含 `"`、`\` 和控制字符（与备份时的拒绝规则相同；空格、`_`、`+`、`@` 等都允许，脚本里一律加引号使用），Document Server 的挂载路径规则相同；员工卷名恰为 `dsh-team-(home|work)-[a-z0-9]{12}` 且记录的标签等于名字后缀；备份目录（解析后）不在数据目录、受管配置目录或 `deploy/` 之内。不通过时列出全部原因后退出 1。
+  - 恢复的写入顺序：先把备份里的 `env` 和 `deploy/` 写回部署目录（逐个文件先写临时名再改名；`.env` 为 0600，`deploy/` 保持备份时的模式；不删除备份里没有的文件）→ `compose stop --timeout 30`（全部服务；这时 compose 读的已是备份时的 `.env` 和 compose 文件。新主机上 `install.sh` 生成的 `.env` 里 `DEPLOY_DOCKER_GID`、`DOCUMENT_SERVER_JWT_SECRET` 为空，任何 compose 命令都会在插值时失败，所以这一步不能放在写回之前）→ 停止并删除 `dsh-team-u-*` 员工实例容器 → 每个记录的员工卷：不存在则带标签创建，存在则清空，再写回并核对摘要 → 数据目录、受管配置目录：清空后写回并核对（目录不存在时创建）→ `compose up --no-start` → Document Server 各卷清空、写回并核对 → `compose up -d --wait`（按 `depends_on` 先起网络持有者再起 Document Server），再确认平台 `/healthz`（同备份，最多 120 秒）→ 退出 0。写入开始之后的失败不回滚（规格没有要求），以非零退出并写明停在哪一步、系统处于未完成的恢复状态、修复后重新执行同一命令即可（每一步都是「清空再写」，可重复执行）。
+  - 清空只在辅助容器里对挂载点执行 `find <挂载点> -mindepth 1 -delete`；宿主上从不对 `backup.json` 读出的路径执行 `rm`；目录不存在时宿主只对这个已校验的路径执行 `mkdir -p`。新卷挂在镜像里不存在的路径上，不会发生空卷的 copy-up。
+  - 正在运行的 `deploy/restore.sh` 只会被改名替换（先写临时名再改名），sh 继续读原来的文件，不需要别的防护。两个脚本都只依赖当前目录，不依赖脚本自己所在的位置（33.1 要在没有这两个脚本的旧部署目录里运行包目录里的那一份）。
+  - 脚本不取 `/tmp/dsh-team-deployment.lock`（测试进程持有它）；不新增 `.env` 变量；不打印 `.env`、令牌、卷里的任何内容，也不开 `set -x`。
+  - 32.3 的验证命令写成不带参数的 `pnpm test:stack`（现有选择器只认一个真实模型用例；为此新增选择器要多一整套装配和一次完整的栈运行），做法与 31.1 相同：并入现有车道。本 PR 把任务行的文字相应改掉。
+- 临时目录集成测试（`platform/test/deploy-backup-script.integration.test.ts`、`deploy-restore-script.integration.test.ts`，`/bin/dash`，PATH 里的 `docker` 替身记录每次调用并按脚本给出回答；替身把调用分成只读和写两类）：
+  - 备份的拒绝，每种都断言零写调用、文件树不变、没有备份目录和 `.work`：参数个数和未知选项；不在部署目录；备份目录已存在；`.work` 已存在（且不被删除）；备份目录在数据目录、受管配置目录或 `deploy/` 之内；平台容器不存在；帮助调用本身失败（原因为「忙碌状态无法确认」）；`busy` 忙碌（stderr 每人一行 `backup: <邮箱>\t<原因>`，最后一行为固定文字）；`busy` 的每一种「无法确认」形态（退出 0 但有输出、退出 1 但无输出、其他退出码、字段数不对、原因不在三种之内）；帮助里没有 `busy`（原因为「忙碌状态未知（平台早于忙碌检查）」）；路径含 `"`。
+  - `--force`：上面的忙碌和无法确认各继续完成，`interrupted` 的内容和打印的文字。
+  - 备份成功：调用的顺序和参数（只带 `--format` 的 `inspect`、清单在平台停止之后才取、停止的顺序和 30 秒宽限、辅助容器的 `--rm`、名字前缀、`--network none`、`--user 0`、只读挂载、不出现 `down`）、零个和三个 Document Server 卷、数据目录归档排除 `admin.token`、备份目录的文件集合、权限、清单和 `backup.json` 的逐字节内容、输出里没有 `.env` 里的金丝雀值。
+  - 备份失败：卷清单里有名字或标签不合规则的卷、停止平台失败、停止某个实例失败、停止 Document Server 失败、某个辅助容器失败、归档流的 sha256 与落盘文件不一致、收到 TERM，各一例：非零退出、没有备份目录和 `.work`、已停的服务被 `compose up -d` 重新启动；重新启动失败时备份目录保留且文字正确。
+  - 恢复的拒绝，每种都断言零写调用、文件树不变：缺 `--confirm`；清单多一个、少一个文件；任一摘要不符；`backup.json` 布局不合法；记录的路径不规范（`/`、含 `..`、相对路径）；卷名或标签不合规则；已存在的员工卷标签不符；Document Server 的挂载路径不属于镜像声明的卷；备份目录在被清空的目录之内；镜像缺失；主机上有多余的员工卷；不在部署目录。多个原因同时存在时全部列出。
+  - 恢复成功：调用顺序（`.env` 和 `deploy/` 的写回先于第一个 compose 调用、再停、删实例容器、卷带标签创建或清空、`up --no-start` 先于 Document Server 写入、最后 `up -d --wait`）、辅助容器用的是记录的平台镜像 ID、挂载路径到当前卷的对应、摘要核对失败时的非零退出和文字、`.env` 权限 0600、`deploy/*.sh` 仍是 0755、`.env` 里两个必填项为空的新主机起点（`install.sh` 的产物）上同样成功、宿主上没有对记录路径的 `rm`。
+  - 脚本一律用 `/bin/dash` 运行（临时目录测试、车道和本机栈都一样，与部署主机一致）；宿主一侧只用 POSIX 的工具和选项（`sed`、`grep`、`find`、`comm`、`mktemp` 已有 `import.sh` 的先例；不用 tar、jq、curl）。测试用异步的进程启动（门和信号都需要），逐字节断言里的时间用 PATH 里的 `date` 替身固定，脚本里不加开关；dash 要等前台子进程退出后才执行 TERM 的处理，所以替身在测试发出信号之后自己退出。
+  - 替身测不到的部分如实写明：容器里的 tar 选项、摘要算法和清空命令在这里只能断言参数，正确性由 32.2 和 32.3 的真实往返证明。
+- 32.2 真实往返（`platform/test/backup-restore.docker.test.ts`，加入根脚本 `test:deploy` 的文件列表；两个 `it`，各自一套部署）：
+  - 夹具改动：`deployment-compose-fixture.ts` 增加可选的部署目录（私有目录下一个真实的目录：`.env` 0600、`deploy/` 从仓库逐字节复制），启用后 `--project-directory`、`--env-file` 和基础 compose 文件都指向它，并给出等价的 `COMPOSE_FILE` 和项目名；只有本文件（和 32.3）启用，其余用例的调用形态不变。该选项经 `withDeployment` 传入，并在 `deployment-compose-fixture.integration.test.ts` 里有用例；不启用时文件名和调用形态与现在相同（别的用例按名字读 `compose.env`）。新夹具 `backup-restore-fixture.ts`：PATH 里的 `docker` 包装器是 POSIX sh 脚本，只对会启动平台的调用（门：先停在一个文件门上等测试放行，超时以非零失败）和指定实例容器的 `stop`（注入失败而不调用 Docker）做判断，其余调用一律以 `exec <真实 docker 的绝对路径> "$@"` 结束，标准输入、标准输出、退出码和信号都是真实 Docker 的（不能沿用 `browser-acquisition.docker.test.ts` 那个用 `spawnSync` 的包装器：它以 utf8 缓冲输出、30 秒超时、把退出码折成 0 或 1，会损坏归档流）；异步运行脚本的函数（PATH、`DOCKER_CONFIG`、代理环境与受管调用相同，不设 `DOCKER_HOST`、`DOCKER_CONTEXT`，不继承整个环境）、门的处理（平台已停则 `prepareDeploymentRestart`，脚本退出后 `bindDeploymentObservation` 并等待就绪）、脚本前后容器、卷及标签的快照比较。不关闭观察器。
+  - 第一例（往返）：两个员工各有工作区文件和一个 Session，实例在运行。备份：退出 0，备份目录 0700、清单逐项通过、Document Server 卷为零个、平台健康、两个实例行为 `stopped`、输出里没有 `.env` 的值、没有 `dsh-team-backup*` 容器残留。然后改动两个员工的文件、新增一个 Session。恢复：退出 0，文件、Session、账号和设置回到备份时的值，卷的标签仍是 `dsh-team.user=<id>`，员工启动实例成功。审计的核对：在任何新登录之前读取，读回的行等于备份之前读到的行，再加上平台启动对账为备份时处于运行中的每个实例追加的一条 `instance.stopped`（`details` 为 `{ reason: 'error' }`；备份停掉的实例在库里仍是运行中，平台每次启动都会这样结清），不允许其他差异。「卷多于清单」不在真实往返里做（规格的往返清单没有这一项，临时目录测试已覆盖）。
+  - 第二例（忙碌与失败）：用确定性模型替身的 `hold` 让一个员工有运行中的回合：不带 `--force` 时零改动拒绝并列出该员工（三项状态、容器的 `StartedAt` 和文件树不变）；带 `--force` 时完成，`backup.json` 的 `interrupted` 含该用户和 `回合运行中`，输出打印了它。最后重新启动一个实例并对它的停止注入失败：备份非零退出、没有备份目录、平台和 Document Server 重新运行。
+  - 两例各自写明时限（仿照 `deployment.docker.test.ts` 现有的写法）；替身 Document Server 忽略 SIGTERM，每次停止会用满 30 秒宽限，时限按此计算。本文件也在完整 `pnpm test:docker` 的发现范围内。
+- 32.3 本机全栈（`pnpm test:stack`，真实 Document Server；并入现有车道）：
+  - 栈车道的 compose 配置同样启用部署目录；其中 `assets/fonts` 是指向仓库 `assets/fonts` 的符号链接，不复制（现有断言按 realpath 核对字体挂载源）。往返和拒绝的代码放在新文件 `platform/test/backup-stack-fixture.ts`；`platform-stack.stack.test.ts` 的有效行数约 799（上限 800），净增不超过一行。
+  - 拒绝：在现有的「两个编辑器都打开」的位置（31.1 调 `busy` 的地方）运行一次备份：非零退出、列出两个员工和 `编辑器打开`、容器标识和 `StartedAt` 不变、没有备份目录。
+  - 往返：放在车道的最后（平台一停，容器里的确定性模型替身就没了，所以不能放在中间）：新造一个 forgotten 副本并记下它每个文件的 sha256 和修改时间 → 每 5 秒调一次 `busy` 直到它以 0 退出且没有输出（刚关闭的编辑器和保活连接会让不带 `--force` 的备份被拒绝；上限沿用现有的结算时限）→ 备份 → 移除副本并确认为零 → 恢复 → 等 Document Server 就绪 → 副本回到原样（逐文件 sha256 和修改时间）、Document Server 的容器标识和三个匿名卷的名字不变、员工 A 重新启动后工作区文件的摘要不变 → 清掉副本。
+  - `vitest.config.ts` 的栈时限账本加一行并改总和，`docs/LOCAL_STACK.md` 的表格加一行。
+- 离线包清单：`scripts/offline-pack.mjs` 的文件清单加 `deploy/backup.sh`、`deploy/restore.sh`，`platform/test/offline-pack.integration.test.ts` 的目录树、可执行文件断言和文件数同步；两个脚本的模式为 100755。#829 的 PR 也可能动这个测试，两个 PR 依次合入。
+- 文档：`deploy/README.md` 加一节（两个命令、`COMPOSE_FILE` 约定、备份目录的内容和保密、失败时的行为、恢复不回滚及重新执行）；`platform/test/README.md` 的部署证据句补上新文件。`docs/DEPLOY.md` 不在本 PR（32.4）。
+- 必须保持：现有部署用例的 compose 调用形态和观察器；`pnpm test:deploy` 现有两个文件的行为；`deploy/import.sh`、`install.sh` 不改；`.env.example` 不变；脚本只作用于 `dsh-team` 前缀的卷和容器、本部署的 compose 服务、记录的两个目录和当前目录的 `.env`、`deploy/`。
+- 需要真实运行确认（实现方跑不了，由编排方在车道和本机栈上确认，PR 描述如实写）：显式不带 `-f` 时 `COMPOSE_FILE` 的生效和相对路径解析；配置不变时 `compose up -d` 不重建容器；平台在 30 秒内以 0 退出；pax 格式是否保住 forgotten 副本依赖的修改时间精度；`busy` 对真实运行中回合的判定（31.1 的 Docker 证据只有编辑器）；Docker Desktop 上部署目录里符号链接形式的 `assets/fonts` 作为绑定源；Docker Desktop 的绑定挂载上以 root 解包并恢复数据目录属主后，平台（uid 1000）能否照常读写；`compose stop` 之后的 `up -d` 只启动原容器（先例只证明了对运行中容器的 `up -d`）。
+- 证据：`pnpm check` 退出 0；`pnpm lint:shell` 退出 0；两个脚本测试文件和 `offline-pack` 测试退出 0；`pnpm lint:pr origin/main HEAD` 退出 0；`git ls-files -s deploy/backup.sh deploy/restore.sh` 为 100755；先红；变异体（至少：恢复不核对某一项预检、预检失败后仍有写调用、备份失败后不重启服务、失败后留下 `.work`、归档没有排除 `admin.token`、卷创建时不带标签、Document Server 写入先于 `up --no-start`、脚本调用了 `down`、输出里出现 `.env` 的值、`--force` 不记录 `interrupted`、恢复在写回 `.env` 之前调用 compose、不规范的记录路径被接受、归档流摘要不比较、`deploy/*.sh` 恢复后丢了可执行位、清单在平台停止之前取）。编排方：`pnpm lane:vps` 加 `pnpm lane:vps:post`（含新的 `test:deploy` 文件），以及本机 `pnpm test:stack`。
+- 不做：`docs/DEPLOY.md` 的章节（32.4）；升级和回滚（33.x）；单个员工的恢复；加密；压缩；迁移版本的比较；恢复失败的自动回滚。
+- 改动行数：远超 400 行（契约行要求三个任务同一 PR），`diff-limit-exempt` 由编排方按授权决定并在 PR 描述写明原因。
+
+Review focus (32.1–32.3): 恢复在预检全部通过之前零写入；从 `backup.json` 读出的路径在使用之前经过规范性校验，宿主上从不对它们执行 `rm`；新主机（`install.sh` 的产物）上恢复能走通；写入只触及记录的卷、两个目录和当前目录的 `.env`、`deploy/`；备份的每条失败路径都重启已停的服务且不留半个备份目录；脚本从不 `down`、从不打印密钥、不依赖宿主的 tar；`busy` 的解析是全函数，忙碌和无法确认都不被当成空闲；员工卷写回后标签不变；Document Server 的卷按挂载路径对应到当前的卷；脚本以 `/bin/dash` 运行，宿主一侧只用 POSIX 工具和选项；测试夹具没有关闭观察器，脚本里没有测试专用开关；真实往返核对的是内容（摘要），不是「命令退出 0」。
 
 ## 33. 升级、回滚与演练（`deploy/`、`platform/test/`）
 
