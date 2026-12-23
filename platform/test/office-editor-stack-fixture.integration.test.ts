@@ -457,6 +457,7 @@ function editorLane(retire: () => Promise<void>): OfficeEditorLane {
   return {
     session: { base: BASE, directory: DIR, email: 'a@x.test', password: 'p', timeout: 500 },
     administrator: { base: BASE, cookie: 'platform_session=administrator' },
+    instance: 'dsh-team-u-a1b2c3d4e5f6',
     ...{ exec, run: (args) => exec(args.slice(4)), retire },
     provider: () => Promise.resolve({ readBacks: 0, readBackHits: 0, requests: 0 }),
     namespaceRead: () => Promise.reject(new Error('no holder read before both editors open')),

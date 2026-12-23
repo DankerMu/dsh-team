@@ -89,6 +89,7 @@ it('injects a fresh 64-hex JWT into the private env file and hands it only to th
   expect(first.text.split('\n').filter((line) => line.startsWith(`${KEY}=`)).length).toBe(1);
   expect(second.written.documentServerJwt !== jwt).toBe(true);
   expect(second.environment[KEY] === second.written.documentServerJwt).toBe(true);
+  expect(CANARY in first.environment).toBe(false);
 });
 
 it.each([
@@ -352,6 +353,7 @@ const exists = (path: string) =>
     () => false,
   );
 
+const CANARY = 'DSH_TEAM_TEST_CANARY';
 it('points the argv into a deployment directory holding a 0600 .env and a byte copy of deploy/', async () => {
   const { repository, deployment, base } = await deploymentRoot();
   const fontsDir = join(repository, 'fonts');
@@ -378,9 +380,10 @@ it('points the argv into a deployment directory holding a 0600 .env and a byte c
     'dsh-team-test-project',
   ]);
   expect((await stat(join(deployment, '.env'))).mode & 0o777).toBe(0o600);
-  expect(parseEnv(await readFile(join(deployment, '.env'), 'utf8')).PLATFORM_IMAGE).toBe(
-    'sha256:platform',
-  );
+  const written = parseEnv(await readFile(join(deployment, '.env'), 'utf8'));
+  expect(written.PLATFORM_IMAGE).toBe('sha256:platform');
+  // A value nothing consumes or prints, so a script that echoes .env shows up in its output.
+  expect(/^[0-9a-f]{32}$/.test(written[CANARY] ?? '')).toBe(true);
   expect(await exists(join(repository, 'compose.env'))).toBe(false);
   for (const [file, mode] of [
     ['compose.yml', 0o644],

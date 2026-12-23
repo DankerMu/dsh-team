@@ -13,6 +13,7 @@ import {
   prepareDeploymentRestart,
 } from './deployment-observer-fixture.ts';
 import { DOCUMENT_SERVER, DOCUMENT_SERVER_NET } from './document-server-net-fixture.ts';
+import { output } from './docker-cleanup.ts';
 import { DOCKER_CLI_PATH, isAbsentResource } from './docker-command.ts';
 import type { UserImageLifecycle } from './user-image-fixture.ts';
 
@@ -45,7 +46,8 @@ function realDocker(): string {
  * POSIX sh: every call ends in `exec <real docker> "$@"`, so standard input and output, the exit
  * status and signals are Docker's own (archives stream through it). Only a call that would start
  * the platform (compose `up` other than `--no-start`, `start`, `restart`) first waits at a file
- * gate, and a `stop` naming `failStop` exits 1 without calling Docker.
+ * gate (exiting 1 once the test marks the gate failed), and a `stop` naming `failStop` exits 1
+ * without calling Docker.
  */
 function wrapper(real: string, gate: string, failStop: string | undefined): string {
   const fail = failStop ? `case " $* " in ' stop '*' ${failStop} '*) exit 1 ;; esac\n` : '';
@@ -60,6 +62,7 @@ if $starts; then
   : > '${gate}/'$$.wait
   i=0
   while [ ! -e '${gate}/'$$.go ]; do
+    [ ! -e '${gate}/failed' ] || exit 1
     i=$((i + 1))
     [ "$i" -le ${String(GATE_SECONDS * 10)} ] || exit 1
     sleep 0.1
@@ -81,12 +84,53 @@ export const stderrTail = (label: string, result: ScriptResult) =>
   `${label}, stderr ends ${JSON.stringify(result.stderr.slice(-800))}`;
 
 /** Where and how a script runs: the deployment directory, its compose argv (for COMPOSE_FILE
- * and COMPOSE_PROJECT_NAME), the managed DOCKER_CONFIG and a private scratch directory. */
+ * and COMPOSE_PROJECT_NAME), the managed DOCKER_CONFIG, a private scratch directory, and the
+ * employees this run registered with a read-only Docker runner to check the host against. */
 export interface ScriptTarget {
   readonly cwd: string;
   readonly compose: readonly string[];
   readonly dockerConfig: string;
   readonly scratch: string;
+  readonly users: readonly string[];
+  readonly read: (args: string[]) => Promise<string>;
+}
+
+const EMPLOYEE_VOLUME = /^dsh-team-(?:home|work)-(.*)$/;
+/**
+ * The scripts act host-wide: they stop and remove every container labelled `dsh-team.user` and
+ * rewrite every `dsh-team-home-*`/`dsh-team-work-*` volume. Before a test runs one, every such
+ * container and volume must belong to an employee this run registered; otherwise it throws,
+ * naming the first foreign one (a developer's `pnpm dev` platform, a leftover on a shared host).
+ * Only listings; nothing is changed.
+ */
+export async function requireOwnEmployees(
+  read: (args: string[]) => Promise<string>,
+  users: readonly string[],
+): Promise<void> {
+  const own = new Set(users);
+  const format = '{{.Names}}\t{{.Label "dsh-team.user"}}';
+  const containers = await read([
+    'ps',
+    '--all',
+    '--filter',
+    'label=dsh-team.user',
+    '--format',
+    format,
+  ]);
+  for (const line of containers.split('\n').filter((entry) => entry !== '')) {
+    const [name = '', user = ''] = line.split('\t');
+    if (!own.has(user))
+      throw new Error(
+        `Refusing to run a backup script: container ${name} belongs to employee "${user}", not to this run`,
+      );
+  }
+  for (const name of (await read(['volume', 'ls', '--format', '{{.Name}}'])).split('\n')) {
+    const user = EMPLOYEE_VOLUME.exec(name)?.[1];
+    if (user !== undefined && !own.has(user))
+      throw new Error(
+        `Refusing to run a backup script: volume ${name} does not belong to this run`,
+      );
+  }
 }
 
 /**
@@ -101,6 +145,7 @@ export async function runScript(
   failStop?: string,
 ): Promise<ScriptResult> {
   if (!existsSync('/bin/dash')) throw new Error('/bin/dash is missing');
+  await requireOwnEmployees(target.read, target.users);
   const bin = await mkdtemp(join(target.scratch, 'script-bin-'));
   const gate = join(bin, 'gate');
   await mkdir(gate, { mode: 0o700 });
@@ -131,14 +176,23 @@ export async function runScript(
     });
   });
   const released = new Set<string>();
-  while (!state.done) {
-    for (const name of await readdir(gate)) {
-      if (!name.endsWith('.wait') || released.has(name)) continue;
-      released.add(name);
-      await gated();
-      await writeFile(join(gate, name.replace(/\.wait$/, '.go')), '');
+  try {
+    while (!state.done) {
+      for (const name of await readdir(gate)) {
+        if (!name.endsWith('.wait') || released.has(name)) continue;
+        released.add(name);
+        await gated();
+        await writeFile(join(gate, name.replace(/\.wait$/, '.go')), '');
+      }
+      await delay(POLL_MS);
     }
-    await delay(POLL_MS);
+  } catch (error) {
+    // A failed gate never opens: every waiting or later gated call exits 1 at once, and the
+    // script ends here instead of waiting out GATE_SECONDS (its trap's restart also fails fast).
+    await writeFile(join(gate, 'failed'), '');
+    child.kill('SIGTERM');
+    await closed;
+    throw error;
   }
   const status = await closed;
   step(`${script} exited ${String(status)}`);
@@ -146,13 +200,14 @@ export async function runScript(
 }
 
 /**
- * runScript on an observed test:deploy deployment: at a gated start, a stopped platform first
+ * runScript on an observed test:deploy deployment of these employees: at a gated start, a stopped platform first
  * gets its observer generation reserved (prepareDeploymentRestart requires its clean exit);
  * after the script, a restarted platform is bound to that generation and must become healthy.
  */
 export async function runDeployScript(
   lifecycle: UserImageLifecycle,
   deployment: Deployment,
+  users: readonly string[],
   script: 'backup' | 'restore',
   args: readonly string[],
   failStop?: string,
@@ -166,6 +221,9 @@ export async function runDeployScript(
     compose: deployment.compose,
     dockerConfig: scratch,
     scratch,
+    users,
+    read: async (command: string[]) =>
+      output(await lifecycle.commandAsync(command, 30_000), command),
   };
   const result = await runScript(
     target,

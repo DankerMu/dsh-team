@@ -28,8 +28,12 @@ const LABEL = (name: string) => `{{index .Config.Labels "com.docker.compose.${na
 const nothing = () => Promise.resolve();
 
 /** The deployment directory, compose files and project Compose recorded on the platform; the
- * lane's private directory (its DOCKER_CONFIG) holds the deployment directory. */
-async function scriptTarget(run: DockerOutput): Promise<ScriptTarget> {
+ * lane's private directory (its DOCKER_CONFIG) holds the deployment directory. `instances` are
+ * the containers of the employees this run registered, `dsh-team-u-<id>`. */
+async function scriptTarget(
+  run: DockerOutput,
+  instances: readonly string[],
+): Promise<ScriptTarget> {
   const label = async (name: string) =>
     (await run(['container', 'inspect', '--format', LABEL(name), PLATFORM])).trim();
   const cwd = await label('project.working_dir');
@@ -38,7 +42,8 @@ async function scriptTarget(run: DockerOutput): Promise<ScriptTarget> {
   if (basename(cwd) !== 'deployment' || !existsSync(join(cwd, '.env')))
     throw new Error('The platform was not started from a deployment directory');
   const compose = [...files.flatMap((file) => ['--file', file]), '--project-name', project];
-  return { cwd, compose, dockerConfig: dirname(cwd), scratch: dirname(cwd) };
+  const users = instances.map((name) => name.replace(/^dsh-team-u-/, ''));
+  return { cwd, compose, dockerConfig: dirname(cwd), scratch: dirname(cwd), users, read: run };
 }
 
 /** The private backups directory beside the deployment directory, resolved as the scripts do. */
@@ -65,8 +70,11 @@ export interface BackupRefusal {
 
 /** deploy/backup.sh while A's and B's editors are open (beside 31.1's `busy`): its result, whether
  * every container kept its identity and start time, and what the backups directory holds. */
-export async function backupWhileOpen(run: DockerOutput): Promise<BackupRefusal> {
-  const target = await scriptTarget(run);
+export async function backupWhileOpen(
+  run: DockerOutput,
+  instances: readonly string[],
+): Promise<BackupRefusal> {
+  const target = await scriptTarget(run, instances);
   const directory = await backups(target);
   const before = await containers(run);
   const result = await runScript(target, 'backup', [join(directory, 'refused')], nothing);
@@ -124,6 +132,9 @@ const workDigest = (lane: Pick<ArchiveLane, 'exec'>) =>
 
 export interface RoundTripLane extends ArchiveLane {
   readonly run: DockerOutput;
+  /** A's container; B's comes from `secondEmployee` (started once, retired before the end). */
+  readonly instance: string;
+  readonly secondEmployee: () => Promise<string>;
   /** The administrator restart of A's instance, awaited until it runs. */
   readonly restart: () => Promise<unknown>;
   /** The docservice count at the first Office lane and at the first healthy sample. */
@@ -149,7 +160,7 @@ export async function expectNoDocserviceRespawn(lane: RoundTripLane) {
  * keeps its container and anonymous volumes, and A's instance holds the same work tree.
  */
 export async function forgottenRoundTrip(lane: RoundTripLane, kA: string): Promise<void> {
-  const target = await scriptTarget(lane.run);
+  const target = await scriptTarget(lane.run, [lane.instance, await lane.secondEmployee()]);
   const directory = join(await backups(target), 'round-trip');
   const copy = await forgottenFiles(lane, kA);
   expect(copy.length, 'the fresh forgotten copy holds files').toBeGreaterThan(0);

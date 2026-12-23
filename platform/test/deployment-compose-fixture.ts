@@ -76,7 +76,8 @@ export interface ComposeConfiguration {
    * A real deployment directory (backup and restore, tasks.md 32.2 and 32.3): the env file is its
    * 0600 `.env`, `deploy/` is a byte copy of the repository's, and the argv's project directory,
    * env file and base compose file point into it. Without the local lane's stand-in it also holds
-   * `assets/fonts` as a link to the repository's. Absent, the argv and `compose.env` are unchanged.
+   * `assets/fonts` as a link to the repository's, and its `.env` a `DSH_TEAM_TEST_CANARY` value.
+   * Absent, the argv and `compose.env` are unchanged.
    */
   readonly deploymentDirectory?: string;
 }
@@ -147,7 +148,11 @@ export async function writeComposeConfiguration(
     delete environment.DOCUMENT_SERVER_JWT_SECRET;
   if (configuration.platformImage === null) delete environment.PLATFORM_IMAGE;
   const deployment = configuration.deploymentDirectory;
-  if (deployment !== undefined) await writeDeploymentDirectory(configuration, deployment);
+  if (deployment !== undefined) {
+    await writeDeploymentDirectory(configuration, deployment);
+    // Read by nothing and printed by nothing: a backup or restore output holding it echoed .env.
+    environment.DSH_TEAM_TEST_CANARY = randomBytes(16).toString('hex');
+  }
   const projectDirectory = deployment ?? repositoryRoot;
   const environmentPath =
     deployment === undefined ? join(directory, 'compose.env') : join(deployment, '.env');
