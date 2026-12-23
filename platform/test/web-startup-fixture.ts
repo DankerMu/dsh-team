@@ -202,7 +202,8 @@ export async function observeWebEndpoint(
   }
 }
 
-function processScript(trustedHost: string): string {
+/** The live DSH process facts (pid, parent, euid, telemetry flag), never its environment. */
+export function processScript(trustedHost: string): string {
   return `
 import json, os, pathlib, shutil
 cli = os.path.realpath(shutil.which("dsh"))

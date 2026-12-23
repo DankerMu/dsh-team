@@ -151,10 +151,14 @@ export function containerDocument(result: DockerCommandResult): Record<string, u
   return record(rows[0]);
 }
 
-/** Read-only: this run's exact fixed platform, or undefined on exact daemon absence. */
+/**
+ * Read-only: this run's exact fixed platform, or undefined on exact daemon absence. `ownership`
+ * replaces the test-run label, e.g. the compose project of a deployment without an override file.
+ */
 export async function ownedDeploymentPlatform(
   commandAsync: AsyncDockerCommand,
   runId: string,
+  ownership: Readonly<Record<string, string>> = { [OWNER_LABEL]: runId },
 ): Promise<{ id: string; state: Record<string, unknown> } | undefined> {
   const args = ['container', 'inspect', DEPLOYMENT_PLATFORM];
   const inspected = await commandAsync(args, 30_000);
@@ -165,7 +169,7 @@ export async function ownedDeploymentPlatform(
   const labels = record(record(platform.Config).Labels);
   if (
     platform.Name !== `/${DEPLOYMENT_PLATFORM}` ||
-    labels[OWNER_LABEL] !== runId ||
+    Object.entries(ownership).some(([label, value]) => labels[label] !== value) ||
     typeof platform.Id !== 'string'
   )
     throw new Error('Refusing shutdown of an unowned deployment');
@@ -176,8 +180,9 @@ export async function ownedDeploymentPlatform(
 export async function drainDeploymentPlatform(
   commandAsync: AsyncDockerCommand,
   runId: string,
+  ownership?: Readonly<Record<string, string>>,
 ): Promise<string | undefined> {
-  const platform = await ownedDeploymentPlatform(commandAsync, runId);
+  const platform = await ownedDeploymentPlatform(commandAsync, runId, ownership);
   if (platform === undefined) return undefined;
   if (platform.state.Status === 'created') return platform.id;
   if (platform.state.Running === true) {
