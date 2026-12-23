@@ -49,5 +49,5 @@
     }
   },
   "ignoreDependencies": ["@deepseek-ai/dsh-llm", "@deepseek-ai/dsh-session-checkpoint-policy"],
-  "ignoreBinaries": ["hurl", "shellcheck", "systemd-run", "flock", "busctl", "openssl"]
+  "ignoreBinaries": ["hurl", "shellcheck", "systemd-run", "flock", "busctl", "openssl", "free"]
 }
