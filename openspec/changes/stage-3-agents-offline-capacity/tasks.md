@@ -4716,11 +4716,78 @@ Review focus (29.1): 上传的包有任何不一致时没有受信步骤被启�
 
 依赖：第 28、29 组。
 
-- [ ] 30.1 包内安装文档 `docs/INSTALL.md`：离线全新安装步骤（`deploy/install.sh`、填写 `.env`、启动、`pnpm --silent cli admin create`、插件安装源指向内网或关闭、关闭仓库探测、保持联网工具关闭）、模型配置为公网的 `deepseek-v4.1-flash` 地址和密钥变量名、RAGFlow 内网地址；写明运营方要提供的内网地址，以及模型出口是唯一需要放行的公网地址
+- [ ] 30.1 包内安装文档 `docs/INSTALL.md`：离线全新安装步骤（`deploy/install.sh`、填写 `.env`、启动、在平台容器里运行 `node platform/dist/cli.js admin create <email>` 创建管理员（包里没有 pnpm）、插件安装源指向内网或关闭、关闭仓库探测、保持联网工具关闭）、模型配置为公网的 `deepseek-v4.1-flash` 地址和密钥变量名、RAGFlow 内网地址；写明运营方要提供的内网地址，以及模型出口是唯一需要放行的公网地址
 - [ ] 30.2 giap-vps 离线安装证明用例 `platform/test/offline-install.offline.test.ts`（design 决定 17，`offline-proof`）：按 30.1 的命令序列安装；按镜像名过滤的 Docker 事件里无拉取、镜像 ID 一致、遥测关闭、Document Server 健康且挂载的字体文件与包内字体逐个 sha256 一致、出站目的地址在允许集合内且模型是唯一外部地址；再把模型地址改为 `http://192.0.2.1/v1` 重启实例，登录、文件区、Office 编辑器、知识库面板仍可用、模型明确报错；不改 daemon 和防火墙，不做内网重跑；验证：受信父会话 `pnpm lane:vps:offline <label> - <sha> <branch>` 运行该用例并留存证据
 
 Suggested fixture level: expanded - 共享主机上的部署级验证
 Minimal mergeable slice: atomic - 安装文档的命令序列就是证明用例执行的序列，必须一起合入
+
+Fixture (30.1–30.2；#830): fixture level expanded。
+
+Risk packs: selected - 共享验证主机（真实 Document Server、从包导入的镜像、固定容器名、部署锁、围栏和资源日志、磁盘与内存）；网络出站取证（抓包的特权调用、目的地址集合、宿主代理与 DNS）；密钥处理（模型密钥只经后台接口进入平台，不进日志、不发往不可达地址）；浏览器取证（验证主机上经隔离浏览器操作页面）；离线包清单（新增包内文件）；文档与执行一致（安装文档的命令就是用例执行的命令）。not selected - 平台源码（不改 `platform/src/`）；关键路径；HTTP 契约；车道脚本（除非第一次真实运行证明车道有错，那时在本 PR 里修并写明）；升级回滚（33.x）；容量（38.x）。
+
+- 事实（只读核对；标「未验证」的只有真实运行能定）：
+  - 契约：规格 `offline-delivery` 的安装文档要求和「离线安装证明」的场景、design 决定 17 的六项证据，这里不重抄。契约行：30.1 与 30.2 同一 PR。
+  - 离线步骤给用例的东西（29.1）：工作目录是暂存根下的 `source`；环境里有 `DSH_TEAM_OFFLINE_PACKAGES`（指向 `packages.json`，内容 `{"new": <目录>, "old": <目录或 null>}`）、`DSH_TEAM_CI_RESOURCE_JOURNAL`（即 `test-offline-resources.jsonl`）、`DMXAPI_KEY`、浏览器运行时的变量；整个单元在 `docker` 组里；没有受管账本，也没有部署观察器。围栏要求资源日志存在、登记的目标全部消失、没有名字以 `dsh-team` 或 `dsh-browser` 开头的残留、daemon 和外部容器不变。
+  - 实测（2026-12-23，本机对 `81f5585d` 打包）：一个包 2.0 G（Document Server 归档 1.2 G、用户镜像 601 M、平台镜像 89 M、字体约 131 M），打包 5 分半。验证主机 4 核、7 GiB 内存、根分区在车道运行中空闲约 26 G，Docker 数据根在同一分区，主机上没有 `onlyoffice/documentserver` 镜像。一个包的暂存（归档加解开的目录）约 4 G，导入后的镜像另算；本任务不需要裁剪车道的上传。
+  - 现有的部署夹具（`withDeployment`）不能用：它构建车道自己的镜像、用 Document Server 替身、给 compose 叠加带测试标签的覆盖文件、依赖部署观察器。按安装文档的命令序列安装，需要一个新的夹具。
+  - 包里没有 pnpm 和源码：管理员只能用 `docker compose --project-directory . --env-file .env -f deploy/compose.yml exec platform node platform/dist/cli.js admin create <email>` 创建（`docs/DEPLOY.md` 已是这个写法）。任务行里的 `pnpm --silent cli admin create` 在包里不可用。
+  - 平台的默认设置：插件安装源默认是两个公网仓库，仓库探测默认开启，联网工具默认关闭。离线安装必须先经后台接口改掉前两项。
+  - `platform/test/egress-capture.ts` 只按端口 53、80、443 计数，过滤器写死，不记目的地址，抓不到平台端口上的流量；它的特权调用是 `sudo -n` 下的 `timeout`、`nsenter`、`tcpdump`，2026-11-12 在受管车道里可用，在离线单元里是否可用未验证。
+  - 验证主机上的页面自动化只有隔离浏览器加映射页面那一套（`isolatedBrowserRuntime`、`openMappedPage`、`navigateReady`，真实模型用例已在用）；本机全栈车道那套 Playwright 夹具不在主机上运行。
+  - 主机上没有 RAGFlow；平台没有配置 RAGFlow 时知识库面板显示「未配置」状态。
+  - 真实模型：`https://www.dmxapi.cn/v1`、`deepseek-v4.1-flash`，密钥变量名 `DMXAPI_KEY`。
+- 决定（编排方按用户 2026-12-22 的授权作出）：
+  - 一个 PR：新夹具的导出没有调用方时过不了死代码检查，所以夹具、抓包的扩展、用例、安装文档和包清单一起合入。实现分三段，每段之后由编排方跑一次真实的离线车道再继续：① 安装与镜像、遥测、字体四项；② 出站审计；③ 页面检查与模型不可达阶段。
+  - 管理员命令按包里可用的写法（上面那条 compose exec）；任务行相应改掉。
+  - 安装文档的后台配置步骤给出接口和页面两种做法里页面的做法（运营方用浏览器），用例走同样的接口。
+  - 知识库面板的「仍可用」：主机上没有 RAGFlow，断言面板能打开并显示未配置状态，不造 RAGFlow 替身；安装文档写明内网 RAGFlow 由运营方提供。配置了 RAGFlow 的回答带来源由 41.1 的内网清单复核。
+  - `onlyoffice/documentserver:9.4.0` 不带本项目前缀：用例不删除它（「只对自建资源做破坏性操作」），也不把它写进资源日志；围栏不要求删除。PR 描述写明它会留在主机上，之后的离线运行复用它（导入是幂等的）。
+  - 抓包覆盖员工实例的网络命名空间（契约的出站审计）和平台容器的网络命名空间（「平台运行时没有安装」需要证据，实例的抓包看不到平台）；Document Server 自己的出站不在本用例里取证，PR 描述写明。
+  - 模型不可达阶段用占位密钥，不把真实密钥发往 `http://192.0.2.1/v1`。
+  - 页面检查用主机上已有的隔离浏览器加映射页面，判据是 DOM 上的稳定属性，不引入 Playwright。
+  - 不调低实例的内存上限（安装文档里没有这一步）；只启动一个员工实例。
+- `docs/INSTALL.md`（进包；面向运营方，中文）：
+  - 前置：Linux amd64、Docker 和 Compose 的最低版本、操作用户；不需要 Node、pnpm、Git 和公网。
+  - 步骤，每条命令单独成行、可原样复制：建部署目录和两个数据目录（`install -d -m 700`，绝对路径，归 uid 1000）→ 在包目录里 `sh deploy/install.sh <部署目录>` → 填 `.env`：必填项 `PLATFORM_HOST=0.0.0.0`、`PLATFORM_PORT`、`PLATFORM_PUBLIC_URL`、`PLATFORM_DATA_DIR`、`PLATFORM_MANAGED_CONFIG_DIR`、`DEPLOY_DOCKER_GID`、`PLATFORM_SECCOMP_PROFILE=/app/images/seccomp/dsh-user.json`、`DOCUMENT_SERVER_JWT_SECRET`；`PLATFORM_IMAGE` 和 `PLATFORM_USER_IMAGE` 已由安装脚本写入，不要改，也不需要 `docker pull`；其余变量的含义引用 `docs/DEPLOY.md` 的变量表，不复制 → 启动（`docker compose --project-directory . --env-file .env -f deploy/compose.yml up -d`，等 Document Server 健康）→ 创建管理员（上面那条 compose exec）→ 后台设置：插件安装源改为内网镜像地址并关闭仓库探测、联网工具保持关闭、模型（公网地址、模型名；密钥在后台模型设置页输入，不进文档、命令行和 `.env`，平台以变量 `DSH_TEAM_MODEL_API_KEY` 交给实例，文档只出现这个变量名）、RAGFlow 的内网地址和密钥同样在页面里填。
+  - 运营方必须提供的内网地址清单；「模型出口是唯一需要放行的公网地址」；已有 `.env` 时安装会拒绝并提示升级脚本（升级脚本在后续版本的包里才提供，文档注明）；包里的 `docs/DEPLOY.md` 是源码构建手册，这里只引用它的变量表和 Document Server 小节（它的变量表把平台镜像写成本地构建的标签、并让人拉取镜像，离线安装不适用，文档写明以本文为准）。
+  - `docs/DEPLOY.md` §1 前置条件里「不提供断网安装材料」的那一句改为指向本文档（只改这一处；它开头和结尾说「本文档不是离线手册」仍然成立，不改）。
+- 包清单：`scripts/offline-pack.mjs` 的文件清单加 `docs/INSTALL.md`，`platform/test/offline-pack.integration.test.ts` 的目录树和文件数同步。此后不含 `docs/INSTALL.md` 的提交不能再被打包（`scripts/README.md` 已写明旧提交的限制）。
+- 抓包的目的地址模式（`platform/test/egress-capture.ts`，同一实现加一个模式，不另写一份；进程启动、特权调用、监听确认、停止和退出确认共用，现有按端口计数模式的命令参数、计数和错误文字逐字不变）：
+  - 只记连接发起：过滤器为 `(tcp[tcpflags] & (tcp-syn|tcp-ack)) == tcp-syn or udp or icmp or ip6`。非回环接口上出方向的 TCP `Flags [S]` 记为「地址:端口/tcp」，UDP 记为「地址:端口/udp」，其余记为「地址/<协议>」；回包不计（平台和 Document Server 连进实例时，实例的回包也是出方向）。回环上的行只解析、不计入，但其中内置 DNS 的应答另用（见允许集合）。不记载荷。去重后的条目超过 64 条时失败而不是丢弃。
+  - 保留金丝雀：停止前向该网络网关的 udp/9 发一个包，停止要等到它出现；它的目的地址必须出现，并从审计集合里单列，不算违规。
+  - `egress-capture.integration.test.ts` 先红：解析样例行得到目的集合、回包不计、回环不计、入方向不计、IPv6 和 ICMP 的记法、超限失败、无法解析的行失败、金丝雀单列、缺金丝雀失败；旧模式的用例不改。
+- 离线部署夹具（`platform/test/offline-deployment-fixture.ts`，33.2 和 38.5 复用）：
+  - 读 `DSH_TEAM_OFFLINE_PACKAGES`；变量缺失或文件不合法时失败并点名（不跳过）。
+  - 准入，全部在任何写操作之前：取部署锁（非阻塞，持有到清理结束）；运行用户的 uid 是 1000（平台容器以它运行；夹具不 chown）；三个固定名字的容器都不存在；Compose 版本够；Docker 数据根所在分区的空闲不少于 12 GiB（一个包导入后的镜像加解开的 Document Server 层的保守估计，注释里写依据，第一次真实运行后按实测调整），不足时带数字失败。抓包特权的探测不在夹具里（只有安装证明用），放在用例自己的准入里：对自己的网络命名空间抓一秒，失败时点名 `sudo -n` 和具体命令。
+  - 登记在创建之前：两个包镜像（`dsh-team-platform:<sha12>`、`dsh-team-user:<sha12>`）的归属为镜像上的 `dsh-team.source-sha`；三个固定名字的容器和 compose 默认网络 `<项目名>_default` 的归属一律为 `{"com.docker.compose.project": <项目名>}`（compose 不加覆盖文件，这是这四个资源上唯一属于本次运行的标签，升级重建容器后也不变；现有删除函数按任意标签键核对，不用改）。清理日志读回时的归属文法不改：离线车道的资源日志只由围栏按种类和名字读取，不经 `readCleanupJournal`；保管清理和本机栈车道的文法保持只接受 `dsh-team.*` 键（放宽它会让别的车道能凭 compose 项目名删掉真实部署的容器）。平台排空对测试标签的硬要求改成可选的归属参数，现有调用方不传、行为不变，离线夹具传 compose 项目名这个键。员工的容器、两个卷和网络在注册该员工之后、启动实例之前，用现有的员工登记函数以 `dsh-team.user` 登记（为此从 `user-image-fixture.ts` 导出资源登记的构造函数，并把 pty 和员工登记函数对生命周期对象的依赖收窄到它们实际用到的字段）。
+  - 部署目录建在暂存根下 `deployments/dsh-team-offline-<8 位十六进制>`（compose 按目录名取项目名，网络名因此带本项目前缀）；数据目录和受管配置目录建在其中并归平台用户所有。
+  - 安装按文档的命令序列：`sh deploy/install.sh <部署目录>`（工作目录是包目录）→ 写 `.env` 的必填项（端口取空闲端口，JWT 密钥随机生成，不打印）→ `compose up -d` → 等 Document Server 健康（上限 8 分钟）和平台 `/healthz`。
+  - 夹具的接口不带安装证明专有的东西：准入、登记一个包的镜像、把一个包安装到一个部署目录、在部署目录里运行 compose、pty 创建管理员（复用现有的 pty 驱动）、清理；并给出包目录、部署目录、平台地址和 `images.json` 的内容。本 PR 只实现用例实际调用的部分（准入、登记一个包的镜像、把包安装到一个部署目录、在部署目录里运行 compose、pty 创建管理员、清理），按 33.2 能沿用的形状写（包和部署目录都是参数）；运行包里的其他脚本、第二个部署目录等由 33.2 在需要时加入，本 PR 不写、不导出。
+  - 清理在 `finally`：平台 SIGTERM 排空 → 按登记删除员工和 compose 的容器（带匿名卷）、卷、网络、两个包镜像 → 确认 Document Server 的匿名卷没有残留 → 删除部署目录 → 释放锁。清理自己的失败要让用例失败。
+  - 失败时的诊断写进步骤日志：`compose ps`、平台和 Document Server 日志的末尾、`free -m`、`df`；不含 `.env` 的值和密钥。
+- 用例 `platform/test/offline-install.offline.test.ts`（一个文件；一次安装；各项证据是各自的 `it`，顺序执行，后面的依赖前面的状态：前面失败时后面的以「前置未完成」失败，不跳过）：
+  - 顺序：① `beforeAll`（带明确时限）：准入（含抓包特权探测）→ 记下起始时刻并启动镜像事件流 → 安装 → 等健康 → 创建管理员 → 后台设置；② 文档与执行一致 → 镜像一致（三个标签和 compose 的三个容器）→ 字体；③ 真实任务与出站审计（第一次启动实例只在这里，同时核对员工容器的镜像 ID 和遥测）；④ 模型不可达阶段；⑤ 最后一个 `it`：停止事件流，判定无拉取和正向对照；`afterAll`：清理。
+  - 文档与执行一致：安装、启动、创建管理员三条命令在用例里写成模板常量，断言包里的 `docs/INSTALL.md` 逐字含每个模板；执行时只把 `<部署目录>`、`<email>` 换成本次的值，不加别的参数，工作目录与文档一致。
+  - 无拉取：事件流用 `docker events --since <起始时刻> --filter type=image --format '{{json .}}'` 流式读取（不在事后一次性查询：daemon 保留的事件数有限，共享主机上可能被冲掉）；按三个镜像名过滤后 `pull` 为零；正向对照：三个镜像（含 `onlyoffice/documentserver:9.4.0`）各至少一条 `load`，否则名字过滤写错时零拉取会假绿（事件形态未验证：第一次运行把过滤前后的事件都写进日志，按实际形态定对照；主机上已有 Document Server 镜像时导入可能不产生 `load`，那时按实际事件定它的对照并写明）。
+  - 镜像一致：三个标签的镜像 ID 等于 `images.json` 记录的清单摘要或配置摘要之一（`import.sh` 的判据）；平台、网络持有者、Document Server 容器的镜像 ID 与之相符；员工容器的在第③步核对。
+  - 字体：Document Server 为健康；字体挂载只读且源是部署目录的 `assets/fonts`；容器里字体目录的文件集合和逐个 sha256 与包里 `manifest.sha256` 的字体行双向相等（文件名以 NUL 分隔读取）。
+  - 后台设置（在 `beforeAll` 里，经后台接口）：插件安装源设为一个 `.invalid` 主机名的占位地址并关闭仓库探测；联网工具保持默认的关闭并读回确认；模型配置为真实地址、模型名和 `DMXAPI_KEY` 的值（只经这一个请求体进入平台）。
+  - 就绪前开始抓包：实例由平台创建和启动，用例拿不到启动钩子。每次启动之前先开 `docker events --filter type=container --filter event=start --filter container=dsh-team-u-<id> --format '{{json .}}'`，收到 start 事件后立即对该容器的网络命名空间开始抓包，并沿用现有的「先监听、后宣告」核对（实例日志里 web 就绪那一行必须晚于开始监听）；竞争输了就按现有的失败文字失败，不重试；证据里记录从 start 事件到开始监听的毫秒数。重启之前先停掉上一次抓包（重启后是新的网络命名空间）。
+  - 允许集合：平台地址和 Document Server 地址（从该员工网络的 `docker network inspect` 读出）；Docker 内置 DNS：回环上的 127.0.0.11 不计，它向上游的转发（如果出现在实例的命名空间里；未验证）计入「Docker 内置 DNS」，上游地址只取实例 `/etc/resolv.conf` 里 `# ExtServers:` 一行列出的地址的 53 端口（其中 `host(…)` 形式的条目表示查询从宿主的命名空间发出，实例里看不到，不进集合；第一段先按原文记录这一行，据此定解析规则），单独记进证据；模型：抓包里回环上内置 DNS 对模型主机名的 A 应答（沿 CNAME 链），并上抓包结束后在实例里 `getent ahostsv4` 的结果，这些地址的 443 端口。宿主若有透明代理，命名空间里看到的是改写之前的地址，与 DNS 应答一致，不另外处理。
+  - 真实任务与出站审计：注册员工、登录、启动实例（抓包如上）；完成一轮真实模型对话（写一个小文件并核对字节，复用真实模型用例已有的那套 RPC）；停止抓包。判据：出站集合包含于允许集合；模型地址至少出现一次，并且除 DNS 上游外是唯一的外部地址；抓包里没有对插件源占位主机名的 DNS 查询（运行时没有访问插件源）。同一时间窗口内用同一模式对 `dsh-team-platform` 的网络命名空间再抓一份：允许集合是它所连各网络上的私有地址加同样的 DNS 上游，外部地址数为 0（平台运行时没有安装）。平台这份的金丝雀以 `docker exec dsh-team-platform node -e <现有金丝雀脚本> <网关>` 发出（平台镜像的默认用户），网关取 `docker network inspect <项目名>_default` 的 IPAM 网关；它单列，不算违规。
+  - 遥测：复用现有的进程环境读取脚本（从 `web-startup-fixture.ts` 导出，不复制；它核对的受信主机取 `PLATFORM_PUBLIC_URL` 的主机和端口），容器里只返回「遥测已关闭」这一个布尔值；读任何容器字段只用 `--format` 取单个字段，不打印完整的 `docker inspect`，失败消息里不带容器环境（实例环境里有模型密钥和实例令牌，车道只对 `DMXAPI_KEY` 的值脱敏）。
+  - 模型不可达阶段：重启之前在实例里以员工用户用现有的 python-docx 写法生成一个 DOCX（不经模型）；经后台接口把模型地址改为 `http://192.0.2.1/v1` 并显式传占位密钥（不传会沿用真实密钥），重启实例并重新抓包，这一阶段允许集合里的模型项换成 `192.0.2.1:80/tcp`；登录、实例启动、文件区列出上一步的文件、打开那个 DOCX 的 Office 编辑器到就绪、知识库面板为未配置状态（页面检查经隔离浏览器的映射页面；编辑器和面板的选择器（提示框架、编辑器 iframe、`#editor_sdk`、就绪选择器、`data-dsh-team-kb-state`）搬进新的无依赖模块 `platform/test/office-dom-selectors.ts`（只导出字符串和纯函数，不导入 Playwright、vitest 或其他夹具）；`office-editor-stack-fixture.ts`、`office-hints-stack-fixture.ts`、`knowledge-panel-stack-fixture.ts` 改为从它导入，离线用例也只从它导入：直接从栈夹具导入会把 Playwright 和栈车道的播种脚本带进离线用例）；一轮对话用同一套 RPC 发出，时限 15 分钟，判据是对应的回合以错误结束、错误码属于传输类（不断言文字：不可达地址多半是连接超时而不是拒绝），记录从发送到终态的耗时，第一次真实运行后按实测收紧；这一阶段的出站集合包含于允许集合。
+  - 用例不改 daemon、防火墙和主机的 DNS；结束时主机上没有本次登记的任何资源。
+  - 第一段（①）除了它自己的四项，还把后两段依赖的未知量以「只记录、不判定」的方式收集进日志：新模式抓包的原始集合、实例 `resolv.conf` 的 ExtServers、从 start 事件到开始监听和到 web 就绪的耗时、Document Server 变健康的耗时、峰值时的 `free -m`、镜像事件的原始形态。
+- 时限：`beforeAll` 和 `afterAll` 显式给出（20 分钟和 10 分钟；钩子的默认时限只有 10 秒）、每个 `it` 用 `offline` 项目的默认时限；第一次真实运行后按实测把单元时限和用例时限记进 `vitest.config.ts` 的注释（29.1 留下的要求）。
+- 集成测试（不需要 Docker）：`offline-deployment-fixture.integration.test.ts` 覆盖包变量的拒绝、`.env` 必填项的写入（0600、其余行不变）、登记先于创建的顺序（用记录调用的替身）、清理顺序和「清理失败让用例失败」；抓包模式见上；`offline-pack` 的目录树。
+- 必须保持：现有 `pnpm test:docker`、`pnpm test:deploy` 用到的夹具行为不变（导出和可选参数的增加不改变现有调用的结果）；抓包的端口计数模式不变；车道脚本不改（见上）。
+- 证据：实现方：`pnpm check` 的各分项（格式、lint、类型、单元、死代码、重复代码、`pnpm lint:pr`）和上述集成测试退出 0，先红，变异体（文档少一条命令、`pull` 事件不判、正向对照去掉、镜像 ID 不比、字体少一个文件、目的地址超出集合不判、回包被计入、清理不删包镜像、登记晚于创建）。编排方：`pnpm lane:vps:offline <label> - <sha> <branch>` 在最终提交上通过，摘要贴进 PR 的 `## Runtime evidence`；同一提交上 `pnpm lane:vps` 加 `pnpm lane:vps:post`（Docker 证据门禁）。
+- 不做：内网重跑；RAGFlow 替身；删除 Document Server 镜像；Document Server 的出站取证；升级演练（33.2）；容量运行（38.5）；车道上传的裁剪。
+- 改动行数：远超 400 行（夹具、用例、抓包扩展、文档同一 PR），`diff-limit-exempt` 由编排方按授权决定并在 PR 描述写明原因。
+
+Review focus (30.1–30.2): 用例执行的命令与包里文档的命令逐字一致；每项证据都能在证据不成立时失败（无拉取有三个镜像的正向对照、目的地址集合是「包含于」且模型必须出现、只记连接发起）；compose 资源的归属键在升级重建后仍成立；登记先于创建，清理在失败路径上也执行且自己的失败不被吞掉；不删除、不登记不属于本项目的镜像；真实密钥和实例令牌不进日志和失败消息、不发往不可达地址；抓包的旧模式不变；夹具可被 33.2 和 38.5 复用而不带安装证明专有的东西；不改 daemon、防火墙。
 
 ## 31. 忙碌探测（`platform/src/cli.ts`；复用 `platform/src/orchestrator/` 的部分为关键路径）
 

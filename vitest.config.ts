@@ -47,8 +47,16 @@ export default defineConfig({
           // Run only by `pnpm lane:vps:offline` on the trusted host, one file at a time.
           include: ['platform/test/**/*.offline.test.ts'],
           fileParallelism: false,
-          // A starting point without measurements (tasks.md 29.1); the cases of 33.2 and 38.5
-          // adjust it from their own runs, accounted here as the stack project does.
+          // Measured (#830 stage 1, lane o830a, 2026-12-23): one package; the offline step took
+          // 6 min with install 35.7 s, compose up 2.5 s, the Document Server healthy after
+          // 238.7 s, the instance capture listening 167 ms and DSH Web ready 5 s after the start
+          // event. With all three stages (lane o830b) the step took about 7 minutes: the real
+          // turn ended in 4.2 s, the page checks in about 8 s and the unreachable turn in TIMEOUT
+          // after 79.8 s (lane o830f: page checks 3.5 s workbench, 0.2 s files, 3.7 s editor,
+          // 0.8 s panel). The case bound stays: the longest case, the model-unreachable phase,
+          // sums its own bounds, about ten times those measurements (the turn's 10 minutes
+          // included), to about 24 minutes (offline-install.offline.test.ts). The cases of 33.2 and 38.5 adjust it from their
+          // own runs, accounted here as the stack project does.
           testTimeout: 1_800_000,
         },
       },

@@ -1,6 +1,6 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { extname, join } from 'node:path';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import type { ConsoleMessage, Page } from '@playwright/test';
@@ -10,6 +10,7 @@ import type { DockerOutput } from './deployment-compose-fixture.ts';
 import { record } from './docker-cleanup.ts';
 import { createDockerCommands, isAbsentResource } from './docker-command.ts';
 import { DOCUMENT_SERVER } from './document-server-net-fixture.ts';
+import { hintsFrame, OFFICE_MOUNT as MOUNT } from './office-dom-selectors.ts';
 import { providerCounts, withWorkFiles, WORK } from './sidebar-archive-stack-fixture.ts';
 import type { ArchiveEntry, ArchiveLane } from './sidebar-archive-stack-fixture.ts';
 import {
@@ -30,7 +31,6 @@ export const COLLAB = '请勿在 AI 修改此文件时同时编辑；人工修�
 /** The Document Server startup-window note, verbatim: plugins/office-hints/client.js `RESTART`. */
 export const RESTART =
   'Office 服务刚启动或重启后约 2 分钟内，编辑器可能断开；如果断开，请稍后重新打开此文件，未保存的修改可能丢失。';
-const MOUNT = '/sidebar/onlyoffice/ds/';
 // dsh-sidebar-onlyoffice@0.2.0 src/client/locales.ts, zh then en: `loading`; then `loadFailed`,
 // `errFetch`, `errApi`, `errEditor`, `errEditorEvent`; last office-hints' own `UNAVAILABLE`.
 export const LOADING = ['正在打开 ONLYOFFICE …', 'Opening in ONLYOFFICE …'];
@@ -82,9 +82,6 @@ export interface OfficeFacts {
   readonly texts: readonly string[];
 }
 
-/** The office-hints wrapper around the editor of `name`, by its extension. */
-export const hintsFrame = (name: string) =>
-  `[data-dsh-team-office-hints="${extname(name).slice(1)}"]`;
 export const officeFacts = (name: string) => `(() => {
   const visible = ${visible};
   const frames = [...document.querySelectorAll('${hintsFrame(name)}')];

@@ -21,7 +21,8 @@ import type { ArchiveShape, Lane, LaneOptions, Scenario } from './vps-lane-fixtu
 
 const REPOSITORY = fileURLToPath(new URL('../../', import.meta.url));
 const SUBFONT = 'assets/fonts/sub/b.otf';
-// Design decision 16's tree at 28.2, with the fixture's two synthetic fonts.
+// Design decision 16's tree at 28.2 plus 30.1's docs/INSTALL.md, with the fixture's two synthetic
+// fonts.
 const TREE = [
   '.env.example',
   FONT,
@@ -31,6 +32,7 @@ const TREE = [
   'deploy/import.sh',
   'deploy/install.sh',
   'docs/DEPLOY.md',
+  'docs/INSTALL.md',
   'images.json',
   'images/documentserver.tar',
   'images/platform.tar',
@@ -139,7 +141,7 @@ it(
     const modes = (paths: string[]) => paths.map((path) => statSync(join(pkg, path)).mode & 0o777);
     expect(modes([...DIRECTORIES, ...EXECUTABLES])).toEqual(Array(9).fill(0o755));
     expect(modes(TREE.filter((path) => !EXECUTABLES.includes(path)))).toEqual(
-      Array(11).fill(0o644),
+      Array(12).fill(0o644),
     );
     expect(readFileSync(join(pkg, 'images.json'), 'utf8')).toBe(imagesJson(tags, world.digests));
     const listed = TREE.filter((path) => path !== 'manifest.sha256')

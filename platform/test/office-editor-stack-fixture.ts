@@ -7,11 +7,15 @@ import type { DockerOutput } from './deployment-compose-fixture.ts';
 import {
   docxCommand,
   documentServerReady,
-  hintsFrame,
   openHinted,
   serviceWorkerRefused,
   untilSeen,
 } from './office-hints-stack-fixture.ts';
+import {
+  EDITOR_AREA,
+  EDITOR_READY,
+  editorFrame as officeEditorFrame,
+} from './office-dom-selectors.ts';
 import { EXPECTED_INFO, guessedKeyInfo, registryKeys } from './office-isolation-stack-fixture.ts';
 import { DOCUMENT_SERVER } from './document-server-net-fixture.ts';
 import type { NamespaceRead } from './document-server-net-fixture.ts';
@@ -42,11 +46,7 @@ export const templateBase64 = async (run: DockerOutput, ext: Exclude<Ext, 'docx'
 export const writeArgv = (name: string, base64?: string) =>
   docxCommand(name, ...(base64 === undefined ? [PARAGRAPH] : ['--base64', base64]));
 // Adjustable without touching an assertion: §48's one visible editor iframe, its document area, save.
-const editorFrame = (ext: Ext) =>
-  `${hintsFrame(fileName(ext))} iframe[src*="/sidebar/onlyoffice/ds/"]`;
-const EDITOR_AREA = '#editor_sdk';
-// DS 9.4 app:face drops #loading-mask and masks input with .asc-loadmask until the content is ready.
-const EDITOR_READY = 'body:not(:has(#loading-mask, .asc-loadmask))';
+const editorFrame = (ext: Ext) => officeEditorFrame(fileName(ext));
 const SAVE_KEY = 'ControlOrMeta+s';
 // Where the document area is clicked, as fractions of its box, and the keys after the nonce: the
 // centre puts the DOCX caret in the text and selects an XLSX cell, which Enter commits; the PPTX

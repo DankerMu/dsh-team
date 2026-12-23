@@ -33,15 +33,17 @@ export interface AccountModel {
 }
 
 export async function registerDeploymentEmployee(
-  lifecycle: UserImageLifecycle,
+  lifecycle: Pick<UserImageLifecycle, 'registerResourceAsync'>,
   deployment: Pick<Deployment, 'base' | 'request'>,
   email: string,
+  password?: string,
 ) {
   const employee = await registerInstanceUser(
     deployment.base,
     deployment.base,
     email,
     deployment.request,
+    password,
   );
   const ownership = { 'dsh-team.user': employee.id };
   for (const [kind, name] of [
@@ -67,6 +69,36 @@ export async function disableEmployee(administrator: { base: string; cookie: str
 }
 
 /**
+ * `admin create <email>` through the container CLI's real PTY: `command` ends at the CLI entry and
+ * runs in `target.directory`; the password is typed twice and never echoed or passed as an argument.
+ */
+export function createAdministratorThroughTerminal(
+  target: { readonly directory: string; readonly dataDir: string },
+  command: readonly string[],
+  email: string,
+  password: string,
+  env?: Readonly<Record<string, string>>,
+): void {
+  const terminal = runPty(
+    {
+      directory: target.directory,
+      dataDir: target.dataDir,
+      databasePath: join(target.dataDir, 'platform.db'),
+    },
+    {
+      command,
+      args: ['admin', 'create', email],
+      actions: matchingPasswords(password),
+      secrets: [password],
+      ...(env === undefined ? {} : { env }),
+    },
+  );
+  expect(terminal.exitCode).toBe(0);
+  expect(terminal.leakedInput).toBe(false);
+  expect(terminal.modeRestored).toBe(true);
+}
+
+/**
  * Lane-independent accounts on a healthy deployed platform: administrator through the container
  * CLI's real PTY, login, shared model configuration, and one registered employee whose instance
  * resources are journaled before any start.
@@ -80,33 +112,23 @@ export async function prepareDeploymentAccounts(
   const email = 'administrator@deployment.example.test';
   const password = randomUUID();
   const initialize = () => {
-    const terminal = runPty(
-      {
-        directory: deployment.directory,
-        dataDir: deployment.dataDir,
-        databasePath: join(deployment.dataDir, 'platform.db'),
-      },
-      {
-        command: [
-          'docker',
-          '--config',
-          dirname(lifecycle.overlayDirectory),
-          ...deployment.compose,
-          'exec',
-          'platform',
-          'node',
-          'platform/dist/cli.js',
-        ],
-        args: ['admin', 'create', email],
-        actions: matchingPasswords(password),
-        secrets: [password],
-        // Docker Desktop's CLI lives only in /usr/local/bin; the Linux terminal PATH is unchanged.
-        ...(platform() === 'darwin' ? { env: { PATH: DOCKER_CLI_PATH } } : {}),
-      },
+    createAdministratorThroughTerminal(
+      deployment,
+      [
+        'docker',
+        '--config',
+        dirname(lifecycle.overlayDirectory),
+        ...deployment.compose,
+        'exec',
+        'platform',
+        'node',
+        'platform/dist/cli.js',
+      ],
+      email,
+      password,
+      // Docker Desktop's CLI lives only in /usr/local/bin; the Linux terminal PATH is unchanged.
+      platform() === 'darwin' ? { PATH: DOCKER_CLI_PATH } : undefined,
     );
-    expect(terminal.exitCode).toBe(0);
-    expect(terminal.leakedInput).toBe(false);
-    expect(terminal.modeRestored).toBe(true);
   };
   if (setup) setup.runSync('administrator-terminal', initialize);
   else initialize();

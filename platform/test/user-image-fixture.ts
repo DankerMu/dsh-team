@@ -305,7 +305,8 @@ export function runUserImage(
   return runImageLifecycle(probe, assertOutput, injectedCommand);
 }
 
-function createResourceRegistration(
+/** Exact-owned registration authority over `targets`, journaled before each creation. */
+export function createResourceRegistration(
   targets: CleanupTarget[],
   runId: string,
   command: DockerCommand,

@@ -1,4 +1,6 @@
 import type { BrowserRuntime } from '../../scripts/probe-browser-runtime.mjs';
+import type { CdpPage } from '../../scripts/probe-dsh-api-cdp.mjs';
+import type { MappedPageHandle } from '../../scripts/probe-mapped-host.mjs';
 
 /** In-page JS expressions (not CSS selectors) yielding one visible element, or nothing. */
 export declare function rowQuery(name: string): string;
@@ -137,3 +139,27 @@ export declare function observeWorkspaceDocument(input: {
   };
   readonly probePath: string;
 }): Promise<WorkspaceDocumentObservation>;
+
+/**
+ * One owned Chrome on the employee's origin, its workbench started and composer ready within 30s,
+ * handed to `run`; closed and rescued afterwards. Failed stages write DOM summaries to `evidence`.
+ */
+export declare function withSidebarBrowser<T>(
+  input: {
+    readonly origin: string;
+    readonly cookie: string;
+    readonly host: string;
+    readonly runtime: BrowserRuntime;
+    readonly evidence: string;
+  },
+  run: (browser: MappedPageHandle) => Promise<T>,
+): Promise<T>;
+/** Expands the right Sidebar and shows better-sidebar's explorer until `name`'s row is visible. */
+export declare function openExplorer(page: CdpPage, evidence: string, name: string): Promise<void>;
+/** Clicks `name`'s explorer row, reselecting the explorer's strip tab first when covered. */
+export declare function openFromExplorer(
+  page: CdpPage,
+  evidence: string,
+  label: string,
+  name: string,
+): Promise<void>;

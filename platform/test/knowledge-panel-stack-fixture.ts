@@ -3,6 +3,7 @@ import type { Page, Response, Route } from '@playwright/test';
 import { expect } from 'vitest';
 import { SEED_DATASETS } from '../../scripts/seed-stack.mjs';
 import type { AsyncDockerCommand } from './docker-command.ts';
+import { KB_DATASETS, KB_ENTRY as ENTRY, KB_PAGE, KB_STATE } from './office-dom-selectors.ts';
 import {
   inspectJson,
   instancePlatformEndpoint,
@@ -11,8 +12,6 @@ import {
 import { until, workbenchSession } from './stack-browser-fixture.ts';
 import type { StackBrowserEvidence, StackSession } from './stack-browser-fixture.ts';
 
-// The released 0.2.1-rc.2 sidebar PanelRow names its button by the row label.
-const ENTRY = 'button[aria-label="知识库"]';
 const STATES = ['loading', 'not-configured', 'failed', 'empty', 'no-match', 'list'] as const;
 type PanelState = (typeof STATES)[number];
 const POLICIES = 'dsh-team-seed-policies';
@@ -35,24 +34,24 @@ export interface PanelSnapshot {
 
 const SNAPSHOT = `(() => {
   const text = (node) => (node.textContent || '').trim();
-  const page = document.querySelector('[data-dsh-team-kb-page]');
-  const list = document.querySelector('[data-dsh-team-kb-datasets]');
+  const page = document.querySelector('${KB_PAGE}');
+  const list = document.querySelector('${KB_DATASETS}');
   const preview = document.querySelector('[data-dsh-team-kb-preview]');
   return {
-    loading: document.querySelectorAll('[data-dsh-team-kb-state="loading"]').length,
+    loading: document.querySelectorAll('[${KB_STATE}="loading"]').length,
     buttons: page === null ? [] : [...page.querySelectorAll('button')].map(text),
     datasets: list === null ? null : {
-      state: list.getAttribute('data-dsh-team-kb-state'),
+      state: list.getAttribute('${KB_STATE}'),
       text: text(list),
       names: [...list.querySelectorAll('[data-dsh-team-kb-dataset] > button')].map(text),
     },
     files: [...document.querySelectorAll('[data-dsh-team-kb-files]')].map((region) => ({
-      state: region.getAttribute('data-dsh-team-kb-state'),
+      state: region.getAttribute('${KB_STATE}'),
       names: [...region.querySelectorAll('[data-dsh-team-kb-file]')].map(text),
       hint: region.querySelector('[data-dsh-team-kb-hint]') !== null,
     })),
     ...(preview === null ? {} : { preview: {
-      state: preview.getAttribute('data-dsh-team-kb-state'),
+      state: preview.getAttribute('${KB_STATE}'),
       name: text(preview.querySelector('h3') || preview),
       chunks: [...preview.querySelectorAll('[data-dsh-team-kb-chunk]')].map(text),
     } }),
@@ -337,7 +336,7 @@ export function panelDriver(page: Page, shoot: (name: string) => Promise<void>, 
       return settle();
     },
     button: (name) => () =>
-      page.locator('[data-dsh-team-kb-page]').getByRole('button', { name, exact: true }).click(),
+      page.locator(KB_PAGE).getByRole('button', { name, exact: true }).click(),
     file: (name) => () =>
       page.locator('[data-dsh-team-kb-files]').getByRole('button', { name, exact: true }).click(),
     async unavailableChunks(body) {

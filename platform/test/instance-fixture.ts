@@ -35,9 +35,10 @@ export async function registerInstanceUser(
   origin: string,
   email: string,
   request: (url: string, init?: RequestInit) => Promise<Response> = fetch,
+  password = 'instance-acceptance-password',
 ) {
   const headers = { origin, 'content-type': 'application/json' };
-  const payload = JSON.stringify({ email, password: 'instance-acceptance-password' });
+  const payload = JSON.stringify({ email, password });
   const registered = await request(`${base}/_platform/api/register`, {
     method: 'POST',
     headers,
