@@ -193,7 +193,19 @@ docker compose --project-name "$DEPLOY_PROJECT" --project-directory . \
   node platform/dist/cli.js admin create admin@example.test
 ```
 
-不要加 `-T`，不要把密码放在参数或环境变量里；按两次隐藏提示输入密码。创建成功后：
+不要加 `-T`，不要把密码放在参数或环境变量里；按两次隐藏提示输入密码。
+
+删除一个已禁用、实例已停止的账号（不需要终端，不需要密码，可以加 `-T`）：
+
+```sh
+docker compose --project-name "$DEPLOY_PROJECT" --project-directory . \
+  --env-file .env -f deploy/compose.yml exec -T platform \
+  node platform/dist/cli.js admin delete employee@example.test
+```
+
+它要求平台服务正在运行：命令只请服务经仅本机的入口删除，自己从不删除；服务没有运行时以 1 退出、不做任何改动。服务每次启动在数据目录写入入口令牌 `admin.token`，关闭时删除；不要复制、备份或提交它。
+
+管理员创建成功后：
 
 1. 用对外地址访问 `/_platform/login`。所有账号（含管理员）登录后都进入 `/`；实例未运行时停在等待页：管理员在任一状态都可点「管理后台」进入 `/_platform/admin`，模型未配置时另可点「去配置模型」进入 `/_platform/admin/models`。管理员进入工作台会启动自己的实例，占用一个同时运行名额。
 2. 填写真实模型服务 Base URL、密钥、模型名和默认模型，保存。密钥不回显；更新配置不热切换已运行实例，下次启动/管理员重启生效。

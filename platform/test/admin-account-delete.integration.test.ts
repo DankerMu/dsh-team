@@ -2,11 +2,10 @@ import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import { writeProfilePackage } from '../src/db/index.ts';
 import type { DatabaseHandle } from '../src/db/index.ts';
-import { accountStatusFixture } from './account-status-fixture.ts';
+import { accountStatusFixture, dockerResources, seedResources } from './account-status-fixture.ts';
 import { delayedConfigBody, loseAdministratorAuthority } from './admin-config-fixture.ts';
 import { jsonRequestHeaders, readPublicIdentity } from './auth-fixture.ts';
 import { expectUnauthorizedResponse, PASSWORD, withListeningApp } from './auth-tcp-fixture.ts';
-import type { StartupDaemon } from './container-start-fixture.ts';
 import { START_USER } from './container-start-fixture.ts';
 
 const BYSTANDER = 'mnopqrstuvwx';
@@ -27,31 +26,6 @@ const REASONS = [
   'network-endpoints',
   'operation-in-progress',
 ];
-
-/** Two labelled volumes and an endpoint-free owned bridge, as a stopped instance leaves them. */
-function seedResources(daemon: StartupDaemon, userId: string, subnet: string): void {
-  for (const kind of ['home', 'work']) {
-    const name = `dsh-team-${kind}-${userId}`;
-    daemon.volumes.set(name, { Name: name, Labels: { 'dsh-team.user': userId } });
-  }
-  daemon.reply({
-    method: 'POST',
-    path: '/networks/create',
-    body: {
-      Name: `dsh-team-net-${userId}`,
-      Driver: 'bridge',
-      Labels: { 'dsh-team.user': userId },
-      IPAM: { Driver: 'default', Config: [{ Subnet: subnet }] },
-    },
-  });
-}
-
-function dockerResources(daemon: StartupDaemon, userId: string) {
-  return {
-    volumes: [...daemon.volumes.keys()].filter((name) => name.endsWith(userId)),
-    networks: [...daemon.networks.values()].filter(({ Name }) => Name.endsWith(userId)),
-  };
-}
 
 function rows(database: DatabaseHandle): unknown[] {
   return [

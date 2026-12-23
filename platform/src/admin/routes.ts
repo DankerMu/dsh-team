@@ -106,6 +106,8 @@ export const adminRoutes: FastifyPluginCallback<{
   documentServerBundled: boolean;
   upstreamMode: PlatformConfig['upstreamMode'];
   shutdown: AbortSignal;
+  /** Per-user single flight of account changes, shared with the local deletion entry. */
+  pending: Set<string>;
   service?: InstanceService;
 }> = (
   app,
@@ -116,6 +118,7 @@ export const adminRoutes: FastifyPluginCallback<{
     documentServerBundled,
     upstreamMode,
     shutdown,
+    pending,
     service,
   },
   done,
@@ -278,7 +281,6 @@ export const adminRoutes: FastifyPluginCallback<{
     documentServerBundled,
   });
   app.register(passwordResetRoutes, { database, resolveSourceAddress });
-  const pending = new Set<string>();
   app.register(accountStatusRoutes, {
     database,
     resolveSourceAddress,

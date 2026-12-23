@@ -21,7 +21,8 @@ const cliPath = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
 const harnessPath = fileURLToPath(new URL('./cli-pty.py', import.meta.url));
 const repositoryRoot = fileURLToPath(new URL('../../', import.meta.url));
 
-function pinnedPnpmCommand(): string[] {
+/** The repository-pinned `pnpm --silent cli` wrapper, as Node plus pnpm's entry script. */
+export function pinnedPnpmCommand(): string[] {
   const entrypoint = process.env.npm_execpath;
   if (entrypoint === undefined || !isAbsolute(entrypoint)) {
     throw new Error('Run CLI integration verification through the pinned root pnpm command');

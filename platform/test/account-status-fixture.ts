@@ -5,6 +5,7 @@ import { createGatewayConnections } from '../src/gateway/index.ts';
 import { RECONCILE_COOKIE } from './container-reconcile-fixture.ts';
 import type { FastifyInstance } from 'fastify';
 import type { DatabaseHandle } from '../src/db/index.ts';
+import { adminTokenPath } from '../src/admin/index.ts';
 import { buildApp } from '../src/app.ts';
 import { createSession } from '../src/auth/index.ts';
 import { createInstanceService } from '../src/orchestrator/index.ts';
@@ -18,11 +19,14 @@ import {
   startupBarrier,
   START_USER,
 } from './container-start-fixture.ts';
+import type { StartupDaemon } from './container-start-fixture.ts';
 import { configureInstanceModel, instanceConfig } from './instance-fixture.ts';
 
+/** `withToken`: the app writes the local deletion entry's token into its data directory. */
 export async function accountStatusFixture(
   beforeReady?: (app: FastifyInstance, database: DatabaseHandle) => void,
   adapt?: (client: DockerClient) => DockerClient,
+  withToken = false,
 ) {
   const f = await startupOwnerFixture();
   const config = instanceConfig(f.root, {
@@ -38,6 +42,7 @@ export async function accountStatusFixture(
     { write: (line) => lines.push(line) },
     undefined,
     service,
+    withToken ? adminTokenPath(config.dataDir) : undefined,
   );
   beforeReady?.(app, f.database);
   const admin = await administrator(app, f.database);
@@ -248,4 +253,29 @@ export async function heldEmployeeStartup(initial: 'running' | 'stopped' | 'erro
     await f.close();
     throw error;
   }
+}
+
+/** Two labelled volumes and an endpoint-free owned bridge, as a stopped instance leaves them. */
+export function seedResources(daemon: StartupDaemon, userId: string, subnet: string): void {
+  for (const kind of ['home', 'work']) {
+    const name = `dsh-team-${kind}-${userId}`;
+    daemon.volumes.set(name, { Name: name, Labels: { 'dsh-team.user': userId } });
+  }
+  daemon.reply({
+    method: 'POST',
+    path: '/networks/create',
+    body: {
+      Name: `dsh-team-net-${userId}`,
+      Driver: 'bridge',
+      Labels: { 'dsh-team.user': userId },
+      IPAM: { Driver: 'default', Config: [{ Subnet: subnet }] },
+    },
+  });
+}
+
+export function dockerResources(daemon: StartupDaemon, userId: string) {
+  return {
+    volumes: [...daemon.volumes.keys()].filter((name) => name.endsWith(userId)),
+    networks: [...daemon.networks.values()].filter(({ Name }) => Name.endsWith(userId)),
+  };
 }

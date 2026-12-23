@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
+import { adminTokenPath } from './admin/index.ts';
 import { buildApp } from './app.ts';
 import { loadConfig } from './config.ts';
 import {
@@ -75,7 +76,14 @@ try {
   });
   await runtime.service.reconcile();
   if (!runtime.stopping) {
-    const app = await buildApp(config, database, undefined, undefined, runtime.service);
+    const app = await buildApp(
+      config,
+      database,
+      undefined,
+      undefined,
+      runtime.service,
+      adminTokenPath(config.dataDir),
+    );
     runtime.app = app;
     await listenIfOpen(app);
   }

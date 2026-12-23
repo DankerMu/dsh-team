@@ -1,4 +1,9 @@
-import type { FastifyPluginCallback, FastifyRequest } from 'fastify';
+import type {
+  FastifyBaseLogger,
+  FastifyPluginCallback,
+  FastifyReply,
+  FastifyRequest,
+} from 'fastify';
 import { recordAuditEvent, redactAuditEmails, redactEmail } from '../audit/index.ts';
 import {
   deleteUserSessions,
@@ -16,7 +21,7 @@ import { ERROR_SCHEMA } from './config-route.ts';
 import { ADMIN_ERRORS, emptyBodyPolicy } from './empty-body.ts';
 
 /** The closed 409 reasons, each with its fixed message; the contract enum is these keys. */
-const CONFLICTS = {
+export const CONFLICTS = {
   self: 'Cannot delete your own account',
   'last-administrator': 'Cannot delete the last administrator account',
   'not-disabled': 'Account must be disabled before deletion',
@@ -31,8 +36,8 @@ const CONFLICTS = {
 } as const;
 type Conflict = keyof typeof CONFLICTS;
 // Only the shared 400/413/415 transport mapping is used; the body itself is `{email}`.
-const TRANSPORT = emptyBodyPolicy('Invalid account deletion request');
-const ERRORS = {
+export const TRANSPORT = emptyBodyPolicy('Invalid account deletion request');
+export const ERRORS = {
   ...ADMIN_ERRORS,
   400: TRANSPORT.invalid,
   404: { statusCode: 404, error: 'Not Found', message: 'Account not found' },
@@ -40,7 +45,7 @@ const ERRORS = {
 } as const;
 const USER_ID = /^[a-z0-9]{12}$/;
 
-class DeletionRejection extends Error {
+export class DeletionRejection extends Error {
   readonly status: 400 | 401 | 403 | 404 | 409;
   readonly reason: Conflict | null;
   readonly body: { statusCode: number; error: string; message: string; reason?: Conflict };
@@ -164,7 +169,27 @@ export async function deleteAccount(input: AccountDeletion): Promise<string> {
   }
 }
 
-function confirmation(body: unknown): string | null {
+/**
+ * Both entries' answer to one deletion: its `{ id }` receipt, a rejection's own status and body,
+ * or, after logging the fixed `failure` text, the fixed 500.
+ */
+export async function answerDeletion(
+  reply: FastifyReply,
+  log: FastifyBaseLogger,
+  failure: string,
+  deletion: () => Promise<string>,
+): Promise<{ id: string } | FastifyReply> {
+  try {
+    return { id: await deletion() };
+  } catch (error) {
+    if (error instanceof DeletionRejection) return await reply.code(error.status).send(error.body);
+    log.error(failure);
+    return await reply.code(500).send(ERRORS[500]);
+  }
+}
+
+/** The normalized email of a body that is exactly `{ email: <string> }`; otherwise null. */
+export function confirmation(body: unknown): string | null {
   if (!isPlainObject(body) || Object.keys(body).length !== 1 || !('email' in body)) return null;
   return typeof body.email === 'string' ? normalizeEmail(body.email) : null;
 }
@@ -177,6 +202,30 @@ const FAILURE = {
     ...ERROR_SCHEMA.properties,
     reason: { type: 'string', enum: Object.keys(CONFLICTS) },
   },
+} as const;
+/** The `{ email }` body both deletion entries document; their handlers own the exact check. */
+export const BODY = {
+  type: 'object',
+  required: ['email'],
+  additionalProperties: false,
+  properties: { email: { type: 'string' } },
+} as const;
+/** The responses both deletion entries declare; the administrator route adds its 403. */
+export const RESPONSES = {
+  200: {
+    type: 'object',
+    additionalProperties: false,
+    required: ['id'],
+    properties: { id: { type: 'string' } },
+  },
+  400: ERROR_SCHEMA,
+  401: ERROR_SCHEMA,
+  404: ERROR_SCHEMA,
+  409: FAILURE,
+  413: ERROR_SCHEMA,
+  415: ERROR_SCHEMA,
+  500: ERROR_SCHEMA,
+  503: ERROR_SCHEMA,
 } as const;
 
 export const accountDeleteRoutes: FastifyPluginCallback<{
@@ -211,29 +260,8 @@ export const accountDeleteRoutes: FastifyPluginCallback<{
           additionalProperties: false,
           properties: { userId: { type: 'string', pattern: '^[a-z0-9]{12}$' } },
         },
-        body: {
-          type: 'object',
-          required: ['email'],
-          additionalProperties: false,
-          properties: { email: { type: 'string' } },
-        },
-        response: {
-          200: {
-            type: 'object',
-            additionalProperties: false,
-            required: ['id'],
-            properties: { id: { type: 'string' } },
-          },
-          400: ERROR_SCHEMA,
-          401: ERROR_SCHEMA,
-          403: ERROR_SCHEMA,
-          404: ERROR_SCHEMA,
-          409: FAILURE,
-          413: ERROR_SCHEMA,
-          415: ERROR_SCHEMA,
-          500: ERROR_SCHEMA,
-          503: ERROR_SCHEMA,
-        },
+        body: BODY,
+        response: { ...RESPONSES, 403: ERROR_SCHEMA },
       },
     },
     async (request, reply) => {
@@ -241,8 +269,8 @@ export const accountDeleteRoutes: FastifyPluginCallback<{
       const email = confirmation(request.body);
       if (!USER_ID.test(userId) || email === null) return reply.code(400).send(ERRORS[400]);
       if (service === undefined) return reply.code(503).send(ERRORS[503]);
-      try {
-        const id = await deleteAccount({
+      return answerDeletion(reply, app.log, 'Administrator account deletion failure', () =>
+        deleteAccount({
           database,
           service,
           pending,
@@ -251,14 +279,8 @@ export const accountDeleteRoutes: FastifyPluginCallback<{
           authorize: () => authorize(request),
           sourceAddress: resolveSourceAddress(request),
           now: Date.now,
-        });
-        return { id };
-      } catch (error) {
-        if (error instanceof DeletionRejection)
-          return await reply.code(error.status).send(error.body);
-        app.log.error('Administrator account deletion failure');
-        return await reply.code(500).send(ERRORS[500]);
-      }
+        }),
+      );
     },
   );
   done();

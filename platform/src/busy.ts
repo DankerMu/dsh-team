@@ -77,7 +77,8 @@ export function openExisting(filename: string): DatabaseHandle {
   return openDatabase(filename);
 }
 
-function healthHost(host: string): string {
+/** The address this machine reaches the service at: a wildcard listen maps to loopback. */
+export function healthHost(host: string): string {
   if (host === '0.0.0.0') return '127.0.0.1';
   if (host === '::') return '[::1]';
   return isIPv6(host) ? `[${host}]` : host;
