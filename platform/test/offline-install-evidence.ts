@@ -460,7 +460,21 @@ export interface DestinationAudit {
   readonly failures: string[];
 }
 
-/** The captured destinations against the allowed set: contained in it, the model where required. */
+/**
+ * Never leaves the namespace's own link: IPv6 link-local unicast (fe80::/10), interface- and
+ * link-local multicast (ff01::/16, ff02::/16: neighbour discovery, MLD, mDNS) and IPv4's local
+ * network control block (224.0.0.0/24). Wider multicast scopes and global addresses are not.
+ */
+function onLink(address: string): boolean {
+  if (DOTTED.test(address)) return inSubnet(address, '224.0.0.0/24');
+  return /^(?:fe[89ab][0-9a-f]?:|ff0[12]:)/i.test(address);
+}
+
+/**
+ * The captured destinations against the allowed set: contained in it, the model where required.
+ * Allowed: the exact upstream and model entries, the named hosts on any port, private addresses
+ * inside the given subnets, and on-link control traffic (onLink) of either namespace.
+ */
 export function auditDestinations(
   destinations: readonly string[],
   rules: DestinationRules,
@@ -470,6 +484,7 @@ export function auditDestinations(
     const address = destinationAddress(destination);
     return (
       exact.has(destination) ||
+      onLink(address) ||
       (rules.hosts ?? []).includes(address) ||
       (!isExternal(address) && (rules.subnets ?? []).some((cidr) => inSubnet(address, cidr)))
     );

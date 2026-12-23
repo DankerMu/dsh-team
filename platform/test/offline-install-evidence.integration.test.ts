@@ -581,6 +581,32 @@ describe('the destination audit', () => {
     ]);
   });
 
+  it('allows on-link IPv6 neighbour discovery, MLD and link-local multicast, never a global address', () => {
+    const onLink = [
+      'ff02::1:ff00:2/icmp6',
+      'ff02::2/icmp6',
+      'ff02::16/hbh',
+      '[ff02::fb]:5353/udp',
+      'fe80::1/icmp6',
+      '224.0.0.251:5353/udp',
+    ];
+
+    expect(auditDestinations(['203.0.113.9:443/tcp', ...onLink], INSTANCE).failures).toEqual([]);
+    expect(
+      auditDestinations(['203.0.113.9:443/tcp', ...onLink, '[2001:db8::1]:443/tcp'], INSTANCE)
+        .failures,
+    ).toEqual([
+      '1 destination(s) outside the allowed set: [2001:db8::1]:443/tcp',
+      "external destination(s) other than the model host's addresses and the DNS upstreams: [2001:db8::1]:443/tcp",
+    ]);
+    expect(
+      auditDestinations(['[ff05::2]:547/udp', '239.1.1.1:5000/udp'], {
+        ...INSTANCE,
+        requireModel: false,
+      }).outside,
+    ).toEqual(['[ff05::2]:547/udp', '239.1.1.1:5000/udp']);
+  });
+
   it('allows the unreachable model address without requiring it', () => {
     const unreachable = { ...INSTANCE, model: ['192.0.2.1:80/tcp'], requireModel: false };
 
