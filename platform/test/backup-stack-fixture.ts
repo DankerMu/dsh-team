@@ -3,7 +3,7 @@ import { mkdir, readdir, realpath } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { expect } from 'vitest';
-import { runScript, stderrTail, step } from './backup-restore-fixture.ts';
+import { platformAccounts, runScript, stderrTail, step } from './backup-restore-fixture.ts';
 import type { ScriptResult, ScriptTarget } from './backup-restore-fixture.ts';
 import type { DockerOutput } from './deployment-compose-fixture.ts';
 import {
@@ -14,6 +14,7 @@ import {
 import { DOCUMENT_SERVER, DOCUMENT_SERVER_NET } from './document-server-net-fixture.ts';
 import { docserviceSpawns, documentServerReady } from './office-hints-stack-fixture.ts';
 import type { ArchiveLane } from './sidebar-archive-stack-fixture.ts';
+import type { Admin } from './stack-admin-fixture.ts';
 
 // Tasks.md 32.3 in the local stack lane (real Document Server): deploy/backup.sh refused while
 // two editors are open, and at the lane's end a backup and restore that brings back a forgotten
@@ -28,12 +29,9 @@ const LABEL = (name: string) => `{{index .Config.Labels "com.docker.compose.${na
 const nothing = () => Promise.resolve();
 
 /** The deployment directory, compose files and project Compose recorded on the platform; the
- * lane's private directory (its DOCKER_CONFIG) holds the deployment directory. `instances` are
- * the containers of the employees this run registered, `dsh-team-u-<id>`. */
-async function scriptTarget(
-  run: DockerOutput,
-  instances: readonly string[],
-): Promise<ScriptTarget> {
+ * lane's private directory (its DOCKER_CONFIG) holds the deployment directory. The host guard
+ * allows every account the administrator lists, disabled ones included. */
+async function scriptTarget(run: DockerOutput, administrator: Admin): Promise<ScriptTarget> {
   const label = async (name: string) =>
     (await run(['container', 'inspect', '--format', LABEL(name), PLATFORM])).trim();
   const cwd = await label('project.working_dir');
@@ -42,7 +40,7 @@ async function scriptTarget(
   if (basename(cwd) !== 'deployment' || !existsSync(join(cwd, '.env')))
     throw new Error('The platform was not started from a deployment directory');
   const compose = [...files.flatMap((file) => ['--file', file]), '--project-name', project];
-  const users = instances.map((name) => name.replace(/^dsh-team-u-/, ''));
+  const users = () => platformAccounts(administrator);
   return { cwd, compose, dockerConfig: dirname(cwd), scratch: dirname(cwd), users, read: run };
 }
 
@@ -72,9 +70,9 @@ export interface BackupRefusal {
  * every container kept its identity and start time, and what the backups directory holds. */
 export async function backupWhileOpen(
   run: DockerOutput,
-  instances: readonly string[],
+  administrator: Admin,
 ): Promise<BackupRefusal> {
-  const target = await scriptTarget(run, instances);
+  const target = await scriptTarget(run, administrator);
   const directory = await backups(target);
   const before = await containers(run);
   const result = await runScript(target, 'backup', [join(directory, 'refused')], nothing);
@@ -132,9 +130,7 @@ const workDigest = (lane: Pick<ArchiveLane, 'exec'>) =>
 
 export interface RoundTripLane extends ArchiveLane {
   readonly run: DockerOutput;
-  /** A's container; B's comes from `secondEmployee` (started once, retired before the end). */
-  readonly instance: string;
-  readonly secondEmployee: () => Promise<string>;
+  readonly administrator: Admin;
   /** The administrator restart of A's instance, awaited until it runs. */
   readonly restart: () => Promise<unknown>;
   /** The docservice count at the first Office lane and at the first healthy sample. */
@@ -160,7 +156,7 @@ export async function expectNoDocserviceRespawn(lane: RoundTripLane) {
  * keeps its container and anonymous volumes, and A's instance holds the same work tree.
  */
 export async function forgottenRoundTrip(lane: RoundTripLane, kA: string): Promise<void> {
-  const target = await scriptTarget(lane.run, [lane.instance, await lane.secondEmployee()]);
+  const target = await scriptTarget(lane.run, lane.administrator);
   const directory = join(await backups(target), 'round-trip');
   const copy = await forgottenFiles(lane, kA);
   expect(copy.length, 'the fresh forgotten copy holds files').toBeGreaterThan(0);

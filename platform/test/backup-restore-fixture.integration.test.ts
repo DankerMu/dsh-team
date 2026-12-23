@@ -1,9 +1,11 @@
 import { existsSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, expect, it } from 'vitest';
-import { requireOwnEmployees, runScript } from './backup-restore-fixture.ts';
+import { platformAccounts, requireOwnEmployees, runScript } from './backup-restore-fixture.ts';
 import type { ScriptTarget } from './backup-restore-fixture.ts';
 
 // The host guard and the gate of backup-restore-fixture.ts with a fake Docker runner and a fake
@@ -15,9 +17,73 @@ const CONTAINERS =
   'ps --all --filter label=dsh-team.user --format {{.Names}}\t{{.Label "dsh-team.user"}}';
 const VOLUMES = 'volume ls --format {{.Name}}';
 const directories: string[] = [];
+const servers: ReturnType<typeof createServer>[] = [];
 afterAll(async () => {
   for (const directory of directories) await rm(directory, { recursive: true, force: true });
+  for (const server of servers) server.close();
 });
+
+const COOKIE = 'platform_session=administrator';
+/** The platform's administrator user list over real HTTP, paged as the route pages it; only the
+ * administrator's cookie gets an answer. Records each requested query. */
+async function platform(accounts: { id: string; status: 'active' | 'disabled' }[]) {
+  const queries: string[] = [];
+  const server = createServer((request, response) => {
+    const url = new URL(request.url ?? '/', 'http://platform');
+    queries.push(url.search);
+    if (url.pathname !== '/_platform/api/admin/users' || request.headers.cookie !== COOKIE) {
+      response.writeHead(401).end();
+      return;
+    }
+    const page = Number(url.searchParams.get('page') ?? '1');
+    const pageSize = Number(url.searchParams.get('pageSize') ?? '50');
+    const items = accounts.slice((page - 1) * pageSize, page * pageSize).map(({ id, status }) => ({
+      id,
+      email: `${id}@x.test`,
+      role: 'employee',
+      status,
+      createdAt: 1,
+    }));
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end(JSON.stringify({ items, page, pageSize, total: accounts.length }));
+  });
+  servers.push(server);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  return { administrator: { base: `http://127.0.0.1:${String(port)}`, cookie: COOKIE }, queries };
+}
+
+const K = 'c3c3c3c3c3c3';
+it('lists every account of the platform across pages, disabled ones included', async () => {
+  const many = Array.from({ length: 230 }, (_, i) => ({
+    id: i.toString(16).padStart(12, '0'),
+    status: i % 7 === 0 ? ('disabled' as const) : ('active' as const),
+  }));
+  const { administrator, queries } = await platform(many);
+
+  expect(await platformAccounts(administrator)).toEqual(many.map(({ id }) => id));
+  expect(queries).toEqual([1, 2, 3].map((page) => `?page=${String(page)}&pageSize=100`));
+}, 30_000);
+
+// R1: the stack lane registers a third employee (knowledge@…), starts and disables it; its stopped
+// container and both volumes stay. The guard allows it as this run's, never a foreign one.
+it('lets a disabled third employee of this run through and still refuses a foreign volume', async () => {
+  const { administrator } = await platform([
+    { id: A, status: 'active' },
+    { id: K, status: 'disabled' },
+    { id: B, status: 'active' },
+  ]);
+  const containers = [...OWN.containers, `dsh-team-u-${K}\t${K}`];
+  const volumes = [...OWN.volumes, `dsh-team-home-${K}`, `dsh-team-work-${K}`];
+
+  await requireOwnEmployees(host(containers, volumes).read, await platformAccounts(administrator));
+  await expect(
+    requireOwnEmployees(
+      host(containers, [...volumes, 'dsh-team-home-c0c0c0c0c0c0']).read,
+      await platformAccounts(administrator),
+    ),
+  ).rejects.toThrow('volume dsh-team-home-c0c0c0c0c0c0 does not belong to this run');
+}, 30_000);
 
 /** A read-only runner answering the two listings; records every call. */
 function host(containers: string[], volumes: string[]) {
@@ -83,7 +149,9 @@ it.each([
 );
 
 /** A deployment directory whose deploy/backup.sh writes its PID, then makes a starting call. */
-async function fakeDeployment(): Promise<{ target: ScriptTarget; pid: string; ran: string }> {
+async function fakeDeployment(
+  then = 'docker compose up -d\nexec sleep 300\n',
+): Promise<{ target: ScriptTarget; pid: string; ran: string }> {
   const scratch = await mkdtemp(join(tmpdir(), 'dsh-team-backup-gate-'));
   directories.push(scratch);
   const cwd = join(scratch, 'deployment');
@@ -91,7 +159,7 @@ async function fakeDeployment(): Promise<{ target: ScriptTarget; pid: string; ra
   const [pid, ran] = [join(scratch, 'pid'), join(scratch, 'ran')];
   await writeFile(
     join(cwd, 'deploy/backup.sh'),
-    `printf %s "$$" > '${pid}'\n: > '${ran}'\ndocker compose up -d\nexec sleep 300\n`,
+    `printf %s "$$" > '${pid}'\n: > '${ran}'\n${then}`,
   );
   const { read } = host(OWN.containers, OWN.volumes);
   const target = {
@@ -99,7 +167,7 @@ async function fakeDeployment(): Promise<{ target: ScriptTarget; pid: string; ra
     compose: ['--file', join(cwd, 'deploy/compose.yml'), '--project-name', 'p'],
     dockerConfig: scratch,
     scratch,
-    users: [A, B],
+    users: () => Promise.resolve([A, B]),
     read,
   };
   return { target, pid, ran };
@@ -114,6 +182,27 @@ it('runs no script when the host holds a foreign employee resource', async () =>
   ).rejects.toThrow('volume dsh-team-work-c0c0c0c0c0c0 does not belong to this run');
 
   expect(existsSync(ran)).toBe(false);
+}, 30_000);
+
+it('runs the script with the accounts the platform lists, a disabled third one included', async () => {
+  const { target, ran } = await fakeDeployment('exit 0\n');
+  const { administrator } = await platform([
+    { id: A, status: 'active' },
+    { id: K, status: 'disabled' },
+    { id: B, status: 'active' },
+  ]);
+  const { read } = host(
+    [...OWN.containers, `dsh-team-u-${K}\t${K}`],
+    [...OWN.volumes, `dsh-team-home-${K}`, `dsh-team-work-${K}`],
+  );
+  const users = () => platformAccounts(administrator);
+
+  const result = await runScript({ ...target, read, users }, 'backup', ['b1'], () =>
+    Promise.resolve(),
+  );
+
+  expect(result.status).toBe(0);
+  expect(existsSync(ran)).toBe(true);
 }, 30_000);
 
 it('ends the script at once when the gate handler fails', async () => {

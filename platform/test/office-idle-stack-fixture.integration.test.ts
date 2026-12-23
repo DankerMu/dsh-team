@@ -313,7 +313,6 @@ function idleLane(admin: Admin) {
   return {
     ...{ session, exec: unused, provider: unused, run: unused, namespaceRead: unused },
     ...{ reply: '', readBack, secondEmployee: unused, secondEmail: '', retire: unused },
-    instance: 'dsh-team-u-a1b2c3d4e5f6',
     administrator: admin,
   };
 }

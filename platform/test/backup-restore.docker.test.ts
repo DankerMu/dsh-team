@@ -179,7 +179,6 @@ it('backs up a deployment with two employees and restores their files, Sessions,
         'second@deployment.example.test',
       );
       const users: User[] = [employee, second];
-      const ids = users.map((user) => user.id);
       const read = reader(lifecycle);
       const gateway = instanceGatewayFixture({
         base: deployment.base,
@@ -199,7 +198,7 @@ it('backs up a deployment with two employees and restores their files, Sessions,
         const database = await read.database();
 
         step('backup');
-        const backup = await runDeployScript(lifecycle, deployment, ids, 'backup', [target]);
+        const backup = await runDeployScript(lifecycle, deployment, admin, 'backup', [target]);
 
         // Compose writes its progress to stderr; stdout carries only the script's own lines.
         expect(
@@ -235,7 +234,7 @@ it('backs up a deployment with two employees and restores their files, Sessions,
         }
 
         step('restore');
-        const restored = await runDeployScript(lifecycle, deployment, ids, 'restore', [
+        const restored = await runDeployScript(lifecycle, deployment, admin, 'restore', [
           target,
           '--confirm',
         ]);
@@ -396,7 +395,7 @@ it('refuses a backup during a running turn, records it with --force, and restart
         const users = [employee.id];
         const state = await deploymentState(lifecycle, users);
         const files = tree(deployment.deploymentDirectory ?? '');
-        const refused = await runDeployScript(lifecycle, deployment, users, 'backup', [
+        const refused = await runDeployScript(lifecycle, deployment, admin, 'backup', [
           join(backups, 'refused'),
         ]);
 
@@ -413,7 +412,7 @@ it('refuses a backup during a running turn, records it with --force, and restart
 
         step('forced');
         const forcedTarget = join(backups, 'forced');
-        const forced = await runDeployScript(lifecycle, deployment, users, 'backup', [
+        const forced = await runDeployScript(lifecycle, deployment, admin, 'backup', [
           '--force',
           forcedTarget,
         ]);
@@ -435,7 +434,7 @@ it('refuses a backup during a running turn, records it with --force, and restart
         const failed = await runDeployScript(
           lifecycle,
           deployment,
-          users,
+          admin,
           'backup',
           [failedTarget],
           `dsh-team-u-${employee.id}`,

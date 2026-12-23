@@ -193,8 +193,6 @@ export function officeEditorLine(evidence: OfficeEditorEvidence | undefined) {
  * and B's: `secondEmployee` starts B once and yields its instance, `retire` disables it. */
 export type OfficeEditorLane = ArchiveLane & {
   readonly run: DockerOutput;
-  /** A's container, `dsh-team-u-<id>`. */
-  readonly instance: string;
   readonly administrator: Admin;
   readonly namespaceRead: NamespaceRead;
   readonly reply: string;
@@ -502,7 +500,7 @@ async function sameNameDocx(lane: OfficeEditorLane, instance: string, directory:
     await bothOpen(lane, b, met);
     busy = await busyNow(lane.run);
     // 32.3: deploy/backup.sh refuses here too, listing both editors and stopping nothing.
-    refused = await backupWhileOpen(lane.run, [lane.instance, instance]);
+    refused = await backupWhileOpen(lane.run, lane.administrator);
   });
   const saved = gate(SIDES, 120_000);
   const edit = (side: OfficeEditorLane, name: 'A' | 'B', nonce: string, where: string) => {

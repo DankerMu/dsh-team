@@ -15,6 +15,8 @@ import {
 import { DOCUMENT_SERVER, DOCUMENT_SERVER_NET } from './document-server-net-fixture.ts';
 import { output } from './docker-cleanup.ts';
 import { DOCKER_CLI_PATH, isAbsentResource } from './docker-command.ts';
+import { ADMIN, request } from './stack-admin-fixture.ts';
+import type { Admin } from './stack-admin-fixture.ts';
 import type { UserImageLifecycle } from './user-image-fixture.ts';
 
 // deploy/backup.sh and deploy/restore.sh against a real deployment (tasks.md 32.2, 32.3): the
@@ -91,8 +93,30 @@ export interface ScriptTarget {
   readonly compose: readonly string[];
   readonly dockerConfig: string;
   readonly scratch: string;
-  readonly users: readonly string[];
+  /** Read afresh before each run: the accounts this run's platform holds. */
+  readonly users: () => Promise<readonly string[]>;
   readonly read: (args: string[]) => Promise<string>;
+}
+
+const ACCOUNTS_PAGE = 100;
+/**
+ * Every account this run's platform holds, disabled ones included (disabling only stops an
+ * instance; its volumes stay until the account is deleted). Read from the platform, where every
+ * registration lands, so an employee a later step registers cannot be missed; the platform is
+ * fresh per run, so a foreign deployment's employees are never in it.
+ */
+export async function platformAccounts(administrator: Admin): Promise<string[]> {
+  const ids: string[] = [];
+  for (let page = 1; ; page += 1) {
+    const path = `${ADMIN}/users?page=${String(page)}&pageSize=${String(ACCOUNTS_PAGE)}`;
+    const { items, total } = await request<{ items: { id: string }[]; total: number }>(
+      administrator,
+      'GET',
+      path,
+    );
+    ids.push(...items.map(({ id }) => id));
+    if (items.length < ACCOUNTS_PAGE || ids.length >= total) return ids;
+  }
 }
 
 const EMPLOYEE_VOLUME = /^dsh-team-(?:home|work)-(.*)$/;
@@ -145,7 +169,7 @@ export async function runScript(
   failStop?: string,
 ): Promise<ScriptResult> {
   if (!existsSync('/bin/dash')) throw new Error('/bin/dash is missing');
-  await requireOwnEmployees(target.read, target.users);
+  await requireOwnEmployees(target.read, await target.users());
   const bin = await mkdtemp(join(target.scratch, 'script-bin-'));
   const gate = join(bin, 'gate');
   await mkdir(gate, { mode: 0o700 });
@@ -200,14 +224,15 @@ export async function runScript(
 }
 
 /**
- * runScript on an observed test:deploy deployment of these employees: at a gated start, a stopped platform first
+ * runScript on an observed test:deploy deployment (its administrator lists the accounts the host
+ * guard allows): at a gated start, a stopped platform first
  * gets its observer generation reserved (prepareDeploymentRestart requires its clean exit);
  * after the script, a restarted platform is bound to that generation and must become healthy.
  */
 export async function runDeployScript(
   lifecycle: UserImageLifecycle,
   deployment: Deployment,
-  users: readonly string[],
+  administrator: { readonly cookie: string },
   script: 'backup' | 'restore',
   args: readonly string[],
   failStop?: string,
@@ -221,7 +246,7 @@ export async function runDeployScript(
     compose: deployment.compose,
     dockerConfig: scratch,
     scratch,
-    users,
+    users: () => platformAccounts({ base: deployment.base, cookie: administrator.cookie }),
     read: async (command: string[]) =>
       output(await lifecycle.commandAsync(command, 30_000), command),
   };
