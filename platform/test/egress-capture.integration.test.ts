@@ -47,8 +47,11 @@ process.on('SIGINT', () => {
   process.stderr.write('\\n' + stat(lines.length + extra, 'captured') + stat(lines.length + extra, 'received by filter') + stat(lost, 'dropped by kernel'));
   process.exit(0);
 });
-process.stderr.write('tcpdump: verbose output suppressed, use -v[v]... for full protocol decode\\n');
-if (mode !== 'silent') process.stderr.write('listening on any, link-type ' + (mode === 'sll1' ? 'LINUX_SLL' : 'LINUX_SLL2') + ' (Linux cooked v2), snapshot length 128 bytes\\n');
+// tcpdump 4.99.4 on Linux (lane o830c): with -v[v] a data link line, then the listening line
+// prefixed like it; without, the suppression note, then the bare listening line.
+if (mode === 'verbose') process.stderr.write('tcpdump: data link type LINUX_SLL2\\ntcpdump: listening on any, link-type LINUX_SLL2 (Linux cooked v2), snapshot length 512 bytes\\n');
+else process.stderr.write('tcpdump: verbose output suppressed, use -v[v]... for full protocol decode\\n');
+if (mode !== 'silent' && mode !== 'verbose') process.stderr.write('listening on any, link-type ' + (mode === 'sll1' ? 'LINUX_SLL' : 'LINUX_SLL2') + ' (Linux cooked v2), snapshot length 128 bytes\\n');
 process.stdout.write(lines.join('\\n') + '\\n');
 setTimeout(() => process.exit(3), 20000);
 `;
@@ -477,6 +480,22 @@ describe(
       expect(JSON.stringify(evidence)).not.toContain('payload-must-not-stay');
     });
 
+    it.each(['normal', 'verbose'])(
+      'starts on the %s banner and stops on the bare packet counts',
+      async (mode) => {
+        const capture = await fakeDestinations(mode).started;
+        await capture.drain('198.18.0.17');
+
+        expect((await capture.stop()).captured).toBe(7);
+      },
+    );
+
+    it('does not accept the prefixed listening line in the port mode', async () => {
+      await expect(fakeCapture('verbose').started).rejects.toThrow(
+        'Invalid egress capture: tcpdump never listened: tcpdump: data link type LINUX_SLL2',
+      );
+    });
+
     it.each([
       [
         'the canary went to another address',
@@ -628,15 +647,34 @@ describe('the capture privilege probe', () => {
     '(tcp[tcpflags] & (tcp-syn|tcp-ack)) == tcp-syn or udp or icmp or ip6',
   ];
 
-  it('runs the destination capture one second in the given netns and accepts the timeout exit', () => {
-    const runs: (readonly string[])[] = [];
+  it.each([
+    ['bare', 'listening on any, link-type LINUX_SLL2 (Linux cooked v2)\n'],
+    [
+      'verbose',
+      'tcpdump: data link type LINUX_SLL2\ntcpdump: listening on any, link-type LINUX_SLL2 (Linux cooked v2), snapshot length 512 bytes\n',
+    ],
+  ])(
+    'runs the destination capture one second in the given netns and accepts the %s banner',
+    (_case, stderr) => {
+      const runs: (readonly string[])[] = [];
 
-    probeCapturePrivilege(777, (argv) => {
-      runs.push(argv);
-      return { status: 124, stderr: 'listening on any, link-type LINUX_SLL2 (Linux cooked v2)\n' };
-    });
+      probeCapturePrivilege(777, (argv) => {
+        runs.push(argv);
+        return { status: 124, stderr };
+      });
 
-    expect(runs).toEqual([PROBE_ARGV]);
+      expect(runs).toEqual([PROBE_ARGV]);
+    },
+  );
+
+  it('names the whole stderr, up to five lines, when tcpdump never listens', () => {
+    const stderr = ['one', 'two', 'three', 'four', 'five', 'six'].join('\n') + '\n';
+
+    expect(() => {
+      probeCapturePrivilege(777, () => ({ status: 124, stderr }));
+    }).toThrow(
+      `Capture privilege unavailable: sudo -n must run ${PROBE_ARGV.join(' ')} unattended (exit 124: one | two | three | four | five)`,
+    );
   });
 
   it.each([
@@ -649,7 +687,7 @@ describe('the capture privilege probe', () => {
     expect(() => {
       probeCapturePrivilege(777, run);
     }).toThrow(
-      `Capture privilege unavailable: sudo -n must run ${PROBE_ARGV.join(' ')} unattended (exit ${String(status)}: ${stderr.split('\n', 1)[0] ?? ''})`,
+      `Capture privilege unavailable: sudo -n must run ${PROBE_ARGV.join(' ')} unattended (exit ${String(status)}: ${stderr.trim()})`,
     );
   });
 });

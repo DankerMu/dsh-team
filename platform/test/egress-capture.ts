@@ -25,6 +25,10 @@ type PortCounts = Record<(typeof PORTS)[number], number>;
 // tcpdump >= 4.99 on `-i any` (LINUX_SLL2): time, interface, direction, then the IP header.
 const PACKET = /^\d\d:\d\d:\d\d\.\d{6} (\S+) +(In|Out|B|M|P) +(IP6?) (\S+) > (\S+): (.*)$/;
 const LISTENING = /^listening on any, link-type (\S+) /m;
+// With -v[v] tcpdump 4.99 prints `tcpdump: data link type …` and then the listening line with the
+// same `tcpdump: ` prefix (lane o830c, 4.99.4); other builds print it bare. Its exit counts stay
+// bare either way (info() at exit).
+const VERBOSE_LISTENING = /^(?:tcpdump: )?listening on any, link-type (\S+) /m;
 const LISTEN_MS = 15_000;
 // The relayed SIGINT arms `timeout -k 5`, so tcpdump is gone within 5s of it.
 const CLOSE_MS = 15_000;
@@ -203,6 +207,8 @@ export function countEgress(lines: readonly string[], counts = emptyCounts()): E
 interface Recorder<R> {
   readonly filter: string;
   readonly options: readonly string[];
+  /** tcpdump's stderr line announcing it listens, the link type captured. */
+  readonly listening: RegExp;
   readonly take: (line: string) => void;
   readonly canarySeen: () => boolean;
   readonly result: () => R;
@@ -213,6 +219,7 @@ function portRecorder(): Recorder<EgressCounts> {
   return {
     filter: PORT_FILTER,
     options: PORT_OPTIONS,
+    listening: LISTENING,
     take: (line) => void countEgress([line], counts),
     canarySeen: () => counts.other['9'] > 0,
     result: () => counts,
@@ -354,6 +361,7 @@ function destinationRecorder() {
   return {
     filter: DESTINATION_FILTER,
     options: DESTINATION_OPTIONS,
+    listening: VERBOSE_LISTENING,
     take,
     announce: (gateway: string): void => {
       canary = entry({ address: gateway, port: '9' }, 'udp');
@@ -498,7 +506,7 @@ async function startCapture<R>(
   const closed = once(child, 'close').then(([code]) => code as number | null, exited);
   child.stderr?.setEncoding('utf8').on('data', (chunk: string) => {
     stderr += chunk;
-    const linkType = LISTENING.exec(stderr)?.[1];
+    const linkType = recorder.listening.exec(stderr)?.[1];
     if (linkType !== undefined) listening.resolve(linkType);
   });
   child.stdout?.setEncoding('utf8').on('data', (chunk: string) => {
@@ -660,9 +668,9 @@ const LIVE_PROBE: ProbeRun = ([file = '', ...args]) => {
 export function probeCapturePrivilege(pid = process.pid, run = LIVE_PROBE): void {
   const argv = captureArgv(pid, 1, DESTINATION_FILTER, DESTINATION_OPTIONS);
   const { status, stderr } = run(argv);
-  if (status === PROBE_STATUS && /^listening on any, link-type LINUX_SLL2 /m.test(stderr)) return;
-  const first = stderr.split('\n', 1)[0] ?? '';
+  if (status === PROBE_STATUS && VERBOSE_LISTENING.exec(stderr)?.[1] === 'LINUX_SLL2') return;
+  const shown = stderr.trim().split('\n').slice(0, 5).join(' | ');
   throw new Error(
-    `Capture privilege unavailable: sudo -n must run ${argv.join(' ')} unattended (exit ${String(status)}: ${first})`,
+    `Capture privilege unavailable: sudo -n must run ${argv.join(' ')} unattended (exit ${String(status)}: ${shown})`,
   );
 }
