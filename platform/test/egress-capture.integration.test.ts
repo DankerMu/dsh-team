@@ -37,14 +37,26 @@ const all = [
   '10:00:00.000007 eth0  Out IP 198.18.0.18.41004 > 198.18.0.17.9: UDP, length 8',
 ];
 const middle = [...all.slice(0, 3), '', ...all.slice(3)];
-const lines = { one: all.slice(-1), garbled: [...all, '10:00:00 garbled'], middle }[mode] ?? all;
+// -vv output (tcpdump 4.99.1 -r, see egress-destinations): three packets over seven lines.
+const verbose = [
+  '10:00:00.000002 eth0  Out IP (tos 0x0, ttl 64, id 4242, offset 0, flags [DF], proto TCP (6), length 60)',
+  '    198.18.0.18.41001 > 104.16.0.1.443: Flags [S], cksum 0x55e1 (correct), seq 1, win 64240, options [mss 1460,sackOK,TS val 12345 ecr 0,nop,wscale 7], length 0',
+  '10:00:00.000005 eth0  Out IP6 (hlim 255, next-header ICMPv6 (58) payload length: 32) :: > ff02::1:ff00:2: [icmp6 sum ok] ICMP6, neighbor solicitation, length 32, who has fe80::42:acff:fe1e:2',
+  '\\t  unknown option (14), length 8 (1): ',
+  '\\t    0x0000:  1122 3344 5566',
+  '10:00:00.000007 eth0  Out IP (tos 0x0, ttl 64, id 4242, offset 0, flags [DF], proto UDP (17), length 29)',
+  '    198.18.0.18.41004 > 198.18.0.17.9: [udp sum ok] UDP, length 1',
+];
+const lines = { one: all.slice(-1), garbled: [...all, '10:00:00 garbled'], middle, multiline: verbose, 'multiline-lines': verbose }[mode] ?? all;
+// What tcpdump counts: packets; only the multi-line fixture differs from its line count.
+const packets = mode === 'multiline' ? 3 : lines.length;
 const tail = '10:00:00.000008 eth0  Out IP 198.18.0.18.41006 > 104.16.0.1.443: Flags [P.], tail-must-not-stay';
 const stat = (n, what) => n + ' packet' + (n === 1 ? '' : 's') + ' ' + what + '\\n';
 process.on('SIGINT', () => {
   if (mode === 'stuck') return;
   process.stdout.write('\\n' + ({ blanks: '\\n', after: tail + '\\n', unterminated: tail }[mode] ?? ''));
   const [extra, lost] = [mode === 'extra' ? 1 : 0, mode === 'dropped' ? 1 : 0];
-  process.stderr.write('\\n' + stat(lines.length + extra, 'captured') + stat(lines.length + extra, 'received by filter') + stat(lost, 'dropped by kernel'));
+  process.stderr.write('\\n' + stat(packets + extra, 'captured') + stat(packets + extra, 'received by filter') + stat(lost, 'dropped by kernel'));
   process.exit(0);
 });
 // tcpdump 4.99.4 on Linux (lane o830c): with -v[v] a data link line, then the listening line
@@ -489,6 +501,34 @@ describe(
         expect((await capture.stop()).captured).toBe(7);
       },
     );
+
+    it('compares the captured count with the packets framed, not the lines read', async () => {
+      const capture = await fakeDestinations('multiline').started;
+      await capture.drain('198.18.0.17');
+
+      expect(await capture.stop()).toMatchObject({
+        destinations: ['104.16.0.1:443/tcp', 'ff02::1:ff00:2/icmp6'],
+        captured: 3,
+      });
+    });
+
+    it('fails naming both numbers when the captured count is the line count', async () => {
+      const capture = await fakeDestinations('multiline-lines').started;
+      await capture.drain('198.18.0.17');
+
+      await expect(capture.stop()).rejects.toThrow(
+        new Error('Invalid egress capture: incomplete capture: tcpdump captured 7, framed 3'),
+      );
+    });
+
+    it('fails naming the kernel drops', async () => {
+      const capture = await fakeDestinations('dropped').started;
+      await capture.drain('198.18.0.17');
+
+      await expect(capture.stop()).rejects.toThrow(
+        new Error('Invalid egress capture: incomplete capture: kernel dropped 1'),
+      );
+    });
 
     it('does not accept the prefixed listening line in the port mode', async () => {
       await expect(fakeCapture('verbose').started).rejects.toThrow(

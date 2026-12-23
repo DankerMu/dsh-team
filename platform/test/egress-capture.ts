@@ -209,6 +209,8 @@ interface Recorder<R> {
   readonly options: readonly string[];
   /** tcpdump's stderr line announcing it listens, the link type captured. */
   readonly listening: RegExp;
+  /** Packets framed so far, when a packet may span lines; otherwise each line is one packet. */
+  readonly framed?: () => number;
   readonly take: (line: string) => void;
   readonly canarySeen: () => boolean;
   readonly result: () => R;
@@ -328,6 +330,7 @@ function destinationRecorder() {
   // indented line (ICMPv6 options, hex dumps, an ICMP error's quoted header) is detail and never
   // interpreted. A detail line after a DNS reply marks that reply cut (lane o830d).
   let framing: { held: string } | 'packet' | 'none' = 'none';
+  let starts = 0;
   let reply: number | undefined;
   const recent: string[] = [];
   // The previous two raw lines, bounded, so one failed run shows the shape that broke.
@@ -389,9 +392,11 @@ function destinationRecorder() {
       if (framing === 'none') throw rejected(`${INVALID}: continuation line without its packet`);
       detail();
     } else if (IPV4_HEADER.test(line)) {
+      starts += 1;
       framing = { held: line };
       reply = undefined;
     } else {
+      starts += 1;
       framing = 'packet';
       packet(line);
     }
@@ -408,14 +413,18 @@ function destinationRecorder() {
     filter: DESTINATION_FILTER,
     options: DESTINATION_OPTIONS,
     listening: VERBOSE_LISTENING,
+    framed: () => starts,
     take,
     announce: (gateway: string): void => {
       canary = entry({ address: gateway, port: '9' }, 'udp');
     },
     canarySeen: () => canary !== undefined && seen.has(canary),
     result: (): DestinationRecord => {
+      // tcpdump prints a packet whole before its SIGINT break: a lone header here is lost output.
       if (typeof framing === 'object')
-        throw new Error(`${INVALID}: IPv4 header without its packet line`);
+        throw new Error(
+          `${INVALID}: IPv4 header without its packet line at the end of the capture`,
+        );
       if (canary === undefined) throw new Error(`${INVALID}: canary never announced`);
       if (!seen.has(canary)) throw new Error(`${INVALID}: canary ${canary} not captured`);
       const destinations = [...seen].filter((text) => text !== canary);
@@ -588,10 +597,16 @@ async function startCapture<R>(
     if (rejection !== undefined) throw rejection;
     if (partial !== '') throw new Error(`${INVALID}: unterminated packet line ${header(partial)}`);
     if (exitCode !== 0) throw new Error(`${INVALID}: capture exited ${String(exitCode)}`);
+    // tcpdump counts packets: the port mode prints one line each, the destination mode frames them.
     const captured = Number(/^(\d+) packets? captured$/m.exec(stderr)?.[1]);
-    if (captured !== lines || !/^0 packets? dropped by kernel$/m.test(stderr)) {
-      throw new Error(`${INVALID}: incomplete capture`);
-    }
+    const framed = recorder.framed?.() ?? lines;
+    if (captured !== framed)
+      throw new Error(
+        `${INVALID}: incomplete capture: tcpdump captured ${String(captured)}, framed ${String(framed)}`,
+      );
+    const dropped = /^(\d+) packets? dropped by kernel$/m.exec(stderr)?.[1];
+    if (dropped !== '0')
+      throw new Error(`${INVALID}: incomplete capture: kernel dropped ${String(dropped)}`);
     return { tcpdumpPid, attachMs, ...recorder.result(), captured, exitCode, exited: 'ESRCH' };
   }
   let stopped: Promise<R & CaptureFacts> | undefined;
