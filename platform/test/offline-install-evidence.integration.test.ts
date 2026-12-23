@@ -69,6 +69,7 @@ const event = (Action: string, ID: string, name?: string) =>
     time: 1,
     timeNano: 1_000_000_000,
   });
+// Invented shapes carrying a tag (Attributes.name or Actor.ID): not observed on this store.
 const LOADS = [
   event('load', digest('1'), 'docker.io/library/dsh-team-platform:abc123def456'),
   event('load', 'dsh-team-user:abc123def456'),
@@ -128,6 +129,33 @@ describe('image events judged for the package images', () => {
       },
       failures: [],
     });
+  });
+
+  it('counts the load events of the containerd store, which name only the digest', () => {
+    // Lane o830f's three events, field for field and in its text (timeNano exceeds a double);
+    // only the 64-hex digests are stand-ins (the manifest digests images.json records).
+    const observed = (manifest: string, attributes: Record<string, string>) => {
+      const actor = JSON.stringify({ ID: manifest, Attributes: { ...attributes, name: manifest } });
+      return `{"Type":"image","Action":"load","Actor":${actor},"scope":"local","time":1798017396,"timeNano":1798017396996156198}`;
+    };
+    const source = { 'dsh-team.source-sha': 'c0db6c8be3f5f003430b2e11602de76dae799095' };
+    const real = [
+      observed(digest('1'), source),
+      observed(digest('2'), source),
+      observed(digest('3'), {
+        maintainer: 'Ascensio System SIA <support@onlyoffice.com>',
+        'org.opencontainers.image.version': '24.04',
+      }),
+    ];
+
+    const verdict = judgeImageEvents(real, IMAGES);
+
+    expect(verdict.loads).toEqual({
+      'dsh-team-platform:abc123def456': 1,
+      'dsh-team-user:abc123def456': 1,
+      'onlyoffice/documentserver:9.4.0': 1,
+    });
+    expect(verdict.failures).toEqual([]);
   });
 
   it('accepts the Document Server image present before the install with its ID and not pulled', () => {
@@ -581,14 +609,15 @@ describe('the destination audit', () => {
     ]);
   });
 
-  it('allows on-link IPv6 neighbour discovery, MLD and link-local multicast, never a global address', () => {
+  it('allows on-link IPv6 neighbour discovery, MLD and IGMP, never a global address', () => {
+    // As the recorder renders a neighbour and a router solicitation, an MLDv2 report (behind its
+    // hop-by-hop header) and an IGMP report.
     const onLink = [
       'ff02::1:ff00:2/icmp6',
       'ff02::2/icmp6',
       'ff02::16/hbh',
-      '[ff02::fb]:5353/udp',
       'fe80::1/icmp6',
-      '224.0.0.251:5353/udp',
+      '224.0.0.22/igmp',
     ];
 
     expect(auditDestinations(['203.0.113.9:443/tcp', ...onLink], INSTANCE).failures).toEqual([]);
@@ -605,6 +634,19 @@ describe('the destination audit', () => {
         requireModel: false,
       }).outside,
     ).toEqual(['[ff05::2]:547/udp', '239.1.1.1:5000/udp']);
+  });
+
+  it('keeps every TCP or UDP entry to the on-link ranges outside the set, mDNS included', () => {
+    const onLinkPorts = [
+      '[fe80::1]:22/tcp',
+      '[fe80::1]:3128/tcp',
+      '[ff02::fb]:5353/udp',
+      '224.0.0.251:5353/udp',
+    ];
+
+    expect(auditDestinations(['203.0.113.9:443/tcp', ...onLinkPorts], INSTANCE).outside).toEqual(
+      onLinkPorts,
+    );
   });
 
   it('allows the unreachable model address without requiring it', () => {

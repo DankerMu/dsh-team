@@ -461,11 +461,14 @@ export interface DestinationAudit {
 }
 
 /**
- * Never leaves the namespace's own link: IPv6 link-local unicast (fe80::/10), interface- and
- * link-local multicast (ff01::/16, ff02::/16: neighbour discovery, MLD, mDNS) and IPv4's local
- * network control block (224.0.0.0/24). Wider multicast scopes and global addresses are not.
+ * On-link control traffic: a portless entry (`address/<protocol>`, never tcp or udp: ICMPv6
+ * neighbour and router discovery, an MLD report behind its hop-by-hop header, IGMP) to IPv6
+ * link-local unicast (fe80::/10), interface- or link-local multicast (ff01::/16, ff02::/16) or
+ * IPv4's local network control block (224.0.0.0/24). Any TCP or UDP entry to these ranges is not
+ * (a proxy on the bridge's link-local address, mDNS: none appeared in lanes o830b-o830f).
  */
-function onLink(address: string): boolean {
+function onLink(destination: string, address: string): boolean {
+  if (/\/(?:tcp|udp)$/.test(destination) || destination.includes(']:')) return false;
   if (DOTTED.test(address)) return inSubnet(address, '224.0.0.0/24');
   return /^(?:fe[89ab][0-9a-f]?:|ff0[12]:)/i.test(address);
 }
@@ -473,7 +476,7 @@ function onLink(address: string): boolean {
 /**
  * The captured destinations against the allowed set: contained in it, the model where required.
  * Allowed: the exact upstream and model entries, the named hosts on any port, private addresses
- * inside the given subnets, and on-link control traffic (onLink) of either namespace.
+ * inside the given subnets, and portless on-link control traffic (onLink) of either namespace.
  */
 export function auditDestinations(
   destinations: readonly string[],
@@ -484,7 +487,7 @@ export function auditDestinations(
     const address = destinationAddress(destination);
     return (
       exact.has(destination) ||
-      onLink(address) ||
+      onLink(destination, address) ||
       (rules.hosts ?? []).includes(address) ||
       (!isExternal(address) && (rules.subnets ?? []).some((cidr) => inSubnet(address, cidr)))
     );
