@@ -6,9 +6,9 @@
 
 - Linux amd64 主机，使用本机默认的 Docker daemon；不支持 rootless/userns、远程 Docker context 或 Docker Desktop。
 - Docker Engine 要支持 endpoint gateway priority，已验证的版本是 29.1.3；Docker Compose 2.33.1 或更新（`deploy/README.md`、`docs/DEPLOY.md` §1）。用 `docker version` 和 `docker compose version` 查看。
-- 操作用户的 uid 是 1000，并且有 Docker 权限（在 `docker` 组里）。平台容器以 uid 1000 运行，数据目录必须归它所有。操作用户不是 uid 1000 时，先由主机管理员建好 §3.1 的三个目录并交给 uid 1000；不要改成 root 运行平台，也不要把 Docker socket 放宽成所有人可写。Docker 权限近似宿主 root 权限，不能授予员工。
+- 操作用户有 Docker 权限（在 `docker` 组里），uid 最好是 1000。平台容器以 uid 1000 运行，`<部署目录>/data` 和 `<部署目录>/managed` 必须归 uid 1000 所有；部署目录本身归操作用户。操作用户不是 uid 1000 时，按 §3.1 的第二组命令建目录：操作用户建部署目录，主机管理员建这两个子目录并交给 uid 1000。不要改成 root 运行平台，也不要把 Docker socket 放宽成所有人可写。Docker 权限近似宿主 root 权限，不能授予员工。
 - 磁盘：包目录约 2 GB；导入后的三个镜像（含解开的 Document Server 层）另外占用 Docker 数据根所在的分区，安装前这个分区至少留出 12 GiB。
-- 宿主机只需要安装脚本 `deploy/install.sh`、`deploy/import.sh` 用到的 POSIX sh、coreutils、grep、sed、find、tar 和 cmp，以及本文命令用到的 curl 和 openssl。
+- 宿主机只需要安装脚本 `deploy/install.sh`、`deploy/import.sh` 用到的 POSIX sh、coreutils（`sha256sum`、`mktemp`、`comm`、`sort`、`uniq`、`tr`、`cut` 等）、grep、sed、find 和 cmp，以及本文命令用到的 curl 和 openssl。离线包本身是一个目录；如果把它打成归档文件传到主机上，解开它另需相应的解包工具。
 
 ## 2. 运营方提供的地址
 
@@ -25,10 +25,17 @@
 
 ### 3.1 建目录
 
-以 uid 1000 执行。部署目录和包目录分开：包目录是只读的输入，`.env` 和运行时的文件只在部署目录里。
+部署目录和包目录分开：包目录是只读的输入，`.env` 和运行时的文件只在部署目录里。操作用户是 uid 1000 时，以它执行：
 
 ```sh
 install -d -m 700 <部署目录> <部署目录>/data <部署目录>/managed
+```
+
+操作用户不是 uid 1000 时，部署目录归操作用户，只有两个子目录交给 uid 1000。先以操作用户执行第一条，再由主机管理员以 root 执行第二条：
+
+```sh
+install -d -m 700 <部署目录>
+install -d -m 700 -o 1000 -g 1000 <部署目录>/data <部署目录>/managed
 ```
 
 ### 3.2 校验并导入
