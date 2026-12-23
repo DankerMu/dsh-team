@@ -323,40 +323,86 @@ function destinationRecorder() {
     dnsReplies: [] as DnsReply[],
     dnsDropped: 0,
   };
-  let held: string | undefined;
-  // The snap length (512) bounds a line; a long CNAME chain must keep its final A records.
-  const printed = (rest: string) => rest.replace(/ \(\d+\)$/, '').slice(0, 400);
+  // Framing: a packet starts at an unindented line; every indented line after it is its own. An
+  // IPv4 start (-vv's header line) needs its first indented line, the packet line; any later
+  // indented line (ICMPv6 options, hex dumps, an ICMP error's quoted header) is detail and never
+  // interpreted. A detail line after a DNS reply marks that reply cut (lane o830d).
+  let framing: { held: string } | 'packet' | 'none' = 'none';
+  let reply: number | undefined;
+  const recent: string[] = [];
+  // The previous two raw lines, bounded, so one failed run shows the shape that broke.
+  const rejected = (error: unknown): Error => {
+    const text = error instanceof Error ? error.message : String(error);
+    const before = recent.map((line) => line.slice(0, 160));
+    return new Error(before.length > 0 ? `${text}; after ${JSON.stringify(before)}` : text);
+  };
+  // The snap length (512) bounds a line; a reply is parsed whole and stored up to 400 characters.
+  const unsized = (rest: string) => rest.replace(/ \(\d+\)$/, '');
+  const printed = (rest: string) => unsized(rest).slice(0, 400);
   let canary: string | undefined;
   const keep = (list: string[], text: string): void => {
     if (list.includes(text)) return;
     if (list.length < DESTINATION_LIMIT) list.push(text);
     else record.dnsDropped += 1;
   };
-  const packet = (line: string): void => {
-    const { face, direction, from, to, kind, rest } = destinationLine(line);
-    const reply = kind.name === 'udp' && from.port === '53' ? dnsReply(printed(rest)) : null;
-    const query = kind.name === 'udp' ? / \S+\? (\S+) /.exec(` ${rest}`)?.[1] : undefined;
-    if (reply !== null) {
-      if (record.dnsReplies.length < DESTINATION_LIMIT) record.dnsReplies.push(reply);
+  const parse = (line: string) => {
+    try {
+      return destinationLine(line);
+    } catch (error) {
+      throw rejected(error);
+    }
+  };
+  // A reply (UDP from 53) is kept parsed, a decoded query by name; the embedded answers raw too.
+  const dns = ({ face, from, kind, rest }: ReturnType<typeof destinationLine>): void => {
+    if (kind.name !== 'udp') return;
+    const answer = from.port === '53' ? dnsReply(unsized(rest)) : null;
+    const query = / \S+\? (\S+) /.exec(` ${rest}`)?.[1];
+    if (answer !== null) {
+      if (record.dnsReplies.length < DESTINATION_LIMIT) reply = record.dnsReplies.push(answer) - 1;
       else record.dnsDropped += 1;
       if (face === 'lo' && from.address === '127.0.0.11') keep(record.dnsAnswers, printed(rest));
     } else if (query !== undefined) keep(record.dnsQueries, query);
+  };
+  const packet = (line: string): void => {
+    const parsed = parse(line);
+    const { face, direction, to, kind } = parsed;
+    reply = undefined;
+    dns(parsed);
     if (face === 'lo' || direction !== 'Out' || (kind.name === 'tcp' && !kind.syn)) return;
     seen.add(entry(to, kind.name));
     if (seen.size > DESTINATION_LIMIT)
       throw new Error(`${INVALID}: more than ${String(DESTINATION_LIMIT)} destinations`);
   };
-  // An IPv4 header waits for its indented packet line; anything else between them fails.
+  const detail = (): void => {
+    const cut = reply === undefined ? undefined : record.dnsReplies[reply];
+    if (cut !== undefined && reply !== undefined)
+      record.dnsReplies[reply] = { ...cut, truncated: true };
+  };
+  const frame = (line: string): void => {
+    const indented = /^\s/.test(line);
+    if (typeof framing === 'object') {
+      if (!indented) throw rejected(`${INVALID}: IPv4 header without its packet line`);
+      const { held } = framing;
+      framing = 'packet';
+      packet(`${held} ${line.trim()}`);
+    } else if (indented) {
+      if (framing === 'none') throw rejected(`${INVALID}: continuation line without its packet`);
+      detail();
+    } else if (IPV4_HEADER.test(line)) {
+      framing = { held: line };
+      reply = undefined;
+    } else {
+      framing = 'packet';
+      packet(line);
+    }
+  };
   const take = (line: string): void => {
-    const [pending, indented] = [held, /^ +\S/.test(line)];
-    held = undefined;
-    if (pending !== undefined && !indented)
-      throw new Error(`${INVALID}: IPv4 header without its packet line`);
-    if (pending === undefined && indented)
-      throw new Error(`${INVALID}: packet line without its IPv4 header`);
-    if (pending !== undefined) packet(`${pending} ${line.trim()}`);
-    else if (IPV4_HEADER.test(line)) held = line;
-    else packet(line);
+    try {
+      frame(line);
+    } finally {
+      recent.push(line);
+      if (recent.length > 2) recent.shift();
+    }
   };
   return {
     filter: DESTINATION_FILTER,
@@ -368,7 +414,8 @@ function destinationRecorder() {
     },
     canarySeen: () => canary !== undefined && seen.has(canary),
     result: (): DestinationRecord => {
-      if (held !== undefined) throw new Error(`${INVALID}: IPv4 header without its packet line`);
+      if (typeof framing === 'object')
+        throw new Error(`${INVALID}: IPv4 header without its packet line`);
       if (canary === undefined) throw new Error(`${INVALID}: canary never announced`);
       if (!seen.has(canary)) throw new Error(`${INVALID}: canary ${canary} not captured`);
       const destinations = [...seen].filter((text) => text !== canary);
