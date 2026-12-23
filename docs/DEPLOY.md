@@ -9,7 +9,7 @@
 - Linux amd64；已验证环境为 Ubuntu 24.04、Docker Engine 29.1.3。使用本机默认 Docker daemon、普通 UID 映射；不支持本手册之外的 rootless/userns、远程 Docker context 或 Docker Desktop。
 - Docker Compose **2.33.1 或更新版本**，Engine 支持 endpoint gateway priority。构建器支持 `--build-context`。保留 Compose 主网络 `gw_priority: 1`，不能用连接顺序或重试替代。
 - 操作用户有 Docker 权限；平台镜像用户是 uid1000，员工镜像用户是 uid1001。Docker 权限近似宿主 root 权限，不能授予员工。以下数据目录命令按操作用户 uid1000 编写；其他 UID 应先由主机管理员建立归 uid1000 所有的目录，不能改为 root 运行平台或放宽 socket 到全员可写。
-- 构建和沙箱探针需要访问镜像仓库、npm、Debian 软件源及固定 seccomp 来源。本阶段不提供断网安装材料。
+- 构建和沙箱探针需要访问镜像仓库、npm、Debian 软件源及固定 seccomp 来源。断网主机用离线包安装，见 [INSTALL.md](INSTALL.md)。
 - 主机准备 Git、Node **24.13.1**、pnpm **10.34.6**、Bash、curl、GNU `timeout`。完整仓库检查另需 hurl、shellcheck、gitleaks；Compose 自动验收另需 Python3、util-linux `flock` 和 openssl。工具版本以 [`.tool-versions`](../.tool-versions) 为准。
 - 选定实际对外地址、可用平台端口及不与宿主/LAN/Docker 网络重叠的 IPv4 池。默认 `172.30.0.0/16` 按 `/28` 分配；几何容量必须容纳持久化的同时运行上限，不能仅因示例有默认值就认为不冲突。
 - 模型网关由管理员另行准备。密钥只通过平台管理接口输入，不写入源码、命令行参数、聊天记录或 shell 历史。
