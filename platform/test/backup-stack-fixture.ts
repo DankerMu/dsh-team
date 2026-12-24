@@ -41,7 +41,16 @@ async function scriptTarget(run: DockerOutput, administrator: Admin): Promise<Sc
     throw new Error('The platform was not started from a deployment directory');
   const compose = [...files.flatMap((file) => ['--file', file]), '--project-name', project];
   const users = () => platformAccounts(administrator);
-  return { cwd, compose, dockerConfig: dirname(cwd), scratch: dirname(cwd), users, read: run };
+  const origin = administrator.base;
+  return {
+    cwd,
+    compose,
+    dockerConfig: dirname(cwd),
+    scratch: dirname(cwd),
+    origin,
+    users,
+    read: run,
+  };
 }
 
 /** The private backups directory beside the deployment directory, resolved as the scripts do. */

@@ -31,6 +31,9 @@ export const step = (line: string) => process.stderr.write(`backup-restore ${lin
 // instances theirs, then archives, `up` and up to 120s of health probes: 600s bounds one run
 // (32.2 cases budget it per script call) and keeps a hung script from outliving its case.
 const SCRIPT_MS = 600_000;
+// After a restart, reserve at most 30s of the script budget for retries and 2s for the last GET.
+const RECONNECT_MS = 30_000;
+const PROBE_MS = 2_000;
 // How long a gated call waits for the test before failing; the test answers within one inspect.
 const GATE_SECONDS = 120;
 const POLL_MS = 200;
@@ -93,9 +96,60 @@ export interface ScriptTarget {
   readonly compose: readonly string[];
   readonly dockerConfig: string;
   readonly scratch: string;
+  /** The platform origin the lane's administrator and account clients use (global `fetch`). */
+  readonly origin: string;
   /** Read afresh before each run: the accounts this run's platform holds. */
   readonly users: () => Promise<readonly string[]>;
   readonly read: (args: string[]) => Promise<string>;
+}
+
+/** Whether `fetch` failed below HTTP: undici's `fetch failed` TypeError (a reset or refused
+ * socket) or the per-request timeout. An HTTP status of any kind is never one. */
+const unanswered = (error: unknown) =>
+  (error instanceof TypeError && error.message === 'fetch failed') ||
+  (error instanceof DOMException && error.name === 'TimeoutError');
+
+/**
+ * Once a script has stopped and restarted the platform, the test's `fetch` pool may still hold a
+ * kept-alive socket from before (Fastify keeps idle connections 72s) that Docker Desktop's port
+ * forwarder never closed, or the published port may reset fresh connections for a moment. Probes
+ * `/healthz` on that origin through the same `fetch` until anything answers over HTTP, retrying
+ * only unanswered requests, every `intervalMs` for `boundMs` plus the last GET. Any status ends it: the
+ * callers assert health themselves.
+ */
+export async function reconnectPlatform(
+  origin: string,
+  after: string,
+  {
+    boundMs = RECONNECT_MS,
+    intervalMs = 500,
+    now = () => performance.now(),
+    wait = (ms: number): Promise<unknown> => delay(ms),
+  }: {
+    boundMs?: number;
+    intervalMs?: number;
+    now?: () => number;
+    wait?: (ms: number) => Promise<unknown>;
+  } = {},
+): Promise<void> {
+  const url = new URL('/healthz', origin);
+  const deadline = now() + boundMs;
+  for (;;) {
+    try {
+      const response = await fetch(url, {
+        redirect: 'manual',
+        signal: AbortSignal.timeout(PROBE_MS),
+      });
+      // Headers prove reachability even if the peer has already closed the body.
+      await response.body?.cancel().catch(() => undefined);
+      return;
+    } catch (error) {
+      if (!unanswered(error)) throw error;
+    }
+    const remaining = deadline - now();
+    if (remaining <= 0) throw new Error(`platform unreachable after ${after}`);
+    await wait(Math.min(intervalMs, remaining));
+  }
 }
 
 const ACCOUNTS_PAGE = 100;
@@ -191,6 +245,7 @@ export async function runScript(
   child.stdout.setEncoding('utf8').on('data', (chunk: string) => (stdout += chunk));
   child.stderr.setEncoding('utf8').on('data', (chunk: string) => (stderr += chunk));
   const state = { done: false };
+  const scriptDeadline = performance.now() + SCRIPT_MS;
   const timer = setTimeout(() => child.kill('SIGTERM'), SCRIPT_MS);
   const closed = new Promise<number | null>((resolve) => {
     child.on('close', (code) => {
@@ -220,6 +275,12 @@ export async function runScript(
   }
   const status = await closed;
   step(`${script} exited ${String(status)}`);
+  // Reconnect before the next host guard read, observer poll or administrator restart POST.
+  // Only the read-only probe may retry, never the script or the subsequent request.
+  const remaining = scriptDeadline - performance.now() - PROBE_MS;
+  await reconnectPlatform(target.origin, `${script} (exit ${String(status)})`, {
+    boundMs: Math.max(0, Math.min(RECONNECT_MS, remaining)),
+  });
   return { status, stdout, stderr };
 }
 
@@ -246,6 +307,7 @@ export async function runDeployScript(
     compose: deployment.compose,
     dockerConfig: scratch,
     scratch,
+    origin: deployment.base,
     users: () => platformAccounts({ base: deployment.base, cookie: administrator.cookie }),
     read: async (command: string[]) =>
       output(await lifecycle.commandAsync(command, 30_000), command),

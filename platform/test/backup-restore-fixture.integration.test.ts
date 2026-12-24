@@ -5,7 +5,12 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, expect, it } from 'vitest';
-import { platformAccounts, requireOwnEmployees, runScript } from './backup-restore-fixture.ts';
+import {
+  platformAccounts,
+  reconnectPlatform,
+  requireOwnEmployees,
+  runScript,
+} from './backup-restore-fixture.ts';
 import type { ScriptTarget } from './backup-restore-fixture.ts';
 
 // The host guard and the gate of backup-restore-fixture.ts with a fake Docker runner and a fake
@@ -167,6 +172,8 @@ async function fakeDeployment(
     compose: ['--file', join(cwd, 'deploy/compose.yml'), '--project-name', 'p'],
     dockerConfig: scratch,
     scratch,
+    // Never reached by these cases' failures; the success case names a live origin.
+    origin: 'http://127.0.0.1:9',
     users: () => Promise.resolve([A, B]),
     read,
   };
@@ -197,7 +204,8 @@ it('runs the script with the accounts the platform lists, a disabled third one i
   );
   const users = () => platformAccounts(administrator);
 
-  const result = await runScript({ ...target, read, users }, 'backup', ['b1'], () =>
+  const origin = administrator.base;
+  const result = await runScript({ ...target, origin, read, users }, 'backup', ['b1'], () =>
     Promise.resolve(),
   );
 
@@ -225,4 +233,102 @@ it('ends the script at once when the gate handler fails', async () => {
     }
   })();
   expect(alive).toBe(false);
+}, 30_000);
+
+/** Simulate a dead connection or a forwarder that stalls before the platform comes back. */
+async function flaky(resets: number | 'stall once', status: number) {
+  const seen = { requests: 0 };
+  const server = createServer((request, response) => {
+    seen.requests += 1;
+    if (resets === 'stall once' && seen.requests === 1) return;
+    if (typeof resets === 'number' && seen.requests <= resets) {
+      request.socket.destroy();
+      return;
+    }
+    if (status === 302 && request.url === '/healthz') {
+      response.writeHead(302, { location: '/another-path' }).end();
+      return;
+    }
+    if (request.url !== '/healthz') {
+      response.writeHead(200).end();
+      return;
+    }
+    response.writeHead(status, { 'content-type': 'application/json' }).end('{}');
+  });
+  servers.push(server);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  return { origin: `http://127.0.0.1:${String(port)}`, seen };
+}
+/** A clock the probe's waits advance, so the bound is reached without sleeping. */
+function clock() {
+  const state = { at: 0, waits: 0 };
+  return {
+    state,
+    now: () => state.at,
+    wait: (ms: number) => {
+      state.at += ms;
+      state.waits += 1;
+      return Promise.resolve();
+    },
+  };
+}
+
+it('reconnects after reset requests and returns on the first HTTP answer', async () => {
+  const { origin, seen } = await flaky(2, 200);
+  const { state, now, wait } = clock();
+
+  await reconnectPlatform(origin, 'backup (exit 0)', { now, wait });
+
+  expect({ requests: seen.requests, waits: state.waits }).toEqual({ requests: 3, waits: 2 });
+}, 30_000);
+
+it('returns on an HTTP 500 without retrying', async () => {
+  const { origin, seen } = await flaky(0, 500);
+
+  await reconnectPlatform(origin, 'restore (exit 1)', clock());
+
+  expect(seen.requests).toBe(1);
+}, 30_000);
+
+it('ends the probe at a redirect without following it', async () => {
+  const { origin, seen } = await flaky(0, 302);
+
+  await reconnectPlatform(origin, 'backup (exit 0)', clock());
+
+  expect(seen.requests).toBe(1);
+}, 30_000);
+
+it('does not treat an invalid origin as a connection failure', async () => {
+  const time = clock();
+
+  await expect(reconnectPlatform('invalid', 'backup (exit 0)', time)).rejects.toThrow(TypeError);
+
+  expect(time.state.waits).toBe(0);
+}, 30_000);
+
+it('retries a timed-out probe without losing the failed script result on HTTP 500', async () => {
+  const { target } = await fakeDeployment('echo stopped >&2\nexit 7\n');
+  const { origin, seen } = await flaky('stall once', 500);
+
+  const result = await runScript({ ...target, origin }, 'backup', ['b1'], () => Promise.resolve());
+
+  expect(result).toEqual({ status: 7, stderr: 'stopped\n', stdout: '' });
+  expect(seen.requests).toBe(2);
+}, 30_000);
+
+it('throws, naming the script, once a platform that never answers outlasts the bound', async () => {
+  const { origin, seen } = await flaky(Number.POSITIVE_INFINITY, 200);
+  const { state, now, wait } = clock();
+
+  await expect(
+    reconnectPlatform(origin, 'restore (exit 0)', { boundMs: 30_000, intervalMs: 500, now, wait }),
+  ).rejects.toThrow('platform unreachable after restore (exit 0)');
+
+  // 60 waits of 500ms reach the 30s bound; the request after the last wait is the 61st.
+  expect({ requests: seen.requests, waits: state.waits, at: state.at }).toEqual({
+    requests: 61,
+    waits: 60,
+    at: 30_000,
+  });
 }, 30_000);
