@@ -45,6 +45,14 @@ Required evidence is actual health200, real TTY administrator creation without i
 `deploy/install.sh <deployment-dir>`, run in the package directory, imports the package and copies the files its manifest lists under `deploy/`, `assets/fonts/` and `docs/`, plus `scripts/capacity.mjs` and `.env.example`, into the existing deployment directory, then writes a 0600 `.env` from `.env.example` with the package's `PLATFORM_IMAGE` and `PLATFORM_USER_IMAGE`; a deployment directory that already has a `.env` is refused (use `deploy/upgrade.sh`).
 Known limitation: only the last path component of each target is checked, so an operator's symbolic link used as an intermediate directory (for example `docs` pointing elsewhere) is followed and writes can land outside the deployment directory, including in the package directory.
 
+## Upgrade and rollback
+
+From the **new package** run `sh deploy/upgrade.sh [--force] <deployment-dir>`. The deployment must already contain `deploy/compose.yml` and `.env`. Keep the package read-only and run one maintenance operation at a time. Upgrade imports the verified package and runs its backup script in the old deployment. A pre-`busy` platform refuses by default. Only use `--force` after confirming no employee is working. The backup records the interruption reason.
+
+The script reports the private `backup-<UTC timestamp>-<pid>` directory under the deployment. Protect it like the database and keep it out of version control. After a successful backup, upgrade publishes the listed deployment files one at a time by rename, updates the two image settings in the existing 0600 `.env`, starts Compose and checks platform health and effective images. Files outside the package list stay in place. A later failure keeps the backup and can leave a partially upgraded deployment.
+
+From the **deployment** run `sh deploy/rollback.sh <backup-dir>` to restore the whole system, including the pre-upgrade database. The old tags must still resolve to the recorded image IDs. The script invokes the current restore script with `--confirm`, checks the running release and finally reinstates the backed-up `deploy/` files and `.env` by rename. Both commands retain `COMPOSE_FILE` and `COMPOSE_PROJECT_NAME` and ignore exported `PLATFORM_IMAGE` and `PLATFORM_USER_IMAGE` values.
+
 ## Backup and restore
 
 Run both scripts in the deployment directory (the one holding `.env` and `deploy/compose.yml`; otherwise they refuse): `sh deploy/backup.sh [--force] <backup-dir>` and `sh deploy/restore.sh <backup-dir> --confirm`. They use only the current directory, never their own location, and run under `/bin/sh` (dash) with POSIX tools and Docker; `tar` and the digests run inside one-shot helper containers of the platform image (`dsh-team-backup-<pid>-<n>`, `--rm`, `--network none`, root), so the host needs no `tar`. Usage errors exit 2, every other failure 1. Contract and texts: `openspec/changes/stage-3-agents-offline-capacity/tasks.md` group 32.
