@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { readFile, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual, parseEnv } from 'node:util';
@@ -72,6 +72,14 @@ export interface ComposeConfiguration {
    * Otherwise a fresh invocation-owned, nonsecret JWT is injected.
    */
   readonly documentServerJwt?: 'empty' | 'unset';
+  /**
+   * A real deployment directory (backup and restore, tasks.md 32.2 and 32.3): the env file is its
+   * 0600 `.env`, `deploy/` is a byte copy of the repository's, and the argv's project directory,
+   * env file and base compose file point into it. Without the local lane's stand-in it also holds
+   * `assets/fonts` as a link to the repository's, and its `.env` a `DSH_TEAM_TEST_CANARY` value.
+   * Absent, the argv and `compose.env` are unchanged.
+   */
+  readonly deploymentDirectory?: string;
 }
 
 const DOCUMENT_SERVER_FONTS = '/usr/share/fonts/truetype/custom';
@@ -139,7 +147,15 @@ export async function writeComposeConfiguration(
   else if (configuration.documentServerJwt === 'unset')
     delete environment.DOCUMENT_SERVER_JWT_SECRET;
   if (configuration.platformImage === null) delete environment.PLATFORM_IMAGE;
-  const environmentPath = join(directory, 'compose.env');
+  const deployment = configuration.deploymentDirectory;
+  if (deployment !== undefined) {
+    await writeDeploymentDirectory(configuration, deployment);
+    // Read by nothing and printed by nothing: a backup or restore output holding it echoed .env.
+    environment.DSH_TEAM_TEST_CANARY = randomBytes(16).toString('hex');
+  }
+  const projectDirectory = deployment ?? repositoryRoot;
+  const environmentPath =
+    deployment === undefined ? join(directory, 'compose.env') : join(deployment, '.env');
   const override = join(directory, 'compose.json');
   await writeFile(
     environmentPath,
@@ -163,11 +179,11 @@ export async function writeComposeConfiguration(
   const compose = [
     'compose',
     '--project-directory',
-    repositoryRoot,
+    projectDirectory,
     '--env-file',
     environmentPath,
     '--file',
-    join(repositoryRoot, 'deploy/compose.yml'),
+    join(projectDirectory, 'deploy/compose.yml'),
     '--file',
     override,
     ...configuration.overrides.flatMap((file) => ['--file', file]),
@@ -175,6 +191,37 @@ export async function writeComposeConfiguration(
     project,
   ];
   return { base, compose, documentServerJwt };
+}
+
+async function writeDeploymentDirectory(
+  configuration: Pick<ComposeConfiguration, 'repositoryRoot' | 'documentServer'>,
+  deployment: string,
+): Promise<void> {
+  await mkdir(deployment, { mode: 0o700 });
+  // fs.cp keeps each file's mode, so deploy/*.sh stay executable.
+  await cp(join(configuration.repositoryRoot, 'deploy'), join(deployment, 'deploy'), {
+    recursive: true,
+  });
+  if (configuration.documentServer !== undefined) return;
+  // A link, not a copy: the font mount assertions compare real paths with the repository's.
+  await mkdir(join(deployment, 'assets'));
+  await symlink(
+    join(configuration.repositoryRoot, 'assets/fonts'),
+    join(deployment, 'assets/fonts'),
+  );
+}
+
+/**
+ * The environment under which a plain `docker compose --project-directory . --env-file .env`
+ * in the deployment directory (deploy/backup.sh, deploy/restore.sh) reads the same files and
+ * project as the argv: every `--file`, in order, and `--project-name`.
+ */
+export function composeEnvironment(compose: readonly string[]): Record<string, string> {
+  const files = compose.flatMap((arg, i) => (compose[i - 1] === '--file' ? [arg] : []));
+  const project = compose[compose.indexOf('--project-name') + 1];
+  if (files.length === 0 || !compose.includes('--project-name') || project === undefined)
+    throw new Error('Compose argv names no file or project');
+  return { COMPOSE_FILE: files.join(':'), COMPOSE_PROJECT_NAME: project };
 }
 
 /**

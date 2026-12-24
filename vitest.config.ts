@@ -168,9 +168,21 @@ export default defineConfig({
           // the link button's wait stands for its row).
           // The busy check (#831) raised it by 180s: one 30s exec in the editor gate, then the 120s
           // settle poll (BUSY_SETTLE_MS) and its last 30s exec.
+          // The backup and restore (#832, 32.3) raised it by 3778s. The refusal in the editor gate,
+          // 810s: three 30s label reads, two container snapshots of two 30s calls each and
+          // deploy/backup.sh at its 600s kill bound (SCRIPT_MS). The round trip at the lane's end,
+          // 2968s: the docservice count, three label reads, two Document Server, two work-tree and
+          // two copy reads at 30s each (300s); the fresh forgotten copy's write (30s),
+          // documentServerReady (60s plus its last 30s exec), its edit session's 60s editor load,
+          // openHinted and typeAndSave (240s each, the #716 notation), registeredKey (10s plus its
+          // last 30s exec), the mtime bump (30s), the 3s save wait and the masked session's 60s,
+          // the 60s store wait plus its last 30s exec and the 15s settle (898s); the busy poll
+          // (120s plus its last 30s exec), both scripts at 600s each, the removal, the count and
+          // the final removal (30s each), A's restart (the gateway's 180s), documentServerReady
+          // again (90s), the helper listing and withWorkFiles' removal (30s each) (1770s).
           // Sum: 2400 + 600 + 480 + 600 + 300 + 180 + 60 + 660 + 30 + 420 + 1500 + 960 + 870 +
-          // 870 + 150 + 1970 + 6355 + 480 + 15 + 2090 + 1050 + 180 = 22220s, the 1200s of cold
-          // builds plus 21020s for the rest. Outside the opening and typing helpers, which it counts at
+          // 870 + 150 + 1970 + 6355 + 480 + 15 + 2090 + 1050 + 180 + 3778 = 25998s, the 1200s of
+          // cold builds plus 24798s for the rest. Outside the opening and typing helpers, which it counts at
           // every bound, that remainder is a margin, not the sum of every per-step bound: a vitest
           // timeout skips the restore `finally` and leaves ragflow-cpu stopped (LOCAL_STACK.md §5),
           // and a stalled helper wait fails with its own label first. A poll bounded by a deadline
@@ -178,7 +190,7 @@ export default defineConfig({
           // by that last exec; the margin covers that too. The four rewrite lines (#442, #652,
           // #657 A4, #716 item 4) still count the Document Server healthcheck wait at its 60s
           // deadline only, in the older deadline-only notation.
-          testTimeout: 22_220_000,
+          testTimeout: 25_998_000,
         },
       },
     ],

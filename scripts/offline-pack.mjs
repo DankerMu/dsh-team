@@ -22,10 +22,12 @@ import { DOCUMENT_SERVER_IMAGE, probeFonts } from './test-stack-prerequisites.mj
 // package file adds it here, to the tree in offline-pack.integration.test.ts and to the fixture.
 const FILES = [
   '.env.example',
+  'deploy/backup.sh',
   'deploy/compose.yml',
   'deploy/document-server-command.conf',
   'deploy/import.sh',
   'deploy/install.sh',
+  'deploy/restore.sh',
   'docs/DEPLOY.md',
   'docs/INSTALL.md',
 ];

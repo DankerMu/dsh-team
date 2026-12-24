@@ -209,3 +209,34 @@ export async function registeredKey(lane: Pick<ArchiveLane, 'exec'>, path: strin
     await delay(500);
   }
 }
+
+/** In the Document Server (python3; no node): every file of the forgotten entry whose name hashes
+ * to argv[2], as its path inside the entry (the key spelled <key>), sha256 and mtime in ns.
+ * Decimal strings preserve nanoseconds beyond JavaScript's safe integer range. */
+const COPY_PY = `import hashlib, json, os, sys
+sys.stderr = open(os.devnull, 'w')
+root, digest = sys.argv[1], sys.argv[2]
+files = []
+for name in os.listdir(root):
+    if hashlib.sha256(name.encode('utf-8', 'surrogateescape')).hexdigest() != digest:
+        continue
+    base = os.path.join(root, name)
+    for parent, _, names in os.walk(base):
+        for leaf in names:
+            path = os.path.join(parent, leaf)
+            with open(path, 'rb') as handle:
+                content = hashlib.sha256(handle.read()).hexdigest()
+            files.append({'path': os.path.relpath(path, base).replace(name, '<key>'),
+                'sha256': content, 'mtimeNs': str(os.lstat(path).st_mtime_ns)})
+files.sort(key=lambda entry: entry['path'])
+print(json.dumps({'files': files}))`;
+
+/** The files of `kA`'s forgotten copy; guarded, so no failure carries the key. */
+export async function forgottenFiles(lane: StoreLane, kA: string) {
+  const digest = digestOf(kA);
+  const args = ['exec', DOCUMENT_SERVER, 'python3', '-I', '-c', COPY_PY, FORGOTTEN_DIR, digest];
+  const { files } = await guarded('(backup copy)', [kA], () => lane.run(args));
+  if (!Array.isArray(files)) throw new Error('Forgotten copy unreadable');
+  // Array.isArray narrows to any[]; callers only compare the entries.
+  return files as unknown[];
+}
