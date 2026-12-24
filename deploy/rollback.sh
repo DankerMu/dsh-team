@@ -4,7 +4,9 @@ set -eu
 export LC_ALL=C
 umask 077
 CDPATH=''
-unset PLATFORM_IMAGE PLATFORM_USER_IMAGE
+unset PLATFORM_IMAGE PLATFORM_USER_IMAGE PLATFORM_DATA_DIR PLATFORM_MANAGED_CONFIG_DIR
+COMPOSE_FILE=${COMPOSE_FILE:-deploy/compose.yml}
+export COMPOSE_FILE
 
 usage() {
   printf 'usage: deploy/rollback.sh <backup-dir>\n' >&2
@@ -17,6 +19,7 @@ fail() {
 finish() {
   status=$?
   [ -z "$staging" ] || rm -f "$staging" || :
+  [ -z "$override" ] || rm -f "$override" || :
   if [ "$status" -ne 0 ]; then printf 'rollback: backup retained: %s\n' "$backup" >&2; fi
   exit "$status"
 }
@@ -29,6 +32,50 @@ safe_target() {
     set -- "${1#*/}"
   done
   [ ! -L "$parent/$1" ] && { [ ! -e "$parent/$1" ] || [ -f "$parent/$1" ]; }
+}
+
+# A rollback reference belongs to one verified backup and one exact change of the
+# shared Document Server tag. Moving the backup directory leaves that proof valid.
+ds_tag=onlyoffice/documentserver:9.4.0
+image_ref() {
+  docker image inspect --format '{{.Id}}' "$1" 2> /dev/null
+}
+image_matches() {
+  observed_id=$(image_ref "$1") || return 1
+  [ -n "$2" ] && [ "$observed_id" = "$2" ]
+}
+rollback_reference() {
+  checksum=$(sha256sum < "$backup/manifest.sha256") || return 1
+  receipt=$(printf '%s\n' "$1" "$2" "${checksum%% *}" | sha256sum) || return 1
+  printf 'dsh-team-rollback:documentserver-%s\n' "${receipt%% *}"
+}
+# A secondary tag may be dropped only while the shared tag points to the same image.
+release_pin() {
+  image_matches "$1" "$2" && image_matches "$ds_tag" "$2" &&
+    docker image rm --no-prune "$1" > /dev/null 2>&1
+}
+
+# Inspect only identity-mapped, writable binds. Both the effective configuration
+# and the actual mounts must match the two paths recorded by backup.sh.
+check_directory() {
+  effective=$(docker container inspect --format \
+    "{{range .Config.Env}}{{if eq (index (split . \"=\") 0) \"$1\"}}{{.}}{{end}}{{end}}" \
+    dsh-team-platform 2> /dev/null) || fail "cannot inspect $1"
+  if [ -z "$2" ] || [ "$effective" != "$1=$2" ] ||
+    ! printf '%s\n' "$binds" | grep -q -x -F -e "$2"; then
+    fail "unexpected $1 or bind mount"
+  fi
+}
+check_storage() {
+  binds=$(docker container inspect --format \
+    '{{range .Mounts}}{{if and (eq .Type "bind") .RW (eq .Source .Destination)}}{{println .Destination}}{{end}}{{end}}' \
+    dsh-team-platform 2> /dev/null) || fail 'cannot inspect platform mounts'
+  data=$(sed -n 's/^  "dataDir": "\([^"]*\)",.*/\1/p' "$backup/backup.json") ||
+    fail 'cannot read data directory'
+  managed=$(sed -n 's/^  "managedConfigDir": "\([^"]*\)",.*/\1/p' "$backup/backup.json") ||
+    fail 'cannot read managed directory'
+  check_directory PLATFORM_DATA_DIR "$data"
+  check_directory PLATFORM_MANAGED_CONFIG_DIR "$managed"
 }
 
 # Query only public image identities; platform environment contains secrets.
@@ -48,6 +95,7 @@ check_release() {
   resolved=$(docker image inspect --format '{{.Id}}' "$3" 2> /dev/null) ||
     fail 'cannot inspect user image'
   [ "$resolved" = "$4" ] || fail 'unexpected user image ID'
+  check_storage
 }
 
 # restore.sh verifies IDs, checksums and the complete backup before writing. Also
@@ -58,9 +106,47 @@ recorded_image() {
   case $entry in '' | *[[:cntrl:]]*) fail "invalid image record: $1" ;; esac
   tag=${entry% *}
   id=${entry##* }
-  resolved=$(docker image inspect --format '{{.Id}}' "$tag" 2> /dev/null) ||
-    fail "missing image: $1"
-  [ "$resolved" = "$id" ] || fail "wrong image ID: $1"
+  resolved=$(image_ref "$tag") || fail "missing image: $1"
+  if [ "$resolved" != "$id" ]; then
+    if [ "$1" != documentserver ] || [ "$tag" != "$ds_tag" ]; then
+      fail "wrong image ID: $1"
+    fi
+    pin=$(rollback_reference "$id" "$resolved") || fail 'cannot identify rollback reference'
+    image_matches "$pin" "$id" || fail 'Document Server tag has drifted'
+    replaced=$resolved
+  fi
+}
+
+# Use the old image without changing any host tags before restore.sh has completed
+# its preflight. Keep the operator's project selection and append one private file.
+restore_system() {
+  files=$COMPOSE_FILE
+  if [ -n "$pin" ]; then
+    override=$(mktemp) || fail 'cannot prepare Document Server override'
+    separator=${COMPOSE_PATH_SEPARATOR:-:}
+    case $override in *"$separator"*) fail 'invalid override path' ;; esac
+    printf 'services:\n  documentserver:\n    image: %s\n' "$pin" > "$override" ||
+      fail 'cannot prepare Document Server override'
+    files=$files$separator$override
+  fi
+  if ! report=$(COMPOSE_FILE="$files" sh deploy/restore.sh "$backup" --confirm 2>&1); then
+    printf '%s\n' "$report" | sed -n '/^restore: /p' >&2
+    fail 'system restore failed'
+  fi
+  check_release "$platform_id" "$ds_id" "$user" "$user_id"
+  [ -n "$pin" ] || return 0
+  if ! image_matches "$pin" "$ds_id" || ! image_matches "$ds_tag" "$replaced"; then
+    fail 'Document Server reference changed during restore'
+  fi
+  docker image tag "$ds_id" "$ds_tag" > /dev/null 2>&1 || fail 'cannot restore Document Server tag'
+  release_pin "$pin" "$ds_id" || fail "cannot release rollback reference: $pin"
+  # The temporary alias must not become the image name in the next backup.
+  docker compose --project-directory . --env-file .env up -d --wait --no-deps documentserver \
+    > /dev/null 2>&1 || fail 'cannot start Document Server under its restored tag'
+  check_release "$platform_id" "$ds_id" "$user" "$user_id"
+  name=$(docker container inspect --format '{{.Config.Image}}' dsh-team-documentserver 2> /dev/null) ||
+    fail 'cannot inspect restored Document Server tag'
+  [ "$name" = "$ds_tag" ] || fail 'unexpected restored Document Server tag'
 }
 
 # The restore puts the old Compose inputs in place to run its own stop/up commands.
@@ -88,6 +174,8 @@ backup=$(cd "$1" 2> /dev/null && pwd -P && printf .) || fail 'cannot enter backu
 backup=${backup%??}
 case $backup in *[[:cntrl:]]*) fail 'invalid backup path' ;; esac
 staging=''
+override=''
+pin=''
 trap finish EXIT
 trap 'exit 1' HUP INT TERM
 { safe_target deploy/restore.sh && [ -f deploy/restore.sh ]; } || fail 'missing or unsafe restore script'
@@ -105,11 +193,7 @@ recorded_image documentserver
 ds_id=$id
 # Retain the manifest so a later replacement cannot change the publication set.
 manifest=$(cat "$backup/manifest.sha256") || fail 'cannot read backup manifest'
-if ! report=$(sh deploy/restore.sh "$backup" --confirm 2>&1); then
-  printf '%s\n' "$report" | sed -n '/^restore: /p' >&2
-  fail 'system restore failed'
-fi
-check_release "$platform_id" "$ds_id" "$user" "$user_id"
+restore_system
 env_sum=''
 while IFS= read -r line; do
   path=${line#*  }

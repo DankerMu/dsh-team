@@ -39,7 +39,12 @@ afterAll(() => {
 
 const OLD = { platform: 'dsh-team-platform:abcdef123456', user: 'dsh-team-user:abcdef123456' };
 const LOCAL = { platform: 'dsh-team-platform:local', user: 'dsh-team-user:local' };
-const COMPOSE = { composeFile: 'deploy/compose.yml:/opt/override.yml', project: 'my-project' };
+const COMPOSE = {
+  composeFile: 'deploy/compose.yml:/opt/override.yml',
+  project: 'my-project',
+  dataDir: '/foreign/database',
+  managedDir: '/foreign/managed',
+};
 const UNKNOWN = '忙碌状态未知（平台早于忙碌检查）';
 const SENTINEL = `# retain\nDOCUMENT_SERVER_JWT_SECRET=${CANARY}\nNOTE='$(touch evaluated)'\n`;
 const fault = (name: string) => `[ -e "$S/../${name}" ]`;
@@ -52,7 +57,14 @@ set -eu
 S=$DOCKER_STAND_IN
 if [ -e "$S/../noisy" ]; then echo 'compose: ${CANARY}' >&2; fi
 [ "$COMPOSE_PROJECT_NAME" = '${COMPOSE.project}' ]
-[ "$COMPOSE_FILE" = '${COMPOSE.composeFile}' ]
+server='${TAGS.documentserver}'
+case $COMPOSE_FILE in
+  '${COMPOSE.composeFile}') ;;
+  '${COMPOSE.composeFile}':*)
+    override=\${COMPOSE_FILE##*:}
+    server=$(sed -n -e 's/^    image: //p' "$override") ;;
+  *) exit 1 ;;
+esac
 read_tag() {
   sed -n -E "s/^[[:blank:]]*(export[[:blank:]]+)?$1[[:blank:]]*=[[:blank:]]*//p" .env | tr -d "\\"'" | tail -n 1
 }
@@ -62,6 +74,10 @@ u=\${PLATFORM_USER_IMAGE-$(read_tag PLATFORM_USER_IMAGE)}
 id() { awk -F '\\t' -v t="$1" '$1 == t {print $2; found=1} END {exit !found}' "$S/images"; }
 pid=$(id "$p")
 uid=$(id "$u")
+sid=$(id "$server")
+echo "$sid" >> "$S/server-start"
+echo "$sid" > "$S/c.dsh-team-documentserver/image"
+echo "$server" > "$S/c.dsh-team-documentserver/config"
 printf '%s %s %s %s\\n' "$p" "$u" "$pid" "$uid" >> "$S/start"
 if [ "$p" = '${TAGS.platform}' ] || [ "$*" = 'up -d --wait' ]; then
   : > "$S/applied"
@@ -75,7 +91,13 @@ for service in platform documentserver-net; do
   if [ -f "$S/applied" ] && [ -f "$S/../$service" ]; then value=wrong; fi
   echo "$value" > "$S/c.dsh-team-$service/image"
 done
-echo "PLATFORM_USER_IMAGE=$u" > "$S/c.dsh-team-platform/env"
+data=\${PLATFORM_DATA_DIR-$(cat "$S/../data")}
+managed=\${PLATFORM_MANAGED_CONFIG_DIR-$(cat "$S/../managed")}
+printf '%s\\n%s\\n' "$data" "$managed" >> "$S/paths"
+if [ -e "$S/applied" ] && ${fault('wrong-path')}; then data=/wrong; fi
+printf 'PLATFORM_USER_IMAGE=%s\\nPLATFORM_DATA_DIR=%s\\nPLATFORM_MANAGED_CONFIG_DIR=%s\\n' "$u" "$data" "$managed" > "$S/c.dsh-team-platform/env"
+if [ -e "$S/applied" ] && ${fault('wrong-mount')}; then managed=/wrong; fi
+printf '%s\\n%s\\n' "$data" "$managed" > "$S/c.dsh-team-platform/binds"
 `;
 
 const source = (file: string) =>
@@ -89,7 +111,17 @@ it('keeps the standalone scripts on the same safety and health checks', () => {
   const block = (text: string, name: string) =>
     new RegExp(`^${name}\\(\\) \\{[\\s\\S]*?^\\}$`, 'm').exec(text)?.[0];
 
-  for (const name of ['safe_target', 'running_image', 'check_release']) {
+  for (const name of [
+    'safe_target',
+    'running_image',
+    'check_release',
+    'check_storage',
+    'check_directory',
+    'image_ref',
+    'image_matches',
+    'release_pin',
+    'rollback_reference',
+  ]) {
     expect(block(upgradeSource, name)).toBeDefined();
     expect(block(rollbackSource, name)).toBe(block(upgradeSource, name));
   }
@@ -126,6 +158,8 @@ function setup(stage2 = false, extra: Extra = {}) {
   }
   writeFileSync(join(s.deployment, 'operator-file'), 'keep');
   writeFileSync(join(s.harness, 'started'), STARTED, { mode: 0o755 });
+  writeFileSync(join(s.harness, 'data'), s.data);
+  writeFileSync(join(s.harness, 'managed'), s.managed);
   const { dir } = pack({
     ...Object.fromEntries(FILES.map((file) => [file, { body: source(file), mode: 0o644 }])),
     'docs/INSTALL.md': { body: 'install', mode: 0o600 },
@@ -145,27 +179,45 @@ function setup(stage2 = false, extra: Extra = {}) {
     s.world.images[TAGS[role]] = { id: digest(role, 'config'), volumes: [] };
   }
   const ds = digest('documentserver', 'config');
+  writeFileSync(join(s.harness, 'loaded'), ds);
   const volumes = s.world.images[IDS.documentserver]?.volumes ?? [];
   s.world.images[ds] = s.world.images[TAGS.documentserver] = { id: ds, volumes };
   const document = s.world.containers['dsh-team-documentserver'];
   if (document) document.image = ds;
+  s.world.containers['dsh-team-documentserver-net'] = { running: true, image: IDS.platform };
   return { s, dir, env, before, compose, original };
 }
 type Fixture = ReturnType<typeof setup>;
 
-const upgrade = ({ s, dir }: Fixture, args = [s.deployment]) =>
-  runScript(s, 'upgrade', args, { cwd: dir, ...COMPOSE, ...TAGS });
-const rollback = ({ s }: Fixture, path: string) =>
-  runScript(s, 'rollback', [path], { ...COMPOSE, ...TAGS });
+function logRows({ s }: Fixture, name: string) {
+  const log = join(s.harness, 'state', name);
+  return existsSync(log) ? readFileSync(log, 'utf8').trimEnd().split('\n').filter(Boolean) : [];
+}
+// Carry docker load/tag changes across invocations, just as the deployment host does.
+async function runRelease(f: Fixture, command: 'upgrade' | 'rollback', args: string[]) {
+  const { s, dir } = f;
+  const result = await runScript(s, command, args, {
+    cwd: command === 'upgrade' ? dir : s.deployment,
+    ...COMPOSE,
+    ...TAGS,
+  });
+  const images = s.world.images;
+  s.world.images = Object.fromEntries(
+    logRows(f, 'images').map((line) => {
+      const [tag = '', id = ''] = line.split('\t');
+      return [tag, { id, volumes: images[id]?.volumes ?? [] }];
+    }),
+  );
+  return result;
+}
+const upgrade = (f: Fixture, args = [f.s.deployment]) => runRelease(f, 'upgrade', args);
+const rollback = (f: Fixture, path: string) => runRelease(f, 'rollback', [path]);
 const archive = ({ s }: Fixture) => {
   const names = readdirSync(s.deployment).filter((f) => f.startsWith('backup-'));
   expect(names).toHaveLength(1);
   return join(s.deployment, names[0] ?? '');
 };
-const starts = ({ s }: Fixture) => {
-  const log = join(s.harness, 'state/start');
-  return existsSync(log) ? readFileSync(log, 'utf8').trimEnd().split('\n') : [];
-};
+const starts = (f: Fixture) => logRows(f, 'start');
 const oldStart = ({ before }: Fixture) =>
   `${before.platform} ${before.user} ${IDS.platform} ${IDS.user}`;
 const NEW_START = `${TAGS.platform} ${TAGS.user} ${digest('platform', 'config')} ${digest('user', 'config')}`;
@@ -211,12 +263,17 @@ it.concurrent.each([false, true])(
     });
     expect(report.interrupted).toEqual(stage2 ? [{ reason: UNKNOWN }] : []);
     if (stage2) expect(result.stdout).toContain(UNKNOWN);
-    expect(calls(result).slice(0, 3)).toEqual([
+    expect(
+      writes(result.calls)
+        .slice(0, 3)
+        .map((c) => c.argv.join(' ')),
+    ).toEqual([
       'load --input images/platform.tar',
       'load --input images/user.tar',
       'load --input images/documentserver.tar',
     ]);
     expect(starts(f)).toEqual([oldStart(f), NEW_START]);
+    expect(logRows(f, 'paths')).toEqual([s.data, s.managed, s.data, s.managed]);
     expect(tree(dir)).toEqual(oldPackage);
     for (const file of [
       ...FILES,
@@ -244,6 +301,7 @@ it.concurrent.each([false, true])(
     expect(rolled.status, rolled.stderr).toBe(0);
     pure(rolled);
     expect(starts(f)).toEqual([oldStart(f)]);
+    expect(logRows(f, 'paths')).toEqual([s.data, s.managed]);
     expect(tree(path)).toEqual(saved);
     expect(readFileSync(env, 'utf8') === original).toBe(true);
     expect(statSync(env).mode & 0o777).toBe(0o600);
@@ -343,12 +401,12 @@ it.concurrent.each(['old', 'busy', 'cannot confirm', 'corrupt', 'load', 'unexpec
     expect(result.stderr).toContain('backup not created');
     if (kind === 'corrupt') expect(result.calls).toEqual([]);
     if (kind === 'load')
-      expect(calls(result)).toEqual([
+      expect(writes(result.calls).map((c) => c.argv.join(' '))).toEqual([
         'load --input images/platform.tar',
         'load --input images/user.tar',
       ]);
     if (kind === 'old' || kind === 'busy' || kind === 'cannot confirm') {
-      expect(calls(result)[0]).toBe('load --input images/platform.tar');
+      expect(writes(result.calls)[0]?.argv).toEqual(['load', '--input', 'images/platform.tar']);
       expect(result.stderr).toContain(
         kind === 'old'
           ? UNKNOWN
@@ -456,6 +514,8 @@ it.concurrent.each([
   'start',
   'platform',
   'documentserver-net',
+  'wrong-mount',
+  'wrong-path',
   'user',
   'health',
 ] as const)('retains and reports the completed backup on upgrade failure at %s', async (kind) => {
@@ -548,27 +608,32 @@ it.concurrent.each([
   pure(result);
 });
 
-it.concurrent.each(['restore', 'platform', 'user', 'documentserver-net', 'final rename'])(
-  'rejects failed rollback at %s and keeps the backup intact',
-  async (kind) => {
-    const { f, path } = await upgraded();
-    if (kind === 'restore') f.s.world.digests[f.s.data] = 'bad';
-    else if (kind === 'final rename') failWrite(f, 'mv', true);
-    else injectFailure(f, kind);
-    const start = tree(path);
+it.concurrent.each([
+  'restore',
+  'platform',
+  'user',
+  'documentserver-net',
+  'final rename',
+  'wrong-mount',
+  'wrong-path',
+])('rejects failed rollback at %s and keeps the backup intact', async (kind) => {
+  const { f, path } = await upgraded();
+  if (kind === 'restore') f.s.world.digests[f.s.data] = 'bad';
+  else if (kind === 'final rename') failWrite(f, 'mv', true);
+  else injectFailure(f, kind);
+  const start = tree(path);
 
-    const result = await rollback(f, path);
+  const result = await rollback(f, path);
 
-    expect(result.status, result.stderr).toBe(1);
-    expect(result.stderr).toContain(path);
-    expect(tree(path)).toEqual(start);
-    expect(starts(f)).toEqual(kind === 'restore' ? [] : [oldStart(f)]);
-    expect(Object.keys(tree(f.s.deployment)).filter((path) => path.includes('.rollback.'))).toEqual(
-      [],
-    );
-    pure(result);
-  },
-);
+  expect(result.status, result.stderr).toBe(1);
+  expect(result.stderr).toContain(path);
+  expect(tree(path)).toEqual(start);
+  expect(starts(f)).toEqual(kind === 'restore' ? [] : [oldStart(f)]);
+  expect(Object.keys(tree(f.s.deployment)).filter((path) => path.includes('.rollback.'))).toEqual(
+    [],
+  );
+  pure(result);
+});
 
 it.concurrent('does not relay private Compose diagnostics from backup or restore', async () => {
   const f = setup();
@@ -616,3 +681,173 @@ it.concurrent(
     expect(tree(f.s.root)).toEqual(before);
   },
 );
+
+function recordPublication(f: Fixture) {
+  writeFileSync(
+    join(f.s.harness, 'bin/mv'),
+    `#!/bin/sh
+set -eu
+S=$DOCKER_STAND_IN
+for arg do
+  case $arg in *.rollback.*) publishing=yes ;; esac
+  last=$arg
+done
+if [ "\${publishing-no}" = yes ]; then
+  if [ -f "$S/restored" ]; then stage=after; else stage=before; fi
+  target=\${last#./}
+  target=\${target#./}
+  echo "$stage $target" >> "$S/publication"
+  if [ "$target" = deploy/compose.yml ] && [ -f "$S/../fail-compose" ]; then exit 1; fi
+fi
+exec /bin/mv "$@"
+`,
+    { mode: 0o755 },
+  );
+}
+
+it.concurrent.each(['ordinary', 'stage 2', 'restore fails', 'compose rename fails'])(
+  'publishes exactly the backed-up deployment files after successful recovery, %s',
+  async (kind) => {
+    const f = setup(kind === 'stage 2');
+    const run = await upgrade(f, ['--force', f.s.deployment]);
+    expect(run.status, run.stderr).toBe(0);
+    const path = archive(f);
+    const saved = tree(path);
+    const files = Object.keys(saved)
+      .filter((file) => file.startsWith('deploy/'))
+      .map((file) => 'after ' + file);
+    recordPublication(f);
+    if (kind === 'restore fails') f.s.world.digests[f.s.managed] = 'bad';
+    if (kind === 'compose rename fails') injectFailure(f, 'fail-compose');
+
+    const result = await rollback(f, path);
+
+    expect(result.status).toBe(kind.endsWith('fails') ? 1 : 0);
+    expect(logRows(f, 'publication')).toEqual(
+      kind === 'restore fails'
+        ? []
+        : kind === 'compose rename fails'
+          ? files.slice(0, files.indexOf('after deploy/compose.yml') + 1)
+          : [...files, 'after .env'],
+    );
+    expect(tree(path)).toEqual(saved);
+    expect(Object.keys(tree(f.s.deployment)).filter((p) => p.includes('.rollback.'))).toEqual([]);
+  },
+);
+
+const SERVER_INDEX = IDS.documentserver;
+const SERVER_MANIFEST = digest('documentserver', 'manifest');
+const mutableServer = (f: Fixture) => {
+  const { containers, images } = f.s.world;
+  const c = containers['dsh-team-documentserver'];
+  if (!c) throw new Error('missing Document Server fixture');
+  c.image = SERVER_INDEX;
+  images[TAGS.documentserver] = { id: SERVER_INDEX, volumes: [] };
+  images[SERVER_MANIFEST] = { id: SERVER_MANIFEST, volumes: [] };
+  writeFileSync(join(f.s.harness, 'loaded'), SERVER_MANIFEST);
+};
+const serverTag = (f: Fixture) => f.s.world.images[TAGS.documentserver]?.id;
+const pins = (f: Fixture) =>
+  Object.entries(f.s.world.images).filter(([ref]) => ref.startsWith('dsh-team-rollback:'));
+
+it.concurrent(
+  'upgrades an index-based stage 2 deployment and returns the shared tag on rollback',
+  async () => {
+    const f = setup(true);
+    mutableServer(f);
+
+    const result = await upgrade(f, ['--force', f.s.deployment]);
+
+    expect(result.status, result.stderr).toBe(0);
+    const path = archive(f);
+    const saved = tree(path);
+    const record = readFileSync(join(path, 'backup.json'), 'utf8');
+    expect(record).toContain(
+      `"role": "documentserver", "tag": "${TAGS.documentserver}", "id": "${SERVER_INDEX}"`,
+    );
+    expect(record).toContain(UNKNOWN);
+    expect(logRows(f, 'server-start')).toEqual([SERVER_INDEX, SERVER_MANIFEST]);
+    expect(serverTag(f)).toBe(SERVER_MANIFEST);
+    expect(pins(f).map(([, image]) => image.id)).toEqual([SERVER_INDEX]);
+
+    const rolled = await rollback(f, path);
+
+    expect(rolled.status, rolled.stderr).toBe(0);
+    expect(logRows(f, 'server-start')).toEqual([SERVER_INDEX, SERVER_INDEX]);
+    expect(serverTag(f)).toBe(SERVER_INDEX);
+    expect(pins(f)).toEqual([]);
+    expect(tree(path)).toEqual(saved);
+    expect(readdirSync(join(f.s.harness, 'tmp'))).toEqual([]);
+  },
+);
+
+it.concurrent.each([
+  'busy',
+  'legacy refusal',
+  'partial import',
+  'partial activation',
+  'failed tag inspection',
+  'backup error',
+  'publication error',
+  'damaged package',
+  'drift before import',
+])('protects the prior shared tag on %s', async (cause) => {
+  const f = setup(cause === 'legacy refusal');
+  mutableServer(f);
+  if (cause === 'busy') f.s.world.busy = { stdout: `${A}\ta@example.com\t回合运行中\n`, status: 1 };
+  if (cause === 'partial import') injectFailure(f, 'partial-load');
+  if (cause === 'partial activation') injectFailure(f, 'partial-switch');
+  if (cause === 'failed tag inspection') injectFailure(f, 'failed-inspect');
+  if (cause === 'backup error') f.s.world.badStream = f.s.data;
+  if (cause === 'publication error') failWrite(f, 'cp');
+  if (cause === 'damaged package') writeFileSync(join(f.dir, FONT), 'bad');
+  if (cause === 'drift before import')
+    f.s.world.images[TAGS.documentserver] = { id: 'sha256:' + sha256('third party'), volumes: [] };
+  const expected = serverTag(f);
+  const before = tree(f.s.root);
+
+  const result = await upgrade(f);
+
+  expect(result.status).toBe(1);
+  expect(serverTag(f)).toBe(expected);
+  expect(pins(f)).toEqual([]);
+  if (['damaged package', 'drift before import', 'failed tag inspection'].includes(cause))
+    expect(writes(result.calls)).toEqual([]);
+  if (['backup error', 'publication error', 'partial activation'].includes(cause)) {
+    expect(logRows(f, 'server-start')).toEqual([SERVER_INDEX]);
+    expect(logRows(f, 'paths')).toEqual([f.s.data, f.s.managed]);
+  }
+  if (cause === 'partial activation') expect(result.stderr).toContain(archive(f));
+  else if (cause !== 'publication error') expect(tree(f.s.root)).toEqual(before);
+});
+
+it.concurrent.each([
+  'third party tag',
+  'lost old image',
+  'damaged backup',
+  'unlisted employee volume',
+  'missing pin',
+])('rejects shared rollback before any Docker write for %s', async (cause) => {
+  const f = setup();
+  mutableServer(f);
+  const first = await upgrade(f);
+  expect(first.status, first.stderr).toBe(0);
+  const path = archive(f);
+  const { images, volumes } = f.s.world;
+  if (cause === 'third party tag')
+    images[TAGS.documentserver] = { id: 'sha256:' + sha256('third party'), volumes: [] };
+  if (cause === 'lost old image') Reflect.deleteProperty(images, SERVER_INDEX);
+  if (cause === 'damaged backup') writeFileSync(join(path, 'platform-data.tar'), 'changed');
+  if (cause === 'unlisted employee volume') volumes['dsh-team-home-c0c0c0c0c0c0'] = 'c0c0c0c0c0c0';
+  if (cause === 'missing pin') for (const [pin] of pins(f)) Reflect.deleteProperty(images, pin);
+  const before = tree(f.s.root);
+  const tags = Object.keys(images);
+
+  const result = await rollback(f, path);
+
+  expect(result.status).toBe(1);
+  expect(writes(result.calls)).toEqual([]);
+  expect(tree(f.s.root)).toEqual(before);
+  expect(Object.keys(f.s.world.images)).toEqual(tags);
+  expect(readdirSync(join(f.s.harness, 'tmp'))).toEqual([]);
+});

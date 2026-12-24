@@ -5,7 +5,7 @@ export LC_ALL=C
 umask 022
 CDPATH=''
 # Compose gives exported values priority over --env-file, including on the backup restart.
-unset PLATFORM_IMAGE PLATFORM_USER_IMAGE
+unset PLATFORM_IMAGE PLATFORM_USER_IMAGE PLATFORM_DATA_DIR PLATFORM_MANAGED_CONFIG_DIR
 COMPOSE_FILE=${COMPOSE_FILE:-deploy/compose.yml}
 export COMPOSE_FILE
 
@@ -20,6 +20,14 @@ fail() {
 finish() {
   status=$?
   [ -z "$staging" ] || rm -f "$staging" || :
+  if $importing && ! restore_previous; then
+    printf 'upgrade: cannot safely restore the Document Server tag\n' >&2
+    status=1
+  fi
+  if ! unpin; then
+    printf 'upgrade: retained Document Server reference: %s\n' "$pin" >&2
+    status=1
+  fi
   if [ "$status" -ne 0 ]; then
     if $attempted && [ -d "$backup" ]; then
       printf 'upgrade: backup retained: %s\n' "$backup" >&2
@@ -41,6 +49,50 @@ safe_target() {
   [ ! -L "$parent/$1" ] && { [ ! -e "$parent/$1" ] || [ -f "$parent/$1" ]; }
 }
 
+# A rollback reference belongs to one verified backup and one exact change of the
+# shared Document Server tag. Moving the backup directory leaves that proof valid.
+ds_tag=onlyoffice/documentserver:9.4.0
+image_ref() {
+  docker image inspect --format '{{.Id}}' "$1" 2> /dev/null
+}
+image_matches() {
+  observed_id=$(image_ref "$1") || return 1
+  [ -n "$2" ] && [ "$observed_id" = "$2" ]
+}
+rollback_reference() {
+  checksum=$(sha256sum < "$backup/manifest.sha256") || return 1
+  receipt=$(printf '%s\n' "$1" "$2" "${checksum%% *}" | sha256sum) || return 1
+  printf 'dsh-team-rollback:documentserver-%s\n' "${receipt%% *}"
+}
+# A secondary tag may be dropped only while the shared tag points to the same image.
+release_pin() {
+  image_matches "$1" "$2" && image_matches "$ds_tag" "$2" &&
+    docker image rm --no-prune "$1" > /dev/null 2>&1
+}
+
+# Inspect only identity-mapped, writable binds. Both the effective configuration
+# and the actual mounts must match the two paths recorded by backup.sh.
+check_directory() {
+  effective=$(docker container inspect --format \
+    "{{range .Config.Env}}{{if eq (index (split . \"=\") 0) \"$1\"}}{{.}}{{end}}{{end}}" \
+    dsh-team-platform 2> /dev/null) || fail "cannot inspect $1"
+  if [ -z "$2" ] || [ "$effective" != "$1=$2" ] ||
+    ! printf '%s\n' "$binds" | grep -q -x -F -e "$2"; then
+    fail "unexpected $1 or bind mount"
+  fi
+}
+check_storage() {
+  binds=$(docker container inspect --format \
+    '{{range .Mounts}}{{if and (eq .Type "bind") .RW (eq .Source .Destination)}}{{println .Destination}}{{end}}{{end}}' \
+    dsh-team-platform 2> /dev/null) || fail 'cannot inspect platform mounts'
+  data=$(sed -n 's/^  "dataDir": "\([^"]*\)",.*/\1/p' "$backup/backup.json") ||
+    fail 'cannot read data directory'
+  managed=$(sed -n 's/^  "managedConfigDir": "\([^"]*\)",.*/\1/p' "$backup/backup.json") ||
+    fail 'cannot read managed directory'
+  check_directory PLATFORM_DATA_DIR "$data"
+  check_directory PLATFORM_MANAGED_CONFIG_DIR "$managed"
+}
+
 # Query only public image identities; platform environment contains secrets.
 running_image() {
   current=$(docker container inspect --format '{{if .State.Running}}{{.Image}}{{end}}' "$1" 2> /dev/null) ||
@@ -58,6 +110,7 @@ check_release() {
   resolved=$(docker image inspect --format '{{.Id}}' "$3" 2> /dev/null) ||
     fail 'cannot inspect user image'
   [ "$resolved" = "$4" ] || fail 'unexpected user image ID'
+  check_storage
 }
 
 # Only read records from a verified package or the backup we just made.
@@ -67,13 +120,74 @@ image_field() {
 image_id() {
   tag=$(image_field "$1" tag) || fail 'cannot read images.json'
   id=$(docker image inspect --format '{{.Id}}' "$tag" 2> /dev/null) || fail "cannot inspect $1"
-  manifest=$(image_field "$1" manifest) || fail 'cannot read images.json'
-  config=$(image_field "$1" config) || fail 'cannot read images.json'
-  if [ -z "$id" ] || { [ "$id" != "$manifest" ] && [ "$id" != "$config" ]; }; then
-    fail "unexpected image ID for $1"
-  fi
+  in_package "$1" "$id" || fail "unexpected image ID for $1"
   printf '%s\n' "$id"
 }
+# A stage 2 pull can identify the multi-platform index while the package carries
+# only the amd64 manifest. Never let a load silently replace unrelated local tags.
+in_package() {
+  [ -n "$2" ] || return 1
+  first=$(image_field "$1" manifest) || return 1
+  second=$(image_field "$1" config) || return 1
+  [ "$2" = "$first" ] || [ "$2" = "$second" ]
+}
+check_previous() {
+  service=$1
+  prior_tag=$(docker container inspect --format '{{.Config.Image}}' "$service" 2> /dev/null) ||
+    fail "cannot inspect $service"
+  prior_id=$(docker container inspect --format '{{.Image}}' "$service" 2> /dev/null) ||
+    fail "cannot inspect $service"
+  image_matches "$prior_tag" "$prior_id" || fail "image tag has drifted: $service"
+}
+pin_previous() {
+  occupied=$(docker image ls --filter "reference=$1" --format '{{.ID}}' 2> /dev/null) ||
+    fail 'cannot check rollback reference'
+  [ -z "$occupied" ] || fail "rollback reference already exists: $1"
+  image_matches "$ds_tag" "$previous" || fail 'Document Server tag changed'
+  pin=$1
+  docker image tag "$previous" "$pin" > /dev/null 2>&1 || fail 'cannot retain Document Server'
+  image_matches "$pin" "$previous" || fail 'wrong rollback reference'
+}
+# Also used on import failure or interruption. A third ID is not ours to retag.
+restore_previous() {
+  observed=$(image_ref "$ds_tag") || return 1
+  if [ "$observed" != "$previous" ]; then
+    if [ "$observed" != "$server_manifest" ] && [ "$observed" != "$server_config" ]; then
+      return 1
+    fi
+    image_matches "$ds_tag" "$observed" || return 1
+    docker image tag "$previous" "$ds_tag" > /dev/null 2>&1 || return 1
+    image_matches "$ds_tag" "$previous" || return 1
+  fi
+  importing=false
+}
+unpin() {
+  if [ -n "$pin" ]; then
+    release_pin "$pin" "$previous" || return 1
+    pin=''
+  fi
+}
+
+# Pin the old image for the lifetime of this backup only when its tag will change.
+# Re-read the verified archive: an engine may discard the now-untagged package ID.
+switch_server() {
+  [ "$ds_id" != "$previous" ] || return 0
+  name=$(rollback_reference "$previous" "$ds_id") || fail 'cannot name rollback reference'
+  pin_previous "$name"
+  line=$(printf '%s\n' "$manifest" | grep -E '^[0-9a-f]{64}  images/documentserver\.tar$') ||
+    fail 'missing Document Server archive'
+  sum=$(sha256sum < "$pkg/images/documentserver.tar") || fail 'cannot read Document Server archive'
+  [ "${sum%% *}" = "${line%% *}" ] || fail 'Document Server archive changed'
+  image_matches "$ds_tag" "$previous" || fail 'Document Server tag changed'
+  importing=true
+  (cd "$pkg" && docker load --input images/documentserver.tar) > /dev/null 2>&1 ||
+    fail 'cannot load verified Document Server'
+  image_matches "$ds_tag" "$ds_id" || fail 'Document Server activation failed'
+  importing=false
+  printf 'upgrade: keep rollback reference with backup: %s\n' "$pin"
+  pin=''
+}
+
 compose() {
   docker compose --project-directory . --env-file .env "$@"
 }
@@ -163,6 +277,8 @@ stamp=$(date -u +%Y%m%dT%H%M%SZ) || fail 'cannot determine backup time'
 backup=$dest/backup-$stamp-$$
 staging=''
 attempted=false
+importing=false
+pin=''
 trap finish EXIT
 trap 'exit 1' HUP INT TERM
 case $dest/ in "$pkg"/*) fail 'deployment inside package' ;; esac
@@ -195,17 +311,43 @@ while IFS= read -r line; do
 done << EOF
 $manifest
 EOF
+if ! report=$(cd "$pkg" && sh deploy/import.sh --verify-only . 2>&1); then
+  printf '%s\n' "$report" | sed -n '/^import: /p' >&2
+  fail 'package verification failed'
+fi
+platform=$(image_field platform tag) || fail 'cannot read platform tag'
+user=$(image_field user tag) || fail 'cannot read user tag'
+check_previous dsh-team-platform
+if [ "$prior_tag" = "$platform" ] && ! in_package platform "$prior_id"; then
+  fail 'platform tag collision'
+fi
+configured=$(docker container inspect --format \
+  '{{range .Config.Env}}{{if eq (index (split . "=") 0) "PLATFORM_USER_IMAGE"}}{{.}}{{end}}{{end}}' \
+  dsh-team-platform 2> /dev/null) || fail 'cannot inspect user image'
+current_user=$(image_ref "${configured#PLATFORM_USER_IMAGE=}") || fail 'cannot inspect user image'
+if [ "$configured" = "PLATFORM_USER_IMAGE=$user" ] && ! in_package user "$current_user"; then
+  fail 'user image tag collision'
+fi
+check_previous dsh-team-documentserver
+[ "$prior_tag" = "$ds_tag" ] || fail 'unexpected Document Server tag'
+previous=$prior_id
+server_manifest=$(image_field documentserver manifest) || fail 'cannot read images.json'
+server_config=$(image_field documentserver config) || fail 'cannot read images.json'
+if [ "$previous" != "$server_manifest" ] && [ "$previous" != "$server_config" ]; then
+  pin_previous "dsh-team-rollback:import-$stamp-$$"
+fi
+importing=true
 if ! report=$(cd "$pkg" && sh deploy/import.sh . 2>&1); then
   printf '%s\n' "$report" | sed -n '/^import: /p' >&2
   fail 'import failed'
 fi
 verified=$(cat "$pkg/manifest.sha256") || fail 'cannot read imported manifest'
 [ "$manifest" = "$verified" ] || fail 'package manifest changed during import'
-platform=$(image_field platform tag) || fail 'cannot read platform tag'
-user=$(image_field user tag) || fail 'cannot read user tag'
 platform_id=$(image_id platform) || fail 'platform import unconfirmed'
 user_id=$(image_id user) || fail 'user import unconfirmed'
 ds_id=$(image_id documentserver) || fail 'Document Server import unconfirmed'
+restore_previous || fail 'cannot restore the previous Document Server tag'
+unpin || fail 'cannot remove temporary Document Server reference'
 
 set -- "$backup"
 if $force; then set -- --force "$backup"; fi
@@ -243,6 +385,7 @@ done << EOF
 $manifest
 EOF
 update_images
+switch_server
 compose up -d > /dev/null 2>&1 || fail 'cannot start services'
 healthy || fail 'platform health check failed'
 check_release "$platform_id" "$ds_id" "$user" "$user_id"
