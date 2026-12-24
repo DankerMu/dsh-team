@@ -49,7 +49,7 @@ sh deploy/install.sh <部署目录>
 
 安装脚本先核对 `manifest.sha256` 列出的每个文件：有文件缺失、多出或摘要不符时整体拒绝，不导入任何镜像。核对通过后用 `docker load` 导入三个镜像并核对镜像 ID，把 `deploy/`、`assets/fonts/`、`docs/` 和 `.env.example` 复制进部署目录，最后生成权限为 0600 的 `.env`，写入本包的 `PLATFORM_IMAGE` 和 `PLATFORM_USER_IMAGE`。成功时最后一行是 `install: installed into <部署目录>; complete .env before starting`。
 
-部署目录里已有 `.env` 时，安装脚本拒绝并提示 `.env exists; use deploy/upgrade.sh`：那是升级，不是全新安装。升级脚本在后续版本的包里才提供，本包没有。
+部署目录里已有 `.env` 时，安装脚本会拒绝安装并提示 `.env exists; use deploy/upgrade.sh`。要升级现有部署，请在新包目录里运行 `sh deploy/upgrade.sh <部署目录>`。
 
 ### 3.3 填写 .env
 

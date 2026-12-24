@@ -28,6 +28,8 @@ const FILES = [
   'deploy/import.sh',
   'deploy/install.sh',
   'deploy/restore.sh',
+  'deploy/rollback.sh',
+  'deploy/upgrade.sh',
   'docs/DEPLOY.md',
   'docs/INSTALL.md',
 ];

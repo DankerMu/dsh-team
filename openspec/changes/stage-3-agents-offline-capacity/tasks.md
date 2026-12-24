@@ -5199,6 +5199,30 @@ Review focus (32.1–32.3): 恢复在预检全部通过之前零写入；从 `ba
 Suggested fixture level: expanded - 发布与回滚路径、持久数据
 Minimal mergeable slice: 33.1 单独合入（脚本和失败路径测试，演练随后）
 
+Fixture (33.1, #834): expanded，采用建议级别。依据为决定 14–16 和 `specs/backup-upgrade/spec.md` 的「先备份再升级」「回滚」。第 32 组的备份布局和忙碌判定保持不变。
+
+Governing invariant (33.1): 未成功导入和完成整系统备份，升级不得替换部署文件。回滚要先验证旧镜像、恢复整系统，再交付旧配置。任何失败都不能报成功或继续下一步。
+
+Risk packs (33.1): 以下各项均选用，对应下列验证场景。
+
+- Public CLI / Config / Legacy compatibility 由场景 1、2、3、4 核对两个入口、Compose 环境与首次升级。
+- File IO / Auth / Concurrency 由场景 1、3、4、5 核对路径、权限、保密、独占临时文件和发布顺序。与第 32 组一样由运营方串行执行，不另加部署锁。
+- Schema / Release / Resource limits 由场景 2、3、5、6 核对已有清单、镜像与归档格式、包目录和有界探测。镜像归档由导入脚本处理。
+- Error handling / rollback / Documentation 由场景 1–6 核对失败止步和备份位置。入口说明随脚本交付，完整迁移文档归 33.3。
+
+Build shape and required evidence (33.1):
+
+镜像选择跨场景验证（2、4、5）：分别在调用环境中设置与目标版本相反的 `PLATFORM_IMAGE` 和 `PLATFORM_USER_IMAGE`。用 Docker 替身核对各次 Compose 实际收到的配置、平台和网络持有者的镜像 ID 及平台采用的员工镜像。备份收尾启动原版本，升级启动新版本，回滚启动备份记录的旧版本。保留部署指定的 `COMPOSE_FILE` 和 `COMPOSE_PROJECT_NAME`。即使旧标签存在，实际容器镜像不符也必须失败。
+
+1. 从新包根目录执行 `sh deploy/upgrade.sh [--force] <部署目录>`，从部署目录执行 `sh deploy/rollback.sh <备份目录>`。POSIX sh，参数错误退出 2，其他失败非零。升级先核对部署目录已有普通文件 `deploy/compose.yml`、`.env`，拒绝同目录、路径交叠导致覆盖包、链接写穿及不安全目标。无效部署不调用 Docker。包目录只读。选择部署目录顶层未占用的独立备份路径（含时间及进程号，既有目录不覆盖），打印绝对位置，失败也能区分尚未创建与备份已保留。
+2. 从包里调用 `import.sh` 校验导入，失败不调用备份。切到部署目录运行新包的 `backup.sh`，旧部署可以没有任何脚本。仅透传明确的 `--force`，不重复解析忙碌输出。测试普通忙碌、无法确认、旧平台帮助没有 busy 和备份中途失败。原样保留脚本的员工或原因提示，拒绝时不发布、不启动新版本。阶段 2 无 `PLATFORM_IMAGE` 且 compose 写死 `:local` 时，先拒绝且运行中服务和目录不变；带强制选项才继续，核对真实 `backup.json` 的旧标签、ID 和 `interrupted` 原因。
+3. 只发布已验证清单的 `deploy/`、`assets/fonts/`、`docs/`、`scripts/capacity.mjs` 和 `.env.example` 文件。容量脚本随 38.1 加入，当前不要求它已存在。禁止复制镜像归档及包元数据，保留清单外运营方文件。按安装约定设置文件模式，脚本可执行。逐文件在目标同目录独占创建、写完再改名，失败清理本次临时文件。测试中文和空格、父目录和目标链接、复制及改名失败。不得泄露部署密钥或执行配置内容。
+4. 用已验证的 `images.json` 标签更新或新增 `PLATFORM_IMAGE`、`PLATFORM_USER_IMAGE`，保留其他配置，原子发布 0600 的 `.env`。避免调用环境中的旧镜像变量覆盖目标标签。按第 32 组的部署目录和 Compose 约定启动，核对新平台和网络持有者使用新镜像，按备份脚本的有界健康规则确认平台可用。测试已有与缺少镜像行、无尾换行、配置保密、启动失败、镜像不符及健康失败。备份完成后的任何失败都保留并报告备份，不自动回滚。
+5. 回滚使用当前部署的 `restore.sh <备份目录> --confirm` 作为完整预检和数据恢复入口，旧镜像缺失时须零写入。旧标签须仍解析到记录的 ID，防止同名标签指向其他版本。恢复需要在首次 Compose 调用前写回旧配置，按 32.1 保留这一步。恢复成功后才按备份清单用同目录临时文件和改名最终换回 `deploy/` 及 `.env`，保留模式和其他文件。测试旧包和阶段 2 回滚、缺镜像或错标签、损坏备份、恢复失败及最终替换失败。验证失败前后的文件树和 Docker 写调用序列，不以更改镜像标签替代恢复。
+6. 两个入口均为 100755，加入 `scripts/offline-pack.mjs` 及 `platform/test/offline-pack.integration.test.ts` 目录树、数量、模式与内容断言。用临时目录、`/bin/dash` 和 PATH 里的 Docker 替身驱动真实脚本，复用现有包和备份夹具。执行相关 `pnpm test:integration`、`pnpm lint:shell`、`pnpm check`、`pnpm lint:pr origin/main HEAD`、OpenSpec 严格校验和同提交受信 Docker 证据流程。
+
+Sibling surfaces and review focus (33.1): 核对包清单与导入、安装交界处，升级时备份使用的工作目录、旧平台行为、覆盖文件与镜像插值、回滚中脚本自身被替换以及每个失败点。不得修改业务平台、迁移、原有预检或放松摘要。双包真实演练属于 #835，`docs/DEPLOY.md` 属于 #836，#832 的本机共享目录问题不在本任务内。
+
 ## 34. 账号删除：移除员工卷和网络（`platform/src/orchestrator/`，关键路径）
 
 - [ ] 34.1 编排器新增按用户移除持久资源的函数：只按精确名称 `dsh-team-home-<id>`、`dsh-team-work-<id>`、`dsh-team-net-<id>` 操作，卷的 `dsh-team.user` 标签必须等于该用户，存在该用户的受管容器、网络仍有端点或存在未结清的创建记录时拒绝；同时删除该用户的受管覆盖层文件；对已不存在的资源视为已移除（可重试）；验证：单元测试覆盖标签不符、容器存在、端点存在时零删除；giap-vps `pnpm test:docker` 用例：两个用户各有卷，移除其一后另一用户的卷、网络和容器不变

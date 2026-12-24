@@ -21,8 +21,7 @@ import type { ArchiveShape, Lane, LaneOptions, Scenario } from './vps-lane-fixtu
 
 const REPOSITORY = fileURLToPath(new URL('../../', import.meta.url));
 const SUBFONT = 'assets/fonts/sub/b.otf';
-// Design decision 16's tree at 28.2 plus 30.1's docs/INSTALL.md and 32.1's backup and restore
-// scripts, with the fixture's two synthetic fonts.
+// Design decision 16's tree through 33.1, with the fixture's two synthetic fonts.
 const TREE = [
   '.env.example',
   FONT,
@@ -33,6 +32,8 @@ const TREE = [
   'deploy/import.sh',
   'deploy/install.sh',
   'deploy/restore.sh',
+  'deploy/rollback.sh',
+  'deploy/upgrade.sh',
   'docs/DEPLOY.md',
   'docs/INSTALL.md',
   'images.json',
@@ -52,6 +53,8 @@ const EXECUTABLES = [
   'deploy/import.sh',
   'deploy/install.sh',
   'deploy/restore.sh',
+  'deploy/rollback.sh',
+  'deploy/upgrade.sh',
 ];
 const lanes: Lane[] = [];
 
@@ -146,7 +149,7 @@ it(
       expect(readFileSync(join(pkg, `images/${role}.tar`))).toEqual(readFileSync(oci[role] ?? ''));
     expect(statSync(join(lane.repo, FONT)).mode & 0o777).toBe(0o600);
     const modes = (paths: string[]) => paths.map((path) => statSync(join(pkg, path)).mode & 0o777);
-    expect(modes([...DIRECTORIES, ...EXECUTABLES])).toEqual(Array(11).fill(0o755));
+    expect(modes([...DIRECTORIES, ...EXECUTABLES])).toEqual(Array(13).fill(0o755));
     expect(modes(TREE.filter((path) => !EXECUTABLES.includes(path)))).toEqual(
       Array(12).fill(0o644),
     );

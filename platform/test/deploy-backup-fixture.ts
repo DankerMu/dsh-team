@@ -21,7 +21,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { expect } from 'vitest';
 
-// Shared by the deploy-backup-script and deploy-restore-script integration tests: the `docker`
+// Shared by the backup, restore and upgrade integration tests: the `docker`
 // stand-in they put on PATH, its world, snapshots and the backup.json layout (tasks.md group 32).
 
 interface Answer {
@@ -95,6 +95,8 @@ export const ENV_FORMAT = (key: string) =>
   `{{range .Config.Env}}{{if eq (index (split . "=") 0) "${key}"}}{{.}}{{end}}{{end}}`;
 export const MOUNTS_FORMAT =
   '{{range .Mounts}}{{if eq .Type "volume"}}{{println .Name .Destination}}{{end}}{{end}}';
+const LOCAL_BINDS =
+  '{{range .Mounts}}{{if and (eq .Type "bind") .RW (eq .Source .Destination)}}{{println .Destination}}{{end}}{{end}}';
 export const VOLUMES_FORMAT = '{{range $path, $v := .Config.Volumes}}{{println $path}}{{end}}';
 export const LABEL_FORMAT = '{{index .Labels "dsh-team.user"}}';
 export const PLATFORM_ID = sha256('platform container');
@@ -155,7 +157,8 @@ const ENV_KEYS = ['PLATFORM_DATA_DIR', 'PLATFORM_MANAGED_CONFIG_DIR', 'PLATFORM_
  * a compose call, the stdin digest of a restore helper and the deploy/compose.yml digest of a
  * compose call, GS-terminated) and answers from the
  * files writeWorld() makes. Only the exact `--format` templates of the scripts are known; any
- * other call exits 2, so a template change fails the case. Writes never change the world. */
+ * other call exits 2, so a template change fails the case. Only upgrade tests install a
+ * "started" handler to simulate Compose applying the image configuration on up. */
 const STAND_IN = `#!/bin/sh
 set -u
 S=$DOCKER_STAND_IN
@@ -166,6 +169,11 @@ unknown() {
 }
 field() {
   awk -F '\\t' -v k="$2" '$1 == k { print $2; f = 1 } END { exit !f }' "$S/$1"
+}
+retag() {
+  awk -F '\\t' -v k="$1" '$1 != k' "$S/images" > "$S/tags" || exit 1
+  if [ -n "$2" ]; then printf '%s\\t%s\\n' "$1" "$2" >> "$S/tags"; fi
+  /bin/mv "$S/tags" "$S/images" || exit 1
 }
 mount='' next='' last='' mode=''
 for arg in "$@"; do
@@ -198,6 +206,13 @@ while IFS= read -r part; do
   case $joined in *"$part"*) exit 1 ;; esac
 done < "$S/fail"
 case $1 in
+  load)
+    [ "$2" = --input ] && [ -f "$3" ] || unknown
+    if [ "$3" = images/documentserver.tar ] && [ -f "$S/../loaded" ]; then
+      retag '${TAGS.documentserver}' "$(cat "$S/../loaded")"
+      if [ -e "$S/../partial-switch" ] && [ -e "$S/start" ]; then exit 1; fi
+      if [ -e "$S/../partial-load" ]; then exit 1; fi
+    fi ;;
   container)
     [ "$2 $3" = 'inspect --format' ] || unknown
     if [ "$5" = '${PLATFORM_ID}' ]; then
@@ -211,19 +226,40 @@ case $1 in
     d=$S/c.$5
     [ -d "$d" ] || exit 1
     case $4 in
-      '{{.Image}}') cat "$d/image" ;;
+      '{{.Image}}' | '{{if .State.Running}}{{.Image}}{{end}}') cat "$d/image" ;;
       '{{.Config.Image}}') cat "$d/config" ;;
       '{{.State.Running}}')
         if grep -q -x -F -e "$5" "$S/unstoppable"; then echo true; else echo false; fi ;;
       '${MOUNTS_FORMAT}') cat "$d/mounts" ;;
+      '${LOCAL_BINDS}') cat "$d/binds" ;;
 ${ENV_KEYS.map((key) => `      '${ENV_FORMAT(key)}') grep '^${key}=' "$d/env" || echo ;;`).join('\n')}
       *) unknown ;;
     esac ;;
   image)
+    case $2 in
+      ls)
+        [ "$3" = --filter ] && [ "$5 $6" = '--format {{.ID}}' ] || unknown
+        field images "\${4#reference=}" || :
+        exit 0 ;;
+      tag)
+        source=$(field images "$3") || exit 1
+        retag "$4" "$source"
+        exit 0 ;;
+      rm)
+        [ "$3" = --no-prune ] || unknown
+        case $4 in dsh-team-rollback:*) ;; *) unknown ;; esac
+        # Only a secondary reference may be released; never remove the image itself.
+        id=$(field images "$4") || exit 1
+        [ "$id" = "$(field images '${TAGS.documentserver}')" ] || exit 1
+        retag "$4" ''
+        exit 0 ;;
+    esac
     [ "$2 $3" = 'inspect --format' ] || unknown
     id=$(field images "$5") || exit 1
     case $4 in
-      '{{.Id}}') printf '%s\\n' "$id" ;;
+      '{{.Id}}')
+        printf '%s\\n' "$id"
+        if [ -e "$S/../failed-inspect" ] && [ "$5" = '${TAGS.documentserver}' ]; then exit 1; fi ;;
       '${VOLUMES_FORMAT}') awk -F '\\t' -v k="$id" '$1 == k { print $2 }' "$S/image-volumes" ;;
       *) unknown ;;
     esac ;;
@@ -256,9 +292,15 @@ ${ENV_KEYS.map((key) => `      '${ENV_FORMAT(key)}') grep '^${key}=' "$d/env" ||
       'ps --all --quiet platform') cat "$S/compose-platform" ;;
       'exec -T platform node platform/dist/cli.js --help') cat "$S/help.out"; exit "$(cat "$S/help.status")" ;;
       'exec -T platform node platform/dist/cli.js busy') cat "$S/busy.out"; exit "$(cat "$S/busy.status")" ;;
-      'exec -T platform node -e '*) [ "$#" -eq 6 ] || unknown; exit "$(cat "$S/health")" ;;
+      'exec -T platform node -e '*)
+        [ "$#" -eq 6 ] || unknown
+        if [ -f "$S/restoring" ] && [ "$(cat "$S/health")" = 0 ]; then : > "$S/restored"; fi
+        exit "$(cat "$S/health")" ;;
       'stop --timeout 30 platform' | 'stop --timeout 30 documentserver' | 'stop --timeout 30') ;;
-      'up -d' | 'up --no-start' | 'up -d --wait') ;;
+      'up --no-start') ;;
+      'up -d' | 'up -d --wait' | 'up -d --wait --no-deps documentserver')
+        if [ "$*" = 'up -d --wait' ]; then : > "$S/restoring"; fi
+        if [ -x "$S/../started" ]; then "$S/../started" "$@" || exit 1; fi ;;
       *) unknown ;;
     esac ;;
   run)
@@ -292,6 +334,12 @@ function writeWorld(state: string, world: World) {
     file(`c.${name}/image`, [c.image ?? '']);
     file(`c.${name}/config`, [c.configImage ?? '']);
     file(`c.${name}/env`, c.env ?? []);
+    file(
+      `c.${name}/binds`,
+      (c.env ?? [])
+        .filter((item) => /^PLATFORM_(DATA|MANAGED_CONFIG)_DIR=/.test(item))
+        .map((item) => item.slice(item.indexOf('=') + 1)),
+    );
     file(
       `c.${name}/mounts`,
       (c.mounts ?? []).map(([volume, path]) => `${volume} ${path}`),
@@ -470,24 +518,47 @@ export interface Result {
 // so this bound only stops a broken hold from hanging the case before its own timeout.
 const HOLD_WAIT_MS = 15_000;
 
-/** Runs the script from the repository with /bin/dash in the deployment directory: only the
- * stand-ins, POSIX tools and a private TMPDIR; with `interrupt`, sends TERM once the held call
- * has started, then lets that call exit. */
+interface ScriptOptions {
+  interrupt?: boolean;
+  cwd?: string;
+  composeFile?: string;
+  project?: string;
+  platform?: string;
+  user?: string;
+  dataDir?: string;
+  managedDir?: string;
+}
+/** Runs backup/restore from the repository or upgrade/rollback from the test package/deployment.
+ * Only the stand-ins, POSIX tools and a private TMPDIR; with `interrupt`, sends TERM once the
+ * held call has started, then lets that call exit. */
 export async function runScript(
   s: Scene,
-  script: keyof typeof SCRIPTS,
+  script: keyof typeof SCRIPTS | 'upgrade' | 'rollback',
   args: string[],
-  { interrupt = false, cwd = s.deployment, composeFile = '' } = {},
+  {
+    interrupt,
+    cwd = s.deployment,
+    composeFile,
+    project,
+    platform,
+    user,
+    dataDir,
+    managedDir,
+  }: ScriptOptions = {},
 ): Promise<Result> {
   if (!existsSync('/bin/dash')) throw new Error('/bin/dash is missing');
-  if (!existsSync(SCRIPTS[script])) throw new Error(`${SCRIPTS[script]} does not exist`);
+  const entry =
+    script === 'upgrade' || script === 'rollback'
+      ? join(cwd, 'deploy', `${script}.sh`)
+      : SCRIPTS[script];
+  if (!existsSync(entry)) throw new Error(`${entry} does not exist`);
   const state = join(s.harness, 'state');
   for (const file of [HELD, RELEASE]) rmSync(join(state, file), { force: true });
   rmSync(state, { recursive: true, force: true });
   mkdirSync(state);
   writeFileSync(join(state, 'calls'), '');
   writeWorld(state, s.world);
-  const child = spawn('/bin/dash', [SCRIPTS[script], ...args], {
+  const child = spawn('/bin/dash', [entry, ...args], {
     cwd,
     stdio: ['ignore', 'pipe', 'pipe'],
     env: {
@@ -496,6 +567,11 @@ export async function runScript(
       TMPDIR: join(s.harness, 'tmp'),
       DOCKER_STAND_IN: state,
       ...(composeFile ? { COMPOSE_FILE: composeFile } : {}),
+      COMPOSE_PROJECT_NAME: project,
+      PLATFORM_IMAGE: platform,
+      PLATFORM_USER_IMAGE: user,
+      PLATFORM_DATA_DIR: dataDir,
+      PLATFORM_MANAGED_CONFIG_DIR: managedDir,
     },
   });
   let [stdout, stderr] = ['', ''];
@@ -527,6 +603,7 @@ export function shown(script: keyof typeof SCRIPTS, call: Call): string {
 const READS = [
   'container inspect ',
   'image inspect ',
+  'image ls ',
   'volume inspect ',
   'volume ls ',
   'ps ',
