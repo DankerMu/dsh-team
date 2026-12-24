@@ -299,11 +299,13 @@ async function fileHasNonce(lane: OfficeForgottenLane, nonce: string): Promise<b
  */
 async function editIntoForgotten(
   lane: OfficeForgottenLane,
+  name: string,
   nonce: string,
   directory: string,
   held: ForgottenKey,
 ): Promise<{ kA: string | null; editor: StackBrowserEvidence }> {
   await documentServerReady(lane);
+  const file = `${WORK}/${name}`;
   const names = {
     label: 'office forgotten edit',
     failure: 'office-forgotten-edit-failure',
@@ -311,12 +313,12 @@ async function editIntoForgotten(
     masked: [NOTICES.saveFailed],
   };
   const body: Parameters<typeof workbenchSession>[2] = async (page, shoot) => {
-    await openHinted(page, shoot, lane.session, NAME, 'office-forgotten-edit-open');
-    held.key = await registeredKey(lane, FILE);
+    await openHinted(page, shoot, lane.session, name, 'office-forgotten-edit-open');
+    held.key = await registeredKey(lane, file);
     // Type without the save key: the unsaved edit makes the editor dirty before the mtime bump.
     await typeAndSave(page, 'docx', nonce, lane.session.timeout, undefined, false);
     // A fixed, different mtime trips the plugin's staleness guard; content and size are untouched.
-    await lane.exec(['touch', '-m', '-d', '2000-01-01T00:00:00', FILE]);
+    await lane.exec(['touch', '-m', '-d', '2000-01-01T00:00:00', file]);
     // Forcesave now: it flushes the typed change to the Document Server and fails the guard (no disk
     // write), so the session-close save has A's edit to store as forgotten. Bump must precede it.
     await page.keyboard.press(SAVE_KEY);
@@ -436,7 +438,7 @@ async function officeForgotten(
   const origin = (await lane.exec(['stat', '-c', '%y', FILE])).trim();
   // The store before the trigger, A's key not yet known: the anchor's attribution if it fails.
   const beforeShape = await forgottenShape(lane, null, '(shape before)');
-  const { kA, editor } = await editIntoForgotten(lane, nonce, directory, held);
+  const { kA, editor } = await editIntoForgotten(lane, NAME, nonce, directory, held);
   if (kA === null)
     throw new Error('Office forgotten: the plugin minted no key for A (editor open)');
   const positive = await awaitForgotten(lane, kA);
@@ -529,10 +531,12 @@ async function withFreshForgotten<T>(
   lane: OfficeForgottenLane,
   body: (kA: string) => Promise<T>,
 ): Promise<T> {
+  // Registry writes are debounced. Reusing the recovery path could return its previous key.
+  const name = '备份恢复副本.docx';
   const fresh = async (held: ForgottenKey) => {
-    await lane.exec(writeArgv(NAME));
+    await lane.exec(writeArgv(name));
     const directory = join(lane.session.directory, 'backup-forgotten');
-    const { kA } = await editIntoForgotten(lane, editorNonce(), directory, held);
+    const { kA } = await editIntoForgotten(lane, name, editorNonce(), directory, held);
     if (kA === null) throw new Error('Backup forgotten: the plugin minted no key for A');
     if (!forgottenPresent(await awaitForgotten(lane, kA)))
       throw new Error('Backup forgotten: no copy under A key');
@@ -542,7 +546,7 @@ async function withFreshForgotten<T>(
     expect(await removeForgotten(lane, kA, '(backup forgotten cleanup)')).toBe(1);
     return result;
   };
-  return withWorkFiles(lane, [NAME], 'Backup forgotten', () =>
+  return withWorkFiles(lane, [name], 'Backup forgotten', () =>
     clearingForgottenOnError(lane, '(backup forgotten)', fresh),
   );
 }
