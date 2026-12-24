@@ -131,6 +131,16 @@ inside() {
   return 1
 }
 
+# The restore manifest can represent only regular files below real directories. Check the
+# source before stopping services and the copy again before generating its manifest.
+check_deploy_tree() {
+  invalid=$(find "$1" \( ! -type d ! -type f -o -name '*[[:cntrl:]]*' -o -name '*\\*' \) \
+    -print 2> /dev/null) || fail 'cannot list deploy/'
+  if [ -n "$invalid" ] || [ ! -f "$1/compose.yml" ]; then
+    fail 'deploy/ contains an unsupported entry or file name'
+  fi
+}
+
 force=false
 if [ "$#" -gt 0 ] && [ "$1" = --force ]; then
   force=true
@@ -141,6 +151,7 @@ case $1 in -* | '') usage ;; esac
 if [ ! -f .env ] || [ ! -f deploy/compose.yml ]; then
   fail 'run deploy/backup.sh in the deployment directory'
 fi
+check_deploy_tree deploy
 target=$1
 while :; do case $target in ?*/) target=${target%/} ;; *) break ;; esac; done
 name=${target##*/}
@@ -216,14 +227,27 @@ else
   if [ "$rc" -ne 0 ]; then
     reason='忙碌状态未知（平台早于忙碌检查）'
   else
-    rc=0
-    busy=$(compose exec -T platform node platform/dist/cli.js busy 2> /dev/null) || rc=$?
-    if [ "$rc" -ne 0 ] || [ -n "$busy" ]; then
+    # Append the status before command substitution strips trailing newlines. Map NUL to
+    # another invalid control byte because the shell cannot store NUL in a variable.
+    reply=$(
+      {
+        rc=0
+        compose exec -T platform node platform/dist/cli.js busy 2> /dev/null || rc=$?
+        printf ':%s' "$rc"
+      } | tr '\000' '\001'
+    ) || reply=''
+    rc=${reply##*:}
+    busy=${reply%:*}
+    if [ "$rc" != 0 ] || [ -n "$busy" ]; then
+      nl='
+'
       bad=0
-      printf '%s\n' "$busy" | grep -v -E "$lines" > /dev/null || bad=$?
-      if [ "$rc" -ne 1 ] || [ -z "$busy" ] || [ "$bad" -ne 1 ]; then
+      printf '%s' "$busy" | grep -v -E "$lines" > /dev/null || bad=$?
+      if [ "$rc" != 1 ] || [ "${busy%"$nl"}" = "$busy" ] || [ "$bad" -ne 1 ]; then
         reason=忙碌状态无法确认
         busy=''
+      else
+        busy=${busy%"$nl"}
       fi
     fi
   fi
@@ -325,7 +349,8 @@ done << EOF
 $mounts
 EOF
 { cp .env "$work/env" && chmod 600 "$work/env"; } 2> /dev/null || fail 'cannot copy .env'
-cp -R -p deploy "$work/deploy" 2> /dev/null || fail 'cannot copy deploy/'
+cp -R -P -p deploy "$work/deploy" 2> /dev/null || fail 'cannot copy deploy/'
+check_deploy_tree "$work/deploy"
 find "$work/deploy" -type d -exec chmod 700 {} + || fail 'cannot copy deploy/'
 
 # array <key> <items> [,]: the fixed layout of one array, `[]` when empty.

@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, expect, it, vi } from 'vitest';
 import {
@@ -335,6 +343,52 @@ it.concurrent('refuses a recorded path holding a quote', async () => {
   await refused(s, [target(s)], 1, 'backup: PLATFORM_DATA_DIR is not a canonical absolute path\n');
 });
 
+const INVALID_DEPLOY = 'backup: deploy/ contains an unsupported entry or file name\n';
+it.concurrent('refuses a linked deploy root even with --force', async () => {
+  const s = scene();
+  const deploy = join(s.deployment, 'deploy');
+  renameSync(deploy, join(s.root, 'outside'));
+  symlinkSync(join(s.root, 'outside'), deploy);
+
+  await refused(s, ['--force', target(s)], 1, INVALID_DEPLOY);
+});
+
+it.concurrent('refuses a link under deploy before stopping any service', async () => {
+  const s = scene();
+  symlinkSync('compose.yml', join(s.deployment, 'deploy/linked'));
+
+  await refused(s, [target(s)], 1, INVALID_DEPLOY);
+});
+
+it.concurrent(
+  'round-trips a deploy file with two spaces before dots in its name',
+  async () => {
+    const s = scene();
+    const file = join(s.deployment, 'deploy', 'settings  ..');
+    writeFileSync(file, 'original', { mode: 0o755 });
+    const before = tree(s.deployment);
+
+    expect((await backup(s)).status).toBe(0);
+    writeFileSync(file, 'changed');
+    const result = await runScript(s, 'restore', [target(s), '--confirm']);
+
+    expect(result).toMatchObject({ status: 0, stderr: '' });
+    expect(tree(s.deployment)).toEqual(before);
+  },
+  2 * CASE_MS,
+);
+
+it.concurrent.each(['a\\b', 'tab\tname', 'line\nbreak'])(
+  'refuses a deploy entry that cannot round-trip through the manifest: %j',
+  async (name) => {
+    const s = scene();
+    mkdirSync(join(s.deployment, 'deploy', name));
+    writeFileSync(join(s.deployment, 'deploy', name, 'settings'), 'settings');
+
+    await refused(s, [target(s)], 1, INVALID_DEPLOY);
+  },
+);
+
 const reasonOnly = (reason: string) => `backup: ${reason}\n${FINAL}`;
 it.concurrent('refuses when the help call itself fails', async () => {
   const s = scene();
@@ -365,6 +419,10 @@ it.concurrent('refuses a busy deployment and lists every affected employee', asy
 
 const UNCONFIRMED_FORMS: [string, { status: number; stdout: string }][] = [
   ['exit 0 with output', { status: 0, stdout: BUSY }],
+  ['exit 0 with just a newline', { status: 0, stdout: '\n' }],
+  ['exit 0 with a NUL byte', { status: 0, stdout: '\x00' }],
+  ['a trailing blank line', { status: 1, stdout: `${BUSY}\n` }],
+  ['a truncated final line', { status: 1, stdout: BUSY.trimEnd() }],
   ['exit 1 without output', { status: 1, stdout: '' }],
   ['exit 137', { status: 137, stdout: '' }],
   ['exit 2 with busy lines', { status: 2, stdout: BUSY }],
@@ -443,6 +501,23 @@ async function failed(s: Scene, stderr: string, options = {}) {
   expect(lines(result).at(-1)).toBe(`${C} up -d`);
   return result;
 }
+
+it.concurrent('discards an unsafe deploy copy and restarts instead of publishing it', async () => {
+  const s = scene();
+  // Emulate a directory entry changing after the initial check, at the copy boundary.
+  writeFileSync(
+    join(s.harness, 'bin', 'cp'),
+    `#!/bin/sh
+set -e
+/bin/cp "$@"
+for dest do :; done
+case "$dest" in */deploy) ln -s compose.yml "$dest/linked" ;; esac
+`,
+    { mode: 0o755 },
+  );
+
+  await failed(s, INVALID_DEPLOY);
+});
 
 const WORK_A = `dsh-team-work-${A}`;
 it.concurrent.each<[string, string, string | null]>([

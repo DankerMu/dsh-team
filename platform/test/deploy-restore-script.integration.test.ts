@@ -1,4 +1,4 @@
-import { existsSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, expect, it, vi } from 'vitest';
 import {
@@ -305,6 +305,44 @@ it.concurrent('refuses outside a deployment directory', async () => {
   );
 
   expect(result.calls).toEqual([]);
+});
+
+it.concurrent.each(['home', 'work'])(
+  'refuses an extra %s volume whose dot would match the last character of a recorded name',
+  async (kind) => {
+    const { s } = prepared();
+    const extra = `dsh-team-${kind}-a1b2c3d4e5f.`;
+    s.world.volumes[extra] = null;
+
+    await refused(s, [dir(s), '--confirm'], 1, `restore: unlisted volume: ${extra}\n`);
+  },
+);
+
+it.concurrent('refuses a linked deploy directory before writing through it', async () => {
+  const { s } = prepared();
+  const deploy = join(s.deployment, 'deploy');
+  renameSync(deploy, join(s.root, 'outside'));
+  symlinkSync(join(s.root, 'outside'), deploy);
+
+  await refused(
+    s,
+    [dir(s), '--confirm'],
+    1,
+    'restore: unsafe deployment target: deploy/compose.yml\n' +
+      'restore: unsafe deployment target: deploy/restore.sh\n',
+  );
+});
+
+it.concurrent('rejects a linked target before replacing even the first deploy file', async () => {
+  const { s } = prepared();
+  symlinkSync('compose.yml', join(s.deployment, 'deploy/restore.sh'));
+
+  await refused(
+    s,
+    [dir(s), '--confirm'],
+    1,
+    'restore: unsafe deployment target: deploy/restore.sh\n',
+  );
 });
 
 const VOLUME = EMPLOYEE_VOLUMES[0] ?? '';

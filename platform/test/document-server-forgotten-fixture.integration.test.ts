@@ -18,6 +18,7 @@ import {
   FORGOTTEN_DIR,
   forgottenCopies,
   forgottenCopy,
+  forgottenFiles,
   forgottenPresent,
   forgottenRecord,
   forgottenShape,
@@ -103,6 +104,28 @@ it("counts only the entries named by the key, carrying only the key's digest", a
   ]);
   expect(secretFree(lane)).not.toContain(KA);
   expect(secretFree(lane)).toContain(createHash('sha256').update(KA).digest('hex'));
+});
+
+it('preserves adjacent nanosecond file times through the forgotten copy JSON round trip', async () => {
+  const dir = store(KA);
+  writeFileSync(join(dir, KA, 'another.docx'), 'other bytes');
+  const lane = storeLane(
+    dir,
+    [],
+    `import os, sys
+base = os.path.join(sys.argv[1], os.listdir(sys.argv[1])[0])
+os.utime(os.path.join(base, 'another.docx'), ns=(0, 1750000000000000000))
+os.utime(os.path.join(base, 'output.docx'), ns=(0, 1750000000000000001))
+`,
+  );
+
+  const files = await forgottenFiles(lane, KA);
+
+  expect(files).toMatchObject([
+    { path: 'another.docx', mtimeNs: '1750000000000000000' },
+    { path: 'output.docx', mtimeNs: '1750000000000000001' },
+  ]);
+  expect(secretFree(lane)).not.toContain(KA);
 });
 
 it('counts 0 while the started server has not yet created its forgotten directory', async () => {

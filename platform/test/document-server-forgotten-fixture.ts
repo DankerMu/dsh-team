@@ -211,7 +211,8 @@ export async function registeredKey(lane: Pick<ArchiveLane, 'exec'>, path: strin
 }
 
 /** In the Document Server (python3; no node): every file of the forgotten entry whose name hashes
- * to argv[2], as its path inside the entry (the key spelled <key>), sha256 and mtime in ns. */
+ * to argv[2], as its path inside the entry (the key spelled <key>), sha256 and mtime in ns.
+ * Decimal strings preserve nanoseconds beyond JavaScript's safe integer range. */
 const COPY_PY = `import hashlib, json, os, sys
 sys.stderr = open(os.devnull, 'w')
 root, digest = sys.argv[1], sys.argv[2]
@@ -226,7 +227,7 @@ for name in os.listdir(root):
             with open(path, 'rb') as handle:
                 content = hashlib.sha256(handle.read()).hexdigest()
             files.append({'path': os.path.relpath(path, base).replace(name, '<key>'),
-                'sha256': content, 'mtimeNs': os.lstat(path).st_mtime_ns})
+                'sha256': content, 'mtimeNs': str(os.lstat(path).st_mtime_ns)})
 files.sort(key=lambda entry: entry['path'])
 print(json.dumps({'files': files}))`;
 

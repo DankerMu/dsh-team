@@ -130,10 +130,12 @@ deployment=$(pwd -P) || fail 'cannot resolve the deployment directory'
 backup=$(CDPATH='' cd "$1" 2> /dev/null && pwd -P) || fail "cannot enter $1"
 tmp=$(mktemp -d) || fail 'cannot create a temporary directory'
 step=''
+staging=''
 # Once writing has started a failure leaves the restore unfinished; each step empties and writes
 # again, so the same command repeats it.
 finish() {
   status=$?
+  [ -z "$staging" ] || rm -f "$staging" || :
   rm -rf "$tmp" || :
   if [ "$status" -ne 0 ] && [ -n "$step" ]; then
     printf 'restore: stopped at %s; the restore is unfinished, fix the cause and run the same command again\n' "$step" >&2
@@ -169,7 +171,7 @@ none() {
 if [ ! -f "$manifest" ]; then
   refuse 'missing manifest.sha256'
 elif ! none -v -x -E '[0-9a-f]{64}  [^/[:cntrl:]\][^[:cntrl:]\]*' "$manifest" ||
-  ! none -E '  (.*/)?\.\.?(/|$)|//|/$' "$manifest" || [ -n "$(tail -c 1 "$manifest")" ]; then
+  ! none -E '(^[0-9a-f]{64}  |/)\.\.?(/|$)|//|/$' "$manifest" || [ -n "$(tail -c 1 "$manifest")" ]; then
   refuse 'manifest.sha256: malformed line'
 else
   cut -c 67- "$manifest" | sort > "$tmp/listed" || fail 'cannot read manifest.sha256'
@@ -291,9 +293,11 @@ if $layout; then
   done << EOF
 $volumes
 EOF
+  # Host names may contain dots. Compare the complete first field as literal text.
+  printf '%s' "$records" | cut -d ' ' -f 1 > "$tmp/recorded" || fail 'cannot list recorded volumes'
   while IFS= read -r name; do
     [ -n "$name" ] || continue
-    printf '%s' "$records" | grep -q -e "^$name " || refuse "unlisted volume: $name"
+    grep -q -x -F -e "$name" "$tmp/recorded" || refuse "unlisted volume: $name"
   done << EOF
 $present
 EOF
@@ -318,6 +322,22 @@ EOF
 $mountlist
 EOF
 fi
+
+# Check each destination from the deployment root down. An existing parent link would
+# redirect mkdir, the temporary copy and the rename outside the deployment directory.
+safe_target() {
+  parent=.
+  while [ "${1#*/}" != "$1" ]; do
+    parent=$parent/${1%%/*}
+    if [ -L "$parent" ] || { [ -e "$parent" ] && [ ! -d "$parent" ]; }; then return 1; fi
+    set -- "${1#*/}"
+  done
+  [ ! -L "$parent/$1" ] && { [ ! -e "$parent/$1" ] || [ -f "$parent/$1" ]; }
+}
+while IFS= read -r path; do
+  case $path in deploy/*) safe_target "$path" || refuse "unsafe deployment target: $path" ;; esac
+done < "$tmp/listed"
+safe_target .env || refuse 'unsafe deployment target: .env'
 if [ -s "$tmp/reasons" ]; then
   cat "$tmp/reasons" >&2
   exit 1
@@ -325,10 +345,12 @@ fi
 
 # put <backup file> <target>: written under a temporary name, then renamed; mode kept.
 put() {
-  if [ -L "$2" ] || { [ -e "$2" ] && [ ! -f "$2" ]; }; then fail "not a regular file: $2"; fi
+  safe_target "$2" || fail "unsafe deployment target: $2"
   mkdir -p "${2%/*}" 2> /dev/null || fail "cannot write $2"
-  cp -p "$backup/$1" "$2.restore.$$" 2> /dev/null || fail "cannot write $2"
-  mv -f "$2.restore.$$" "$2" || fail "cannot write $2"
+  staging=$(mktemp "${2%/*}/.restore.XXXXXXXX") || fail "cannot write $2"
+  cp -p "$backup/$1" "$staging" 2> /dev/null || fail "cannot write $2"
+  mv -f "$staging" "$2" || fail "cannot write $2"
+  staging=''
 }
 # into <mount> <archive> <digest> [<skip>]: empty, unpack, recompute the content digest.
 into() {
