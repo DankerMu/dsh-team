@@ -21,6 +21,7 @@ const B = 'b6f5e4d3c2a1';
 const CONTAINERS =
   'ps --all --filter label=dsh-team.user --format {{.Names}}\t{{.Label "dsh-team.user"}}';
 const VOLUMES = 'volume ls --format {{.Name}}';
+const NETWORKS = 'network ls --format {{.Name}}';
 const directories: string[] = [];
 const servers: ReturnType<typeof createServer>[] = [];
 afterAll(async () => {
@@ -90,14 +91,15 @@ it('lets a disabled third employee of this run through and still refuses a forei
   ).rejects.toThrow('volume dsh-team-home-c0c0c0c0c0c0 does not belong to this run');
 }, 30_000);
 
-/** A read-only runner answering the two listings; records every call. */
-function host(containers: string[], volumes: string[]) {
+/** A read-only runner answering the resource listings; records every call. */
+function host(containers: string[], volumes: string[], networks = ['bridge', `dsh-team-net-${A}`]) {
   const calls: string[] = [];
   const read = (args: string[]) => {
     const call = args.join(' ');
     calls.push(call);
     if (call === CONTAINERS) return Promise.resolve(containers.map((line) => `${line}\n`).join(''));
     if (call === VOLUMES) return Promise.resolve(volumes.map((line) => `${line}\n`).join(''));
+    if (call === NETWORKS) return Promise.resolve(networks.map((line) => `${line}\n`).join(''));
     return Promise.reject(new Error(`unexpected docker ${call}`));
   };
   return { calls, read };
@@ -113,7 +115,7 @@ it('accepts a host whose employee containers and volumes are all this run’s, b
 
   await requireOwnEmployees(read, [A, B]);
 
-  expect(calls).toEqual([CONTAINERS, VOLUMES]);
+  expect(calls).toEqual([CONTAINERS, VOLUMES, NETWORKS]);
 }, 30_000);
 
 it.each([
@@ -187,6 +189,18 @@ it('runs no script when the host holds a foreign employee resource', async () =>
   await expect(
     runScript({ ...target, read: foreign.read }, 'backup', ['b1'], () => Promise.resolve()),
   ).rejects.toThrow('volume dsh-team-work-c0c0c0c0c0c0 does not belong to this run');
+
+  expect(existsSync(ran)).toBe(false);
+}, 30_000);
+
+it('runs no script when only a foreign employee network remains', async () => {
+  const { target, ran } = await fakeDeployment('exit 1\n');
+  const { origin } = await flaky(0, 200);
+  const foreign = host(OWN.containers, OWN.volumes, [`dsh-team-net-${K}`]);
+
+  await expect(
+    runScript({ ...target, origin, read: foreign.read }, 'backup', ['b1'], () => Promise.resolve()),
+  ).rejects.toThrow(`network dsh-team-net-${K} does not belong to this run`);
 
   expect(existsSync(ran)).toBe(false);
 }, 30_000);

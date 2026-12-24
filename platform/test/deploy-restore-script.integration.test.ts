@@ -6,12 +6,15 @@ import {
   B,
   BACKUP_COMPOSE,
   BACKUP_ENV,
+  BRIDGE,
   type BackupRecord,
   DS_PATHS,
   EMPLOYEE_VOLUMES,
   IDS,
   LABEL_FORMAT,
   MOUNTS_FORMAT,
+  PLATFORM_ID,
+  PLATFORM_READS,
   type Result,
   type Scene,
   TAGS,
@@ -21,6 +24,7 @@ import {
   backupJson,
   cleanup,
   contentDigest,
+  employeeBridge,
   expected,
   runScript,
   scene,
@@ -94,6 +98,7 @@ function successCalls(
     ...STOPPED.flatMap((name) => [
       `container inspect --format {{.State.Running}} ${name}`,
       ...(absent.includes(name) ? ['ps -a --format {{.Names}}'] : []),
+      ...(name === 'dsh-team-platform' && !absent.includes(name) ? PLATFORM_READS : []),
     ]),
     'ps -a --filter label=dsh-team.user --format {{.Names}}',
     ...(containers.length
@@ -113,6 +118,59 @@ function successCalls(
   ];
 }
 const INSTANCES = [`dsh-team-u-${B}`, `dsh-team-u-${A}`, 'dsh-team-u-c0c0c0c0c0c0'];
+
+it.concurrent(
+  'disconnects an existing platform before restoring volumes, even without employee containers',
+  async () => {
+    const { s, b } = prepared();
+    for (const name of INSTANCES) s.world.containers = without(s.world.containers, name);
+    const a = employeeBridge(A);
+    s.world.platformBridges = [{ ...a, attachedId: '' }];
+
+    const result = await restore(s, [dir(s), '--confirm']);
+
+    expect(result.status).toBe(0);
+    const expectedCalls = successCalls(b, EMPLOYEE_VOLUMES, []);
+    const index = expectedCalls.findIndex((line) => line.startsWith('run '));
+    expectedCalls.splice(
+      index,
+      0,
+      `network inspect --format ${BRIDGE} ${a.name}`,
+      `container inspect --format {{.Name}} {{.State.Running}} ${PLATFORM_ID}`,
+      `network disconnect ${a.id} ${PLATFORM_ID}`,
+    );
+    expect(lines(result)).toEqual(expectedCalls);
+  },
+);
+
+it.concurrent('stops before emptying any volume on a failed platform disconnect', async () => {
+  const { s } = prepared();
+  s.world.platformBridges = [employeeBridge(A)];
+  s.world.fail = ['network disconnect'];
+
+  const result = await restore(s, [dir(s), '--confirm']);
+
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain(`restore: cannot disconnect dsh-team-net-${A}\n`);
+  expect(result.stderr).toContain('restore: stopped at disconnecting employee networks;');
+  expect(lines(result).filter((line) => /^(run |volume create )| up /.test(line))).toEqual([]);
+});
+
+it.concurrent(
+  'never removes employees when the stopped platform belongs to another project',
+  async () => {
+    const { s } = prepared();
+    s.world.composePlatform = '';
+
+    const result = await restore(s, [dir(s), '--confirm']);
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('restore: cannot verify the stopped platform\n');
+    expect(writes(result.calls).map((call) => shown('restore', call))).toEqual([
+      `${C} stop --timeout 30`,
+    ]);
+  },
+);
 
 it.concurrent(
   'restores into an existing deployment: .env and deploy/ first, then every recorded volume',

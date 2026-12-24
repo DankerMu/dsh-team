@@ -12,6 +12,7 @@ import { afterAll, expect, it, vi } from 'vitest';
 import {
   A,
   B,
+  BRIDGE,
   CANARY,
   DS_PATHS,
   EMPLOYEE_VOLUMES,
@@ -20,13 +21,17 @@ import {
   IDS,
   LABEL_FORMAT,
   MOUNTS_FORMAT,
+  PLATFORM_ID,
+  PLATFORM_READS,
   type Result,
+  SCRIPTS,
   type Scene,
   type World,
   TAGS,
   archives,
   backupJson,
   cleanup,
+  employeeBridge,
   expected,
   runScript,
   scene,
@@ -89,6 +94,7 @@ function successCalls(s: Scene, mounts: string[] = []) {
     `${C} exec -T platform node platform/dist/cli.js busy`,
     `${C} stop --timeout 30 platform`,
     inspect('{{.State.Running}}'),
+    ...PLATFORM_READS,
     'ps --filter label=dsh-team.user --format {{.Names}}',
     'volume ls --format {{.Name}}',
     ...EMPLOYEE_VOLUMES.map((name) => `volume inspect --format ${LABEL_FORMAT} ${name}`),
@@ -201,6 +207,10 @@ it.concurrent('passes an operator COMPOSE_FILE through unchanged', async () => {
 it.concurrent('uses the same helper text as restore.sh', () => {
   expect(scriptText('backup', 'HELPER')).toBe(scriptText('restore', 'HELPER'));
   expect(scriptText('backup', 'PROBE')).toBe(scriptText('restore', 'PROBE'));
+  const detach = (script: keyof typeof SCRIPTS) =>
+    /^platform_id=''[\s\S]*?^\)$/m.exec(readFileSync(SCRIPTS[script], 'utf8'))?.[0];
+  expect(detach('backup')).toBeDefined();
+  expect(detach('backup')).toBe(detach('restore'));
 });
 
 /** A refusal: the given exit and stderr, no write call, every snapshotted file unchanged. */
@@ -501,6 +511,123 @@ async function failed(s: Scene, stderr: string, options = {}) {
   expect(lines(result).at(-1)).toBe(`${C} up -d`);
   return result;
 }
+
+const detachA = `network disconnect ${employeeBridge(A).id} ${PLATFORM_ID}`;
+const detachB = `network disconnect ${employeeBridge(B).id} ${PLATFORM_ID}`;
+it.concurrent(
+  'detaches only the stopped platform from its employee bridges before archiving',
+  async () => {
+    const s = scene();
+    const a = { ...employeeBridge(A), attachedId: '' };
+    const b = employeeBridge(B);
+    s.world.platformBridges = [a, b, { ...b, name: 'operator-network' }];
+
+    const result = await backup(s);
+
+    expect(result.status).toBe(0);
+    const expectedCalls = successCalls(s);
+    const index = expectedCalls.indexOf(`${C} stop --timeout 30 documentserver`);
+    expectedCalls.splice(
+      index,
+      0,
+      `network inspect --format ${BRIDGE} ${a.name}`,
+      `network inspect --format ${BRIDGE} ${b.name}`,
+      `container inspect --format {{.Name}} {{.State.Running}} ${PLATFORM_ID}`,
+      detachA,
+      `container inspect --format {{.Name}} {{.State.Running}} ${PLATFORM_ID}`,
+      detachB,
+    );
+    expect(lines(result)).toEqual(expectedCalls);
+  },
+);
+
+it.concurrent.each([
+  ['the recorded network ID changed', { attachedId: sha256('replaced') }],
+  ['a missing label', { user: '' }],
+  ['a mismatched label', { user: A }],
+  ['an invalid user name', { name: 'dsh-team-net-X', user: 'X' }],
+  ['a foreign driver', { driver: 'overlay' }],
+  ['a foreign subnet', { subnet: '172.30.0.0/24' }],
+  ['a Compose network', { compose: true }],
+  ['a live employee', { peer: `dsh-team-u-${B}` }],
+] as const)('refuses every detach and recovers on %s', async (_case, change) => {
+  const s = scene();
+  const b = { ...employeeBridge(B), ...change };
+  s.world.platformBridges = [employeeBridge(A), b];
+
+  const result = await failed(s, `backup: invalid employee network: ${b.name}\n`);
+
+  expect(lines(result).filter((line) => line.startsWith('network disconnect'))).toEqual([]);
+});
+
+it.concurrent('preserves the primary network even if it has an employee-like name', async () => {
+  const s = scene();
+  s.world.primary = employeeBridge(A).name;
+  s.world.platformBridges = [employeeBridge(B)];
+
+  const result = await backup(s);
+
+  expect(result.status).toBe(0);
+  expect(lines(result).filter((line) => line.startsWith('network disconnect'))).toEqual([detachB]);
+});
+
+it.concurrent(
+  'aborts when the stopped platform does not belong to the Compose project',
+  async () => {
+    const s = scene();
+    s.world.composePlatform = sha256('another project');
+    s.world.platformBridges = [employeeBridge(A)];
+
+    const result = await failed(s, 'backup: cannot verify the stopped platform\n');
+
+    expect(writes(result.calls).map((call) => shown('backup', call))).toEqual([
+      `${C} stop --timeout 30 platform`,
+      `${C} up -d`,
+    ]);
+  },
+);
+
+it.concurrent('never disconnects a platform that restarted during inspection', async () => {
+  const s = scene();
+  s.world.platformRestarted = true;
+  s.world.platformBridges = [employeeBridge(A)];
+
+  const result = await failed(s, 'backup: cannot verify the stopped platform\n');
+
+  expect(lines(result).filter((line) => line.startsWith('network disconnect'))).toEqual([]);
+});
+
+it.concurrent.each([
+  ['network inspect', `cannot inspect dsh-team-net-${A}`],
+  [`{{.State.Running}} ${PLATFORM_ID}`, 'cannot verify the stopped platform'],
+  [detachA, `cannot disconnect dsh-team-net-${A}`],
+])('fails and restarts without a backup on a failed %s', async (call, reason) => {
+  const s = scene();
+  s.world.platformBridges = [employeeBridge(A)];
+  s.world.fail = [call];
+
+  const result = await failed(s, `backup: ${reason}\n`);
+
+  expect(lines(result).filter((line) => line.startsWith('run '))).toEqual([]);
+});
+
+it.concurrent(
+  'on a partial instance stop disconnects only the stopped employee before recovery',
+  async () => {
+    const s = scene();
+    s.world.platformBridges = [
+      employeeBridge(A),
+      { ...employeeBridge(B), peer: `dsh-team-u-${B}` },
+    ];
+    s.world.fail = ['stop --time 30'];
+
+    const result = await failed(s, 'backup: cannot stop the employee containers\n');
+
+    expect(lines(result).filter((line) => line.startsWith('network disconnect'))).toEqual([
+      detachA,
+    ]);
+  },
+);
 
 it.concurrent('discards an unsafe deploy copy and restarts instead of publishing it', async () => {
   const s = scene();

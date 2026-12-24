@@ -176,8 +176,9 @@ export async function platformAccounts(administrator: Admin): Promise<string[]> 
 const EMPLOYEE_VOLUME = /^dsh-team-(?:home|work)-(.*)$/;
 /**
  * The scripts act host-wide: they stop and remove every container labelled `dsh-team.user` and
- * rewrite every `dsh-team-home-*`/`dsh-team-work-*` volume. Before a test runs one, every such
- * container and volume must belong to an employee this run registered; otherwise it throws,
+ * rewrite every `dsh-team-home-*`/`dsh-team-work-*` volume and disconnect the stopped platform
+ * from employee bridges. Before a test runs one, every such resource must belong to an
+ * employee this run registered; otherwise it throws,
  * naming the first foreign one (a developer's `pnpm dev` platform, a leftover on a shared host).
  * Only listings; nothing is changed.
  */
@@ -207,6 +208,12 @@ export async function requireOwnEmployees(
     if (user !== undefined && !own.has(user))
       throw new Error(
         `Refusing to run a backup script: volume ${name} does not belong to this run`,
+      );
+  }
+  for (const name of (await read(['network', 'ls', '--format', '{{.Name}}'])).split('\n')) {
+    if (name.startsWith('dsh-team-net-') && !own.has(name.slice('dsh-team-net-'.length)))
+      throw new Error(
+        `Refusing to run a backup script: network ${name} does not belong to this run`,
       );
   }
 }

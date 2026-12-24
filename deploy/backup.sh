@@ -100,6 +100,7 @@ image_id() {
   hex "${1#sha256:}" 64 && [ "$1" = "sha256:${1#sha256:}" ]
 }
 
+platform_id=''
 # halted <name>: after a stop the fixed-name container is absent or not running. One still running
 # belongs to another compose project, which this directory's `compose stop` cannot reach.
 halted() {
@@ -107,11 +108,72 @@ halted() {
     if [ "$running" != false ]; then
       fail "$1 is still running after the stop: the compose project of this directory does not own it"
     fi
+    if [ "$1" = dsh-team-platform ]; then
+      # A foreign, already stopped platform also passes the running check. Bind the
+      # Compose service to the fixed name before stopping or removing any employee.
+      reason='cannot verify the stopped platform'
+      platform_id=$(compose ps --all --quiet platform 2> /dev/null) || fail "$reason"
+      hex "$platform_id" 64 || fail "$reason"
+      # shellcheck disable=SC2016 # Go template, expanded by Docker
+      attached=$(docker container inspect --format \
+        '{{println .Id .Name .State.Running .HostConfig.NetworkMode}}{{range $n, $e := .NetworkSettings.Networks}}{{println $n $e.NetworkID}}{{end}}' \
+        "$platform_id" 2> /dev/null) || fail "$reason"
+      case $attached in "$platform_id /dsh-team-platform false "*) ;; *) fail "$reason" ;; esac
+    fi
     return 0
   fi
   all=$(docker ps -a --format '{{.Names}}' 2> /dev/null) || fail "cannot inspect $1"
   if printf '%s\n' "$all" | grep -q -x -F -e "$1"; then fail "cannot inspect $1"; fi
 }
+
+# Docker Desktop can strand the published port when startup reconciliation drops a bridge
+# present at container start. Remove only this stopped platform's employee attachments now.
+# The scripts run independently, so an integration test checks both copies byte for byte.
+detach_employee_networks() (
+  [ -n "$platform_id" ] || return 0
+  mode=$1
+  set --
+  reason='cannot verify the stopped platform'
+  # Validate all attachments before the first disconnect. Stopped containers may retain
+  # the attachment by name alone. Always bind the mutation to the exact inspected IDs.
+  {
+    IFS=' ' read -r _ _ _ primary || fail "$reason"
+    [ -n "$primary" ] || fail "$reason"
+    while IFS=' ' read -r net expected; do
+      case $net in "$primary") continue ;; dsh-team-net-*) ;; *) continue ;; esac
+      user=${net#dsh-team-net-}
+      invalid="invalid employee network: $net"
+      case $user in *[!a-z0-9]*) fail "$invalid" ;; esac
+      [ "${#user}" -eq 12 ] || fail "$invalid"
+      bridge=$(docker network inspect --format \
+        '{{.Id}} {{.Name}} {{.Driver}} {{.Internal}} {{.EnableIPv6}} {{len .IPAM.Config}} {{range .IPAM.Config}}{{.Subnet}} {{end}}{{printf "%q" (index .Labels "dsh-team.user")}}{{if index .Labels "com.docker.compose.network"}} compose{{end}}{{range .Containers}}{{if ne .Name "dsh-team-documentserver-net"}} {{.Name}}{{end}}{{end}}' \
+        "$net" < /dev/null 2> /dev/null) || fail "cannot inspect $net"
+      id=${bridge%% *}
+      hex "$id" 64 || fail "$invalid"
+      [ -z "$expected" ] || [ "$id" = "$expected" ] || fail "$invalid"
+      [ "$id" != "$primary" ] || continue
+      prefix="$id $net bridge false false 1 "
+      subnet=${bridge#"$prefix"}
+      subnet=${subnet%% *}
+      case $subnet in *.*.*.*/28) ;; *) fail "$invalid" ;; esac
+      safe="$prefix$subnet \"$user\""
+      # A failed stop can leave a live employee. Keep that attachment for the survivor.
+      if [ "$mode" = partial ] && [ "$bridge" = "$safe dsh-team-u-$user" ]; then continue; fi
+      [ "$bridge" = "$safe" ] || fail "$invalid"
+      set -- "$@" "$net" "$id"
+    done
+  } << EOF
+$attached
+EOF
+  while [ "$#" -gt 0 ]; do
+    running=$(docker container inspect --format '{{.Name}} {{.State.Running}}' "$platform_id" 2> /dev/null) ||
+      fail "$reason"
+    [ "$running" = '/dsh-team-platform false' ] || fail "$reason"
+    docker network disconnect "$2" "$platform_id" > /dev/null 2>&1 || fail "cannot disconnect $1"
+    shift 2
+  done
+)
+
 # inside <dir>: the backup directory lies in <dir> as recorded or, when <dir> exists, as resolved
 # (the backup directory is already resolved; a link in <dir>'s path would hide it otherwise). A
 # <dir> that is not itself a link is resolved through its parent, which needs search permission
@@ -164,12 +226,16 @@ deployment=$(pwd -P) || fail 'cannot resolve the deployment directory'
 target=${dir%/}/$name
 work=''
 stopped=false
+detach_pending=false
 # From the first stop on, every failure and HUP, INT or TERM removes .work and restarts what the
 # script stopped; the employee instances stay stopped.
 finish() {
   status=$?
   if [ "$status" -ne 0 ]; then
     [ -z "$work" ] || rm -rf "$work" || :
+    # Even an interrupted or partial stop can leave employee networks to retire on startup.
+    # A failed detach reports its own cause and must not prevent the restart attempt.
+    if $detach_pending; then detach_employee_networks partial || :; fi
     if $stopped; then compose up -d > /dev/null || printf 'backup: cannot restart the services\n' >&2; fi
   fi
   exit "$status"
@@ -278,6 +344,7 @@ work=$target.work
 stopped=true
 compose stop --timeout 30 platform > /dev/null || fail 'cannot stop the platform'
 halted dsh-team-platform
+detach_pending=true
 # Only the platform creates employee containers and volumes: listed once it has stopped.
 names=$(docker ps --filter label=dsh-team.user --format '{{.Names}}' 2> /dev/null) ||
   fail 'cannot list the employee containers'
@@ -303,6 +370,8 @@ EOF
 if [ "$#" -gt 0 ]; then
   docker stop --time 30 "$@" > /dev/null || fail 'cannot stop the employee containers'
 fi
+detach_pending=false
+detach_employee_networks stopped
 compose stop --timeout 30 documentserver > /dev/null || fail 'cannot stop the Document Server'
 halted dsh-team-documentserver
 time=$(date -u +%Y-%m-%dT%H:%M:%SZ) || fail 'cannot read the time'

@@ -38,7 +38,22 @@ interface Container {
   user?: string;
   running?: boolean;
 }
+interface Bridge {
+  name: string;
+  id: string;
+  /** Docker may clear the network ID in a stopped container's attachment. */
+  attachedId?: string;
+  user: string;
+  driver?: string;
+  subnet?: string;
+  compose?: boolean;
+  peer?: string;
+}
 export interface World {
+  platformBridges: Bridge[];
+  primary: string;
+  composePlatform: string;
+  platformRestarted: boolean;
   containers: Record<string, Container>;
   /** By tag and by ID: the image ID and the paths its config declares as volumes. */
   images: Record<string, { id: string; volumes: string[] }>;
@@ -82,6 +97,20 @@ export const MOUNTS_FORMAT =
   '{{range .Mounts}}{{if eq .Type "volume"}}{{println .Name .Destination}}{{end}}{{end}}';
 export const VOLUMES_FORMAT = '{{range $path, $v := .Config.Volumes}}{{println $path}}{{end}}';
 export const LABEL_FORMAT = '{{index .Labels "dsh-team.user"}}';
+export const PLATFORM_ID = sha256('platform container');
+const ATTACHMENTS =
+  '{{println .Id .Name .State.Running .HostConfig.NetworkMode}}{{range $n, $e := .NetworkSettings.Networks}}{{println $n $e.NetworkID}}{{end}}';
+export const BRIDGE =
+  '{{.Id}} {{.Name}} {{.Driver}} {{.Internal}} {{.EnableIPv6}} {{len .IPAM.Config}} {{range .IPAM.Config}}{{.Subnet}} {{end}}{{printf "%q" (index .Labels "dsh-team.user")}}{{if index .Labels "com.docker.compose.network"}} compose{{end}}{{range .Containers}}{{if ne .Name "dsh-team-documentserver-net"}} {{.Name}}{{end}}{{end}}';
+export const employeeBridge = (user: string): Bridge => ({
+  name: `dsh-team-net-${user}`,
+  id: sha256(`bridge ${user}`),
+  user,
+});
+export const PLATFORM_READS = [
+  'compose --project-directory . --env-file .env ps --all --quiet platform',
+  `container inspect --format ${ATTACHMENTS} ${PLATFORM_ID}`,
+];
 
 const repo = (path: string) => fileURLToPath(new URL(`../../${path}`, import.meta.url));
 export const SCRIPTS = { backup: repo('deploy/backup.sh'), restore: repo('deploy/restore.sh') };
@@ -171,6 +200,14 @@ done < "$S/fail"
 case $1 in
   container)
     [ "$2 $3" = 'inspect --format' ] || unknown
+    if [ "$5" = '${PLATFORM_ID}' ]; then
+      case $4 in
+        '${ATTACHMENTS}') cat "$S/attachments" ;;
+        '{{.Name}} {{.State.Running}}') cat "$S/restarted" ;;
+        *) unknown ;;
+      esac
+      exit 0
+    fi
     d=$S/c.$5
     [ -d "$d" ] || exit 1
     case $4 in
@@ -190,6 +227,12 @@ ${ENV_KEYS.map((key) => `      '${ENV_FORMAT(key)}') grep '^${key}=' "$d/env" ||
       '${VOLUMES_FORMAT}') awk -F '\\t' -v k="$id" '$1 == k { print $2 }' "$S/image-volumes" ;;
       *) unknown ;;
     esac ;;
+  network)
+    if [ "$2" = inspect ] && [ "$3" = --format ] && [ "$4" = '${BRIDGE}' ]; then
+      field bridges "$5" || exit 1
+    elif [ "$2" != disconnect ]; then
+      unknown
+    fi ;;
   volume)
     if [ "$*" = 'volume ls --format {{.Name}}' ]; then
       cut -f 1 "$S/volumes"
@@ -210,6 +253,7 @@ ${ENV_KEYS.map((key) => `      '${ENV_FORMAT(key)}') grep '^${key}=' "$d/env" ||
     [ "$2 $3 $4 $5" = '--project-directory . --env-file .env' ] || unknown
     shift 5
     case "$*" in
+      'ps --all --quiet platform') cat "$S/compose-platform" ;;
       'exec -T platform node platform/dist/cli.js --help') cat "$S/help.out"; exit "$(cat "$S/help.status")" ;;
       'exec -T platform node platform/dist/cli.js busy') cat "$S/busy.out"; exit "$(cat "$S/busy.status")" ;;
       'exec -T platform node -e '*) [ "$#" -eq 6 ] || unknown; exit "$(cat "$S/health")" ;;
@@ -254,6 +298,22 @@ function writeWorld(state: string, world: World) {
     );
   }
   const labelled = Object.entries(world.containers).filter(([, c]) => c.user !== undefined);
+  file('compose-platform', [world.composePlatform]);
+  file('restarted', [`/dsh-team-platform ${String(world.platformRestarted)}`]);
+  file('attachments', [
+    `${PLATFORM_ID} /dsh-team-platform false ${world.primary}`,
+    `${world.primary} ${sha256('primary')}`,
+    ...world.platformBridges.map((b) => `${b.name} ${b.attachedId ?? b.id}`),
+  ]);
+  file(
+    'bridges',
+    world.platformBridges.map(
+      (b) =>
+        `${b.name}\t${b.id} ${b.name} ${b.driver ?? 'bridge'} false false 1 ${b.subnet ?? '172.30.0.0/28'} "${b.user}"` +
+        (b.compose ? ' compose' : '') +
+        (b.peer ? ` ${b.peer}` : ''),
+    ),
+  );
   file(
     'containers',
     labelled.map(([name, c]) => `${name}\t${c.running ? '1' : '0'}`),
@@ -311,6 +371,10 @@ export const BACKUP_COMPOSE = 'services: {}\n';
 
 function defaultWorld(data: string, managed: string): World {
   return {
+    primary: 'project_default',
+    composePlatform: PLATFORM_ID,
+    platformRestarted: false,
+    platformBridges: [],
     containers: {
       'dsh-team-platform': {
         image: IDS.platform,
@@ -460,7 +524,15 @@ export function shown(script: keyof typeof SCRIPTS, call: Call): string {
     .map((arg) => short(arg).replace(/^dsh-team-backup-\d+-/, 'dsh-team-backup-<pid>-'))
     .join(' ');
 }
-const READS = ['container inspect ', 'image inspect ', 'volume inspect ', 'volume ls ', 'ps '];
+const READS = [
+  'container inspect ',
+  'image inspect ',
+  'volume inspect ',
+  'volume ls ',
+  'ps ',
+  'network inspect ',
+  'compose --project-directory . --env-file .env ps ',
+];
 const EXEC = 'compose --project-directory . --env-file .env exec ';
 /** Every call but inspections, listings and `compose exec` (help, busy, health). */
 export const writes = (calls: Call[]) =>
