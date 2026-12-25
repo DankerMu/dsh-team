@@ -9,6 +9,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { DockerCommandResult } from './docker-command.ts';
@@ -58,7 +59,9 @@ afterEach(() => {
 });
 
 /** A staging root with one package, a fake Docker daemon and a call-recording process boundary. */
-function world(options: { uid?: number; composeVersion?: string; freeKib?: number } = {}) {
+function world(
+  options: { uid?: number; composeVersion?: string; freeKib?: number; realScripts?: boolean } = {},
+) {
   const root = mkdtempSync(join(tmpdir(), 'dsh-team-offline-fixture-'));
   roots.push(root);
   const pkg = join(root, 'packages', SHA12);
@@ -204,6 +207,11 @@ function world(options: { uid?: number; composeVersion?: string; freeKib?: numbe
   const boundary: Partial<OfflineBoundary> = {
     docker,
     run,
+    ...(options.realScripts
+      ? {}
+      : {
+          execute: (...args: Parameters<typeof run>) => Promise.resolve(run(...args)),
+        }),
     environment: { DSH_TEAM_OFFLINE_PACKAGES: join(root, 'packages.json') },
     lock: () => {
       lockState.taken += 1;
@@ -679,4 +687,153 @@ describe('the documented commands', () => {
     ]);
     expect(() => documentedArgv(ADMIN_COMMAND)).toThrow('unresolved placeholder <email>');
   });
+});
+
+describe('offline script lifetime', () => {
+  it.each(['install', 'start', 'reinstall'])(
+    'aborts %s on a settled command failure without exposing its output',
+    async (stage) => {
+      const w = world();
+      const phases = ['install', 'start', 'reinstall'];
+      const executed: string[] = [];
+      const host = await admitOfflineHost({
+        ...w.boundary,
+        execute: (file, args, options) => {
+          const current = phases[executed.length];
+          executed.push(file);
+          if (current === stage)
+            return Promise.resolve({ status: 1, stdout: 'private', stderr: 'private' });
+          return Promise.resolve(w.boundary.run?.(file, args, options) ?? ok());
+        },
+      });
+      await host.registerPackageImages(w.pkg);
+
+      const exercise = async () => {
+        await host.install(w.pkg);
+        await host.reinstall(w.pkg);
+      };
+
+      const command = stage === 'start' ? 'start' : 'install';
+      await expect(exercise()).rejects.toThrow(new Error(`offline ${command} failed (exit 1)`));
+      expect(executed).toEqual(['sh', 'docker', 'sh'].slice(0, phases.indexOf(stage) + 1));
+      await host.cleanup();
+      expect(w.lockState.released).toBe(1);
+    },
+  );
+
+  it('waits for settlement before removing the deployment and releasing its lock', async () => {
+    const w = world();
+    const done = Promise.withResolvers<DockerCommandResult>();
+    const host = await admitOfflineHost({
+      ...w.boundary,
+      execute: (file, args, options) =>
+        file === 'maintenance'
+          ? done.promise
+          : Promise.resolve(w.boundary.run?.(file, args, options) ?? ok()),
+    });
+    await host.registerPackageImages(w.pkg);
+    const deployment = await host.install(w.pkg);
+    const run = host.run('maintenance', [], { cwd: w.root, timeout: 1_000 });
+
+    const cleanup = host.cleanup(() => {
+      w.calls.push('scratch');
+    });
+    await delay(50);
+    const before = { exists: existsSync(deployment.directory), released: w.lockState.released };
+    done.resolve(ok());
+    await Promise.all([run, cleanup]);
+
+    expect(before).toEqual({ exists: true, released: 0 });
+    expect(w.lockState.released).toBe(1);
+    expect(w.calls.slice(-2)).toEqual(['scratch', 'release']);
+    expect(existsSync(deployment.directory)).toBe(false);
+    await expect(host.run('after-release', [], { cwd: w.root, timeout: 500 })).rejects.toThrow(
+      'offline commands closed',
+    );
+  });
+
+  it('blocks further work and retains the lock, deployment and journal on unknown settlement', async () => {
+    const w = world();
+    const host = await admitOfflineHost({
+      ...w.boundary,
+      execute: (file, args, options) =>
+        file === 'maintenance'
+          ? Promise.reject(new Error('private'))
+          : Promise.resolve(w.boundary.run?.(file, args, options) ?? ok()),
+    });
+    await host.registerPackageImages(w.pkg);
+    const deployment = await host.install(w.pkg);
+    const opts = { cwd: w.root, timeout: 1_000 };
+
+    try {
+      await expect(host.run('maintenance', [], opts)).rejects.toThrow('group unsettled');
+      await expect(host.run('next', [], opts)).rejects.toThrow('group unsettled');
+      await expect(host.reinstall(w.pkg)).rejects.toThrow('group unsettled');
+      await expect(
+        host.cleanup(() => {
+          w.calls.push('scratch');
+        }),
+      ).rejects.toThrow('group unsettled');
+
+      expect(existsSync(deployment.directory)).toBe(true);
+      expect(existsSync(w.journal)).toBe(true);
+      expect(w.calls).not.toContain('scratch');
+      expect(w.lockState.released).toBe(0);
+    } finally {
+      // This boundary used a fake lock and no operating-system child.
+      rmSync(host.environment.DOCKER_CONFIG ?? '', { recursive: true, force: true });
+    }
+  });
+
+  it.each(['timeout', 'leftover'])(
+    'reaps a nested writer on %s before releasing the lock',
+    async (kind) => {
+      const w = world({ realScripts: true });
+      const host = await admitOfflineHost(w.boundary);
+      const finish = kind === 'timeout' ? 'wait' : 'while [ ! -s ready ]; do sleep 0.01; done';
+      const script = `sh -c 'sh -c "echo ready >ready; sleep 1; echo late >late" & wait' </dev/null >/dev/null 2>&1 & ${finish}`;
+      const options = { cwd: w.root, timeout: kind === 'timeout' ? 400 : 4_000 };
+
+      const answer = await host.run('/bin/sh', ['-c', script], options);
+      await host.cleanup();
+      await delay(1_100);
+
+      expect(existsSync(join(w.root, 'ready'))).toBe(true);
+      expect(existsSync(join(w.root, 'late'))).toBe(false);
+      expect(answer.error?.message).toMatch(/timeout|descendant/);
+      expect(w.lockState.released).toBe(1);
+    },
+    15_000,
+  );
+
+  it('keeps normal and refused statuses and excludes caller variables', async () => {
+    const w = world({ realScripts: true });
+    const host = await admitOfflineHost(w.boundary);
+    const run = (body: string) =>
+      host.run('/bin/sh', ['-c', body], { cwd: w.root, timeout: 5_000 });
+
+    const ok = await run('test -n "$DOCKER_CONFIG" && test -z "${HOME-}" && printf done');
+    const refused = await run('echo refused >&2; exit 1');
+    await host.cleanup();
+
+    expect(ok).toMatchObject({ status: 0, stdout: 'done', stderr: '' });
+    expect(refused).toMatchObject({ status: 1, stderr: 'refused\n' });
+    expect(w.lockState.released).toBe(1);
+  }, 15_000);
+
+  it('bounds output and never echoes overflow or spawn diagnostics', async () => {
+    const w = world({ realScripts: true });
+    const host = await admitOfflineHost(w.boundary);
+    const options = { cwd: w.root, timeout: 5_000 };
+    const args = ['-c', 'printf private >&2; head -c 17000000 /dev/zero'];
+
+    const overflow = await host.run('/bin/sh', args, options);
+    const spawn = await host.run('/missing-private-file', [], options);
+    await host.cleanup();
+
+    expect(overflow).toMatchObject({ status: null, stdout: '', stderr: '' });
+    expect(overflow.error?.message).toMatch(/output limit/);
+    expect(spawn.error?.message).toBe('offline process launch failed');
+    expect(w.lockState.released).toBe(1);
+  }, 15_000);
 });

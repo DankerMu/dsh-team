@@ -1,3 +1,6 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   assertBackup,
@@ -5,6 +8,8 @@ import {
   assertRelease,
   assertScript,
   assertUpgradePair,
+  composeVersions,
+  matchesVersion,
   type Release,
 } from './upgrade-drill-fixture.ts';
 import type { PackageImage } from './offline-deployment-fixture.ts';
@@ -32,6 +37,34 @@ const deployed = {
   local: undefined,
 };
 const local = { ...deployed, platformTag: undefined, local: platform };
+
+it('distinguishes a restored checkout from an unchanged new Compose file even for identical packages', () => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-team-drill-compose-'));
+  const path = join(root, 'compose.yml');
+  const packaged = Buffer.from('services: {}\n');
+  try {
+    writeFileSync(path, packaged);
+    expect(() => {
+      composeVersions(path, packaged, Buffer.from('not the deployed version'));
+    }).toThrow('wrong initial Compose');
+    expect(readFileSync(path)).toEqual(packaged);
+    const versions = composeVersions(path, packaged, packaged);
+    const marked = readFileSync(path);
+
+    expect(marked.toString()).toMatch(/^services: \{\}\n\n# [^\n]+\n$/);
+    expect(packaged.toString()).toBe('services: {}\n');
+    expect(matchesVersion(versions, 'old', marked)).toBe(true);
+    expect(matchesVersion(versions, 'old', packaged)).toBe(false);
+    expect(matchesVersion(versions, 'new', marked)).toBe(false);
+    expect(matchesVersion(versions, 'new', packaged)).toBe(true);
+    expect(() => {
+      composeVersions(path, marked);
+    }).toThrow('indistinguishable Compose');
+    expect(readFileSync(path)).toEqual(marked);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 describe('release identity', () => {
   it('requires distinct releases with the same pinned Document Server member', () => {

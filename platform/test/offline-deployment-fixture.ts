@@ -34,6 +34,11 @@ import { createDockerCommands, DOCKER_CLI_PATH, isAbsentResource } from './docke
 import type { DockerCommand, DockerCommandResult } from './docker-command.ts';
 import { DOCUMENT_SERVER, DOCUMENT_SERVER_NET } from './document-server-net-fixture.ts';
 import { unusedPort } from './gateway-http-fixture.ts';
+import {
+  offlineCommand,
+  serializedCommands,
+  type OfflineCommand,
+} from './offline-command-fixture.ts';
 import { createResourceRegistration } from './user-image-fixture.ts';
 
 const repositoryRoot = fileURLToPath(new URL('../../', import.meta.url));
@@ -94,6 +99,7 @@ type ProcessRun = (
 ) => DockerCommandResult;
 export interface OfflineBoundary {
   readonly docker: DockerCommand | undefined;
+  readonly execute: OfflineCommand;
   readonly run: ProcessRun;
   readonly environment: NodeJS.ProcessEnv;
   readonly lock: () => Promise<() => Promise<void>>;
@@ -107,7 +113,7 @@ export interface OfflineBoundary {
 export interface OfflineHost {
   readonly packages: { readonly root: string; readonly new: string; readonly old: string | null };
   readonly command: DockerCommand;
-  readonly run: ProcessRun;
+  readonly run: OfflineCommand;
   /** The Docker CLI environment for the caller's own (streaming) docker processes. */
   readonly environment: Readonly<Record<string, string>>;
   readonly executed: readonly ExecutedCommand[];
@@ -132,7 +138,7 @@ export interface OfflineHost {
   ) => void;
   /** compose ps, both log tails, free -m and df, with the JWT and `secrets` redacted. */
   readonly diagnostics: (secrets: readonly string[]) => string;
-  readonly cleanup: () => Promise<void>;
+  readonly cleanup: (privateFiles?: () => void) => Promise<void>;
 }
 
 /** A documented command's argv: split at spaces, each `<placeholder>` token replaced. */
@@ -231,7 +237,8 @@ function completeEnvironment(text: string, values: Readonly<Record<string, strin
   return lines.join('\n');
 }
 
-function liveRun(environment: Readonly<Record<string, string>>): ProcessRun {
+/** Read-only probes (df, free, tar metadata, Compose help and ps). */
+function readOnlyRun(environment: Readonly<Record<string, string>>): ProcessRun {
   return (file, args, { cwd, timeout }) =>
     spawnSync(file, args, {
       cwd,
@@ -243,7 +250,7 @@ function liveRun(environment: Readonly<Record<string, string>>): ProcessRun {
     });
 }
 
-const LIVE: Omit<OfflineBoundary, 'run'> = {
+const LIVE: Omit<OfflineBoundary, 'run' | 'execute'> = {
   docker: undefined,
   environment: process.env,
   lock: () => acquireDeploymentLock(),
@@ -270,7 +277,13 @@ export async function admitOfflineHost(
   const config = mkdtempSync(join(tmpdir(), 'dsh-team-offline-docker-'));
   const environment = { PATH: DOCKER_CLI_PATH, DOCKER_CONFIG: config, ...dockerProxyEnvironment() };
   const docker = createDockerCommands(repositoryRoot, config, false, boundary.docker);
-  const settings: OfflineBoundary = { ...LIVE, run: liveRun(environment), ...boundary };
+  const commands = serializedCommands(boundary.execute ?? offlineCommand(environment));
+  const settings: OfflineBoundary = {
+    ...LIVE,
+    run: readOnlyRun(environment),
+    ...boundary,
+    execute: commands.run,
+  };
   let release: (() => Promise<void>) | undefined;
   let dataRoot: string;
   try {
@@ -281,7 +294,16 @@ export async function admitOfflineHost(
     rmSync(config, { recursive: true, force: true });
     throw error;
   }
-  return openHost({ packages, config, dataRoot, environment, docker, settings, release });
+  return openHost({
+    packages,
+    config,
+    dataRoot,
+    environment,
+    docker,
+    settings,
+    release,
+    settled: commands.settled,
+  });
 }
 
 /** The fixed names, Compose and the data root's free space; returns that data root. */
@@ -309,6 +331,7 @@ function admitHost(command: DockerCommand, run: ProcessRun, root: string): strin
 }
 
 interface HostState {
+  readonly settled: (close?: boolean) => Promise<void>;
   readonly packages: OfflineHost['packages'];
   readonly config: string;
   readonly dataRoot: string;
@@ -347,7 +370,7 @@ function openHost(state: HostState): OfflineHost {
   return {
     packages,
     command,
-    run: settings.run,
+    run: settings.execute,
     environment: state.environment,
     executed,
     registerResourceAsync: registration.registerResourceAsync,
@@ -361,6 +384,7 @@ function openHost(state: HostState): OfflineHost {
       return images;
     },
     install: async (pkg, mode) => {
+      await state.settled();
       const images = registered.get(pkg);
       if (images === undefined) throw new Error('register the package images before installing it');
       if (installed.project !== undefined)
@@ -375,6 +399,7 @@ function openHost(state: HostState): OfflineHost {
       return installed.deployment;
     },
     reinstall: async (pkg) => {
+      await state.settled();
       if (!registered.has(pkg)) throw new Error('register the package images before installing it');
       const deployment = installed.deployment;
       if (!deployment) throw new Error('nothing installed to retire');
@@ -386,7 +411,7 @@ function openHost(state: HostState): OfflineHost {
       const { directory } = deployment;
       rmSync(directory, { recursive: true });
       mkdirSync(directory, { mode: 0o700 });
-      installInto(settings, documented, pkg, directory);
+      await installInto(settings, documented, pkg, directory);
     },
     compose,
     createAdministrator: (target, email, password) => {
@@ -403,7 +428,7 @@ function openHost(state: HostState): OfflineHost {
       const read = { command, run: settings.run, compose, state, deployment: installed.deployment };
       return diagnose(read, [secrets.jwt, ...extra]);
     },
-    cleanup: () => retire(state, installed, targets, runId),
+    cleanup: (privateFiles) => retire(state, installed, targets, runId, privateFiles),
   };
 }
 
@@ -472,13 +497,9 @@ async function installPackage(
   installed.directory = directory;
   const [dataDir, managedDir] = [join(directory, 'data'), join(directory, 'managed')];
   for (const path of [dataDir, managedDir]) mkdirSync(path, { mode: 0o700 });
-  const required = (argv: string[], cwd: string, timeout: number) => {
-    const [file = '', ...args] = argv;
-    output(settings.run(file, args, { cwd, timeout }), argv);
-  };
   let since = performance.now();
   const elapsed = () => Math.round(performance.now() - since);
-  installInto(settings, documented, pkg, directory);
+  await installInto(settings, documented, pkg, directory);
   const install = elapsed();
   const values = environmentValues(context, directory, await settings.port());
   const env = join(directory, '.env');
@@ -486,7 +507,7 @@ async function installPackage(
   chmodSync(env, 0o600);
   if (mode === 'stage2') prepareCheckout(context, directory);
   since = performance.now();
-  required(documented(START_COMMAND, {}, directory), directory, COMPOSE_UP_MS);
+  await required(settings, documented(START_COMMAND, {}, directory), directory, COMPOSE_UP_MS);
   const up = elapsed();
   await documentServerHealthy(context.command, settings.pollMs, since);
   const documentServer = elapsed();
@@ -504,8 +525,16 @@ function installInto(
   directory: string,
 ) {
   const argv = documented(INSTALL_COMMAND, { '<部署目录>': directory }, pkg);
+  return required(settings, argv, pkg, INSTALL_MS);
+}
+
+async function required(settings: OfflineBoundary, argv: string[], cwd: string, timeout: number) {
   const [file = '', ...args] = argv;
-  output(settings.run(file, args, { cwd: pkg, timeout: INSTALL_MS }), argv);
+  const result = await settings.execute(file, args, { cwd, timeout });
+  if (result.error || result.status !== 0 || result.signal)
+    throw new Error(
+      `offline ${file === 'sh' ? 'install' : 'start'} failed (exit ${String(result.status)})`,
+    );
 }
 
 /** Change only the two deployment inputs that distinguish a checkout. The executable in the
@@ -643,7 +672,9 @@ async function retire(
   installed: Installed,
   targets: readonly CleanupTarget[],
   runId: string,
+  privateFiles?: () => void,
 ): Promise<void> {
+  await state.settled(true);
   const failures = await retireDeployment(state, installed, targets, runId);
   const attempt = collectFailures(failures);
   for (const path of [installed.directory, state.config])
@@ -651,6 +682,7 @@ async function retire(
       await attempt(() => {
         rmSync(path, { recursive: true, force: true });
       });
+  if (privateFiles) await attempt(privateFiles);
   await attempt(state.release);
   if (failures.length > 0)
     throw new AggregateError(

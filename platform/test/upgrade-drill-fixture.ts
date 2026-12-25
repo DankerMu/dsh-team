@@ -1,6 +1,7 @@
 // Independent observations for the two-package lane. Only fixed messages leave these checks:
 // neither an assertion diff of a Session list nor deployment environment values belong in CI.
 import { isDeepStrictEqual } from 'node:util';
+import { appendFileSync, readFileSync } from 'node:fs';
 import { DS_PATHS } from './deploy-backup-fixture.ts';
 import { record } from './docker-cleanup.ts';
 import type { DockerCommandResult } from './docker-command.ts';
@@ -12,6 +13,25 @@ const EARLY = '忙碌状态未知（平台早于忙碌检查）';
 
 /** Only closed diagnoses from these checks can appear in the offline report. */
 export class DrillFailure extends Error {}
+
+/** Both packages can ship identical Compose bytes. Only the invocation's private, installed
+ * old copy gets a YAML comment. Never change the checkout model, either package or a backup. */
+export function composeVersions(path: string, fresh: Buffer, installedPackage?: Buffer) {
+  if (installedPackage) {
+    if (!readFileSync(path).equals(installedPackage))
+      throw new DrillFailure('wrong initial Compose');
+    appendFileSync(path, '\n# Pre-upgrade offline deployment\n');
+  }
+  const original = readFileSync(path);
+  if (original.equals(fresh)) throw new DrillFailure('indistinguishable Compose snapshots');
+  return { old: original, new: fresh };
+}
+
+export const matchesVersion = (
+  snapshots: ReturnType<typeof composeVersions>,
+  version: 'old' | 'new',
+  actual: Buffer,
+) => snapshots[version].equals(actual);
 
 /** The drill has no authority to retag different third-party images on the shared host.
  * A pair from the same pinned amd64 member changes only project-owned images. */

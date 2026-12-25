@@ -21,6 +21,7 @@ import { pollHealth } from './deployment-compose-fixture.ts';
 import { record } from './docker-cleanup.ts';
 import { isAbsentResource } from './docker-command.ts';
 import { DOCUMENT_SERVER, DOCUMENT_SERVER_NET } from './document-server-net-fixture.ts';
+import { UnsettledOfflineCommand } from './offline-command-fixture.ts';
 import {
   STAGE2_PLATFORM,
   admitOfflineHost,
@@ -43,6 +44,8 @@ import {
   assertRelease,
   assertScript,
   assertUpgradePair,
+  composeVersions,
+  matchesVersion,
   DrillFailure,
 } from './upgrade-drill-fixture.ts';
 import type { DrillData } from './upgrade-drill-fixture.ts';
@@ -62,6 +65,7 @@ interface Context {
   readonly deployment: OfflineDeployment;
   readonly fresh: readonly PackageImage[];
   readonly scratch: string;
+  readonly snapshots: ReturnType<typeof composeVersions>;
 }
 interface Employee {
   readonly id: string;
@@ -75,7 +79,10 @@ function check(value: boolean, message: string): asserts value {
 
 // Docker errors can include arguments, and assertions/logins can include raw response bodies.
 function diagnosed(stage: string, error: unknown) {
-  const reason = error instanceof DrillFailure ? ': ' + error.message : '';
+  const reason =
+    error instanceof DrillFailure || error instanceof UnsettledOfflineCommand
+      ? ': ' + error.message
+      : '';
   return new Error(`upgrade drill failed at ${stage}${reason}`);
 }
 
@@ -131,13 +138,16 @@ function containers({ host, deployment }: Context, employee?: Employee) {
 async function release(ctx: Context, version: 'old' | 'new', checkout?: string) {
   const { host, deployment } = ctx;
   const images = version === 'old' ? deployment.images : ctx.fresh;
-  const pkg = version === 'old' ? deployment.package : host.packages.new;
   await pollHealth(fetch, deployment.base, 120_000);
   await documentServerHealthy(host.command, 5_000, performance.now());
   containers(ctx);
   const config = parseEnv(readFileSync(join(deployment.directory, '.env'), 'utf8'));
-  const compose = readFileSync(join(deployment.directory, COMPOSE), 'utf8');
-  const expected = readFileSync(join(pkg, COMPOSE), 'utf8');
+  const compose = readFileSync(join(deployment.directory, COMPOSE));
+  if (checkout === 'stage2')
+    check(
+      compose.toString().match(/^ {4}image: dsh-team-platform:local$/gm)?.length === 2,
+      'stage 2 Compose differs',
+    );
   const image = '{{if .State.Running}}{{.Image}}{{end}}';
   const platform = inspect(host, PLATFORM, image);
   assertRelease(
@@ -149,10 +159,7 @@ async function release(ctx: Context, version: 'old' | 'new', checkout?: string) 
       user: tagId(host, role(images, 'user').tag),
       platformTag: config.PLATFORM_IMAGE,
       userTag: config.PLATFORM_USER_IMAGE,
-      composeMatches:
-        checkout === 'stage2'
-          ? compose.match(/^ {4}image: dsh-team-platform:local$/gm)?.length === 2
-          : compose === expected,
+      composeMatches: matchesVersion(ctx.snapshots, version, compose),
       local: checkout ? tagId(host, STAGE2_PLATFORM) : undefined,
     },
     checkout,
@@ -188,7 +195,7 @@ async function maintenance(
   // A rollback can put us in a deployment predating restore.sh. Use the new package's script.
   const script =
     command === 'restore' ? join(host.packages.new, 'deploy/restore.sh') : `deploy/${command}.sh`;
-  const answer = host.run('sh', [script, ...args], { cwd, timeout: SCRIPT_MS });
+  const answer = await host.run('sh', [script, ...args], { cwd, timeout: SCRIPT_MS });
   assertScript(answer, refusal);
 }
 
@@ -428,16 +435,21 @@ async function drill(mode: 'stage2' | 'package') {
         help.status === 0 && help.stdout.includes('admin create') && !/\bbusy\b/.test(help.stdout),
         'expected historical CLI',
       );
-      return { host, deployment, fresh, scratch };
+      const snapshots = composeVersions(
+        join(deployment.directory, COMPOSE),
+        readFileSync(join(host.packages.new, COMPOSE)),
+        mode === 'package' ? readFileSync(join(old, COMPOSE)) : undefined,
+      );
+      return { host, deployment, fresh, scratch, snapshots };
     });
     if (mode === 'stage2') await stage2(ctx);
     else await packageRoundTrip(ctx);
   } finally {
-    try {
-      await step(`${mode}: cleanup`, () => host.cleanup());
-    } finally {
-      if (scratch) rmSync(scratch, { recursive: true, force: true });
-    }
+    await step(`${mode}: cleanup`, () =>
+      host.cleanup(() => {
+        if (scratch) rmSync(scratch, { recursive: true, force: true });
+      }),
+    );
   }
 }
 
