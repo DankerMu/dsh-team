@@ -1,9 +1,14 @@
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, realpath } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import { expect } from 'vitest';
-import { platformAccounts, runScript, stderrTail, step } from './backup-restore-fixture.ts';
+import {
+  platformAccounts,
+  runScript,
+  stderrTail,
+  step,
+  waitForBackupIdle,
+} from './backup-restore-fixture.ts';
 import type { ScriptResult, ScriptTarget } from './backup-restore-fixture.ts';
 import type { DockerOutput } from './deployment-compose-fixture.ts';
 import {
@@ -101,23 +106,6 @@ export function expectBackupRefused(refusal: BackupRefusal | undefined, emails: 
   expect(refusal?.backups, 'no backup directory after the refusal').toEqual([]);
 }
 
-// The settle bound of 31.1's editor lane (BUSY_SETTLE_MS in office-editor-stack-fixture.ts, whose
-// measured settle time is 4s).
-const IDLE_MS = 120_000;
-/** Polls `busy` every 5s until it exits 0 with no output: a just-closed editor and its keep-alive
- * would otherwise refuse the backup. A busy or unconfirmable answer exits nonzero and rejects. */
-async function idle(run: DockerOutput) {
-  const start = performance.now();
-  for (;;) {
-    const answer = await run(['exec', PLATFORM, 'node', 'platform/dist/cli.js', 'busy']).catch(
-      () => 'busy',
-    );
-    if (answer === '') return;
-    if (performance.now() - start > IDLE_MS) throw new Error('busy never reported nobody');
-    await delay(5_000);
-  }
-}
-
 /** The Document Server's container identity and its anonymous volumes' names. */
 async function documentServer(run: DockerOutput) {
   const format = '{{.Id}}{{range .Mounts}}{{if eq .Type "volume"}} {{.Name}}{{end}}{{end}}';
@@ -173,7 +161,7 @@ export async function forgottenRoundTrip(lane: RoundTripLane, kA: string): Promi
   expect(server.volumes.length, 'the Document Server anonymous volumes').toBe(3);
   const work = await workDigest(lane);
   step('stack: waiting for busy to report nobody');
-  await idle(lane.run);
+  await waitForBackupIdle(lane.run);
 
   const backup = await runScript(target, 'backup', [directory], nothing);
   expect(

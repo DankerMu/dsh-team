@@ -42,6 +42,10 @@ import {
 import {
   ADMIN_COMMAND,
   admitOfflineHost,
+  api,
+  login,
+  role,
+  running,
   documentedArgv,
   INSTALL_COMMAND,
   START_COMMAND,
@@ -134,7 +138,6 @@ const CAPTURE_SECONDS = 900;
 // stop, about 1,500 s, below the offline project's 1,800 s case bound.
 const UNREACHABLE_CAPTURE_SECONDS = 1800;
 const START_EVENT_MS = 60_000;
-const RUNNING_MS = 120_000;
 const PROOF_TURN_MS = 300_000;
 const UNREACHABLE_TURN_MS = 600_000;
 const EDITOR_MS = 120_000;
@@ -211,41 +214,6 @@ function installed() {
 
 const read = (host: OfflineHost, args: string[], timeout = 30_000) =>
   output(host.command(args, timeout), args).trim();
-const role = (images: readonly PackageImage[], name: PackageImage['role']) => {
-  const image = images.find((candidate) => candidate.role === name);
-  if (image === undefined) throw new Error(`images.json lacks ${name}`);
-  return image;
-};
-
-async function api(
-  base: string,
-  path: string,
-  init: { cookie?: string; method?: string; body?: unknown },
-) {
-  return fetch(`${base}${path}`, {
-    method: init.method ?? 'GET',
-    headers: {
-      origin: base,
-      ...(init.cookie === undefined ? {} : { cookie: init.cookie }),
-      ...(init.body === undefined ? {} : { 'content-type': 'application/json' }),
-    },
-    ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
-  });
-}
-
-/** A platform login's session cookie. */
-async function login(base: string, email: string, password: string): Promise<string> {
-  const response = await api(base, '/_platform/api/login', {
-    method: 'POST',
-    body: { email, password },
-  });
-  expect(response.status).toBe(200);
-  await response.arrayBuffer();
-  const cookie = response.headers.get('set-cookie')?.split(';')[0];
-  if (cookie === undefined) throw new Error('platform session missing');
-  return cookie;
-}
-
 /** PUT model-config with `apiKey`; the answer never echoes the key and reports one configured. */
 async function configureModel(base: string, cookie: string, baseURL: string, apiKey: string) {
   const configured = await api(base, '/_platform/api/admin/model-config', {
@@ -443,22 +411,6 @@ it('mounts exactly the package fonts read-only into the healthy Document Server'
     log('fonts', { files: container.size, source });
   });
 });
-
-/** Polls the employee's instance until running; a terminal error fails at once. */
-async function running(base: string, cookie: string): Promise<void> {
-  const started = performance.now();
-  for (;;) {
-    const response = await api(base, '/_platform/api/instance', { cookie });
-    const { status } = (await response.json()) as { status?: unknown }; // checked below
-    if (status === 'running') return;
-    if (status === 'error') throw new Error('employee instance ended in error');
-    if (performance.now() - started > RUNNING_MS)
-      throw new Error(
-        `employee instance not running within ${String(RUNNING_MS)} ms (${String(status)})`,
-      );
-    await delay(1_000);
-  }
-}
 
 /** Stops each capture still running after `primary`; a later stop error is attached to it. */
 async function stopAll(
