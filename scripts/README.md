@@ -173,6 +173,50 @@ Prerequisites: local Docker Buildx for linux/amd64, network access to pull the D
 - It writes `images.json` and `manifest.sha256` from the archives and files, sets the modes (directories and `deploy/*.sh` 0755, the rest 0644) and runs the package's own `deploy/import.sh --verify-only` before moving it into place.
 - The only local tags it removes are its own two package tags; it never creates, removes or retags a Document Server tag. Any failure after the claim removes the `.work` directory, and no package directory appears.
 
+## Capacity measurement and recovery
+
+Run from a trusted Linux deployment or a macOS development checkout during an exclusive maintenance window. Both require a local Docker Engine reachable at `/var/run/docker.sock`, a running Compose platform with its port published on loopback, a bundled Document Server, enabled Office integration and a working model with permission to write a small workspace file. Each admitted employee sends a **real, billable model prompt**. Obtain authorization for the load and check host headroom first. Keep the platform container, accounts and runtime settings stable until cleanup finishes. Never overlap runs, recovery, upgrades or administration.
+
+From the checkout, use the silent wrapper, including for recovery. Plain pnpm can echo arguments before the script rejects them. Enter the existing administrator email and password at the two hidden terminal prompts only. Each invocation logs in once.
+
+```sh
+mkdir -m 700 -p "$PWD/.run/capacity"
+pnpm --silent capacity --levels 1,2,3 --record "$PWD/.run/capacity/run.json"
+pnpm --silent capacity cleanup "$PWD/.run/capacity/run.json"
+```
+
+The last command is for recovery. Use a fresh filename for each measurement. Levels are strictly increasing positive integers, each giving the **total** number of new employees for that level. By default the configured ceiling stays unchanged. An optional trailing `--limit N` temporarily lowers it and must be recorded before the first update. Only use this on an isolated, idle deployment. Recovery restores that field only while the temporary value still matches and preserves other settings.
+
+The script checks the reachable levels before creating the record, changing settings or registering employees. The first level above the effective ceiling can request **one** extra employee to observe a real admission refusal. With a ceiling of 2, `1,2,3,4` stops at 3 and `1,2,4` is rejected before measurement. There is also a hard ceiling of **128 employees per level** on this tool. Each employee needs a concurrent start, a model request and an open collaboration session. This bound protects the driver and services from excessive allocations and request bursts even if the platform is configured for a much larger subnet pool.
+
+On an offline Linux host, run the packaged script from the deployment directory using the already loaded platform image. The same owner must retain the private directory on a persistent disk. The socket grants host control even with a read-only bind. Use host networking for loopback and mount host proc read-only.
+
+```sh
+mkdir -m 700 -p "$PWD/.run/capacity"
+run_capacity() {
+  docker run --rm -it --network host --user "$(id -u):$(id -g)" \
+    --group-add "$(stat -c %g /var/run/docker.sock)" \
+    -v /var/run/docker.sock:/var/run/docker.sock:ro -v /proc:/host/proc:ro \
+    -v "$PWD/scripts:/capacity:ro" -v "$PWD/.run/capacity:/records" \
+    "$(docker inspect --format '{{.Image}}' dsh-team-platform)" \
+    node /capacity/capacity.mjs "$@"
+}
+run_capacity --levels 1,2,3 --record /records/run.json
+run_capacity cleanup /records/run.json
+```
+
+The local Engine identifies the running platform and published port. HTTP goes directly to loopback with the canonical host and origin of the deployment. Environment proxies and redirects are disabled for these requests. Keep the 0600 record **and** its private integrity file `.capacity-owner` in the same operator-owned 0700 directory. Use canonical paths without links. Recovery requires the original container ID. Before registration the script syncs the unique email, creation intent (null ID) and limits. It syncs the returned ID before starting an instance. Credentials, session data and conversation content stay out of the record and output.
+
+The script emits one JSON result. For each level, `readyMs` summarizes observed times from start request to running. `peakTasks` counts overlapping DSH turn intervals, `completedTasks` requires a matching completed request and exact file bytes, and `onlineDocuments` counts concurrent DOCX sessions with Document Server confirmation of an online editor and a successful open. This measures the collaboration protocol without a browser. `running` counts the level's running instances at sampling. `limits` shows the runtime ceiling and per-instance CPU and memory.
+
+CPU utilization averages busy time across the host over each level. Memory and disk are sampled in bytes.
+
+- Linux reads the aggregate CPU counters (idle includes I/O wait) and `MemTotal - MemAvailable` from `/proc` on the host or `/host/proc` in the platform image. Missing host counters fail the measurement.
+- Native macOS uses `node:os` CPU times across all cores and `totalmem() - freemem()`. This describes the Mac itself. Docker Desktop's Linux virtual machine has separate limits and Linux estimates available memory differently. Use the deployment host for production sizing.
+- Disk figures describe the filesystem **holding the record**, using total minus free blocks. Place the directory on the Docker data filesystem to measure that disk.
+
+The first incomplete level stops escalation. `firstFull` identifies a full response and `recommendedLimit` is the largest fully verified level, or null with a reason if none passed. An interruption, incomplete measurement or cleanup failure exits nonzero with `complete: false`. SIGINT and SIGTERM let in-flight work settle before cleanup. After each level or during recovery, the script checks recorded identities, disables matching employees and verifies a terminal state. An instance in `error` also requires Docker to confirm that its exact container is absent. The script rechecks the disabled ID and email, runs the platform's `admin delete` with its own ownership and lifecycle checks, and verifies account and resource removal. Use `cleanup` after abrupt termination or a failed cleanup. Resolve `cleanup.pending` against the record by zero-based user index. Missing registration IDs, changed ownership or conflicting limits need operator investigation. Never delete by prefix or edit the record to force recovery.
+
 ## DSH browser runtime, images and verification-host prerequisites
 
 The DSH browser lane (`pnpm test:docker`, `pnpm test:model`, `pnpm probe:dsh-api`, `pnpm probe:first-run`) requires trusted Linux amd64, a nonroot driver and the local default Docker daemon with ordinary UID mapping and support for `com.docker.network.bridge.gateway_mode_ipv4=isolated`. Rootless/userns Docker, remote Docker contexts and unqualified Docker Desktop namespace/Unix-socket sharing are unsupported, not reasons to fall back. `CHROME_BIN` must select the executable inside the complete pinned CfT `chrome-headless-shell-linux64` distribution (version: `CHROME_VERSION` in `scripts/probe-browser-runtime.mjs`), not an arbitrary browser or PATH lookup. Root commands provision and qualify `images/browser-verification` once per invocation, outside navigation budgets, capture immutable image/Chrome identities, and provide Debian open-licensed CJK fonts without host font/library mounts or production-image changes.

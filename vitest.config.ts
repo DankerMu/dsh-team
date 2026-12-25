@@ -17,6 +17,7 @@ export default defineConfig({
             'platform/web/src/**/*.test.{ts,tsx}',
             'plugins/**/*.test.js',
             'images/dsh-user/*.test.mjs',
+            'scripts/capacity*.test.mjs',
           ],
         },
       },

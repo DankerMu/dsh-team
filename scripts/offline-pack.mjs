@@ -32,6 +32,7 @@ const FILES = [
   'deploy/upgrade.sh',
   'docs/DEPLOY.md',
   'docs/INSTALL.md',
+  'scripts/capacity.mjs',
 ];
 // The OCI index digest of onlyoffice/documentserver:9.4.0 on Docker Hub (baseline §4).
 const PIN = 'sha256:e3da62a847b9a5d51a11f73cfea1d9c13c3be3809614490d4edddcf01dcf919b';
