@@ -18,7 +18,6 @@ import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isDeepStrictEqual } from 'node:util';
 import { expect } from 'vitest';
 import { dockerProxyEnvironment } from '../../scripts/docker-proxy-environment.mjs';
 import { createAdministratorThroughTerminal } from './deployment-account-fixture.ts';
@@ -39,6 +38,7 @@ import {
   serializedCommands,
   type OfflineCommand,
 } from './offline-command-fixture.ts';
+import { OfflineVolumes } from './offline-volumes-fixture.ts';
 import { createResourceRegistration } from './user-image-fixture.ts';
 
 const repositoryRoot = fileURLToPath(new URL('../../', import.meta.url));
@@ -345,7 +345,7 @@ interface Installed {
   project?: string;
   directory?: string;
   deployment?: OfflineDeployment;
-  volumes?: string[];
+  volumes?: OfflineVolumes;
 }
 
 function openHost(state: HostState): OfflineHost {
@@ -370,7 +370,13 @@ function openHost(state: HostState): OfflineHost {
   return {
     packages,
     command,
-    run: settings.execute,
+    run: async (...args) => {
+      const answer = await settings.execute(...args);
+      // A successful upgrade/restore may have replaced the holder and the server.
+      // On failure the teardown captures any last generation before removing it.
+      if (answer.status === 0 && !answer.error && !answer.signal) installed.volumes?.observe();
+      return answer;
+    },
     environment: state.environment,
     executed,
     registerResourceAsync: registration.registerResourceAsync,
@@ -389,7 +395,6 @@ function openHost(state: HostState): OfflineHost {
       if (images === undefined) throw new Error('register the package images before installing it');
       if (installed.project !== undefined)
         throw new Error('this fixture installs one deployment per host');
-      if (mode === 'stage2' || pkg === packages.old) installed.volumes = volumeInventory(command);
       if (mode === 'stage2') {
         const sha = sourceSha(settings.run, pkg, role(images, 'platform'));
         await registration.registerResourceAsync('image', STAGE2_PLATFORM, { [SOURCE_LABEL]: sha });
@@ -407,7 +412,8 @@ function openHost(state: HostState): OfflineHost {
       // the same lock and ownership journal. Require install.sh to load both project images
       // again. The shared Document Server image is never a registered cleanup target.
       const failures = await retireDeployment(state, installed, targets, runId);
-      if (failures.length !== 0) throw new Error('deployment retirement failed');
+      if (failures.length !== 0) throw new AggregateError(failures, 'deployment retirement failed');
+      installed.volumes?.prepareReinstall();
       const { directory } = deployment;
       rmSync(directory, { recursive: true });
       mkdirSync(directory, { mode: 0o700 });
@@ -489,6 +495,8 @@ async function installPackage(
   const directory = join(packages.root, 'deployments', project);
   const network = `${project}_default`;
   const ownership = { [COMPOSE_PROJECT]: project };
+  if (mode === 'stage2' || pkg === packages.old)
+    installed.volumes = new OfflineVolumes(context.command, project);
   installed.project = project;
   for (const name of FIXED) await registration.registerResourceAsync('container', name, ownership);
   await registration.registerResourceAsync('network', network, ownership);
@@ -508,6 +516,7 @@ async function installPackage(
   if (mode === 'stage2') prepareCheckout(context, directory);
   since = performance.now();
   await required(settings, documented(START_COMMAND, {}, directory), directory, COMPOSE_UP_MS);
+  installed.volumes?.observe();
   const up = elapsed();
   await documentServerHealthy(context.command, settings.pollMs, since);
   const documentServer = elapsed();
@@ -619,11 +628,6 @@ function anonymousVolumes(command: DockerCommand): string[] {
   });
 }
 
-function volumeInventory(command: DockerCommand) {
-  const args = ['volume', 'ls', '-q'];
-  return output(command(args, 30_000), args).trim().split('\n').sort();
-}
-
 function collectFailures(failures: unknown[]) {
   return async (step: () => unknown) => {
     try {
@@ -649,20 +653,17 @@ async function retireDeployment(
   let volumes: string[] = [];
   const project = installed.project;
   if (project !== undefined) {
-    await attempt(() => (volumes = anonymousVolumes(command)));
+    if (!installed.volumes) await attempt(() => (volumes = anonymousVolumes(command)));
     const ownership = { [COMPOSE_PROJECT]: project };
     await attempt(() => drainDeploymentPlatform(commandAsync, runId, ownership));
   }
-  cleanupTargets(command, targets, runId, failures);
+  if (installed.volumes) installed.volumes.cleanup(targets, runId, failures);
+  else cleanupTargets(command, targets, runId, failures);
   for (const volume of volumes) {
     const result = command(['volume', 'inspect', volume], 30_000);
     if (!isAbsentResource(result, 'volume', volume))
       failures.push(new Error(`Document Server anonymous volume ${volume} remains after cleanup`));
   }
-  await attempt(() => {
-    if (installed.volumes && !isDeepStrictEqual(volumeInventory(command), installed.volumes))
-      throw new Error('volume inventory changed');
-  });
   return failures;
 }
 

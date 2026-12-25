@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { dockerProxyEnvironment } from '../../scripts/docker-proxy-environment.mjs';
 import { inspectAsync, record } from './container-start-docker-fixture.ts';
 import { waitForDeployment } from './deployment-account-fixture.ts';
-import { composeEnvironment } from './deployment-compose-fixture.ts';
+import { composeEnvironment, type DockerOutput } from './deployment-compose-fixture.ts';
 import type { Deployment } from './deployment-fixture.ts';
 import {
   bindDeploymentObservation,
@@ -37,6 +37,26 @@ const PROBE_MS = 2_000;
 // How long a gated call waits for the test before failing; the test answers within one inspect.
 const GATE_SECONDS = 120;
 const POLL_MS = 200;
+
+// Match 31.1's editor settle budget. An open editor, a busy instance and an unconfirmable
+// response must all prevent the unforced backup. Bound each CLI probe by the remaining time.
+const IDLE_MS = 120_000;
+export async function waitForBackupIdle(
+  run: DockerOutput,
+  { now = () => performance.now(), wait = (ms: number) => delay(ms) } = {},
+) {
+  const deadline = now() + IDLE_MS;
+  const args = ['exec', 'dsh-team-platform', 'node', 'platform/dist/cli.js', 'busy'];
+  for (;;) {
+    const left = deadline - now();
+    if (left < 1) break;
+    const answer = await run(args, Math.min(30_000, Math.floor(left))).catch(() => 'unknown');
+    if (answer === '' && now() <= deadline) return;
+    const remaining = deadline - now();
+    if (remaining > 0) await wait(Math.min(5_000, remaining));
+  }
+  throw new Error('busy never reported nobody');
+}
 
 /** The Docker CLI the managed commands run, by absolute path, first in their PATH order. */
 function realDocker(): string {

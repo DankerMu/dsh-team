@@ -22,6 +22,12 @@ import {
   START_COMMAND,
 } from './offline-deployment-fixture.ts';
 import type { OfflineBoundary } from './offline-deployment-fixture.ts';
+import {
+  createServer,
+  localVolume,
+  projectServer,
+  serverMounts,
+} from './offline-volume-inspect-fixture.ts';
 
 const REPOSITORY = fileURLToPath(new URL('../../', import.meta.url));
 const SHA12 = 'abc123def456';
@@ -113,11 +119,15 @@ function world(
             ? { Running: true, Status: 'running' }
             : { Running: false, Status: 'exited', ExitCode: 0, OOMKilled: false },
         };
+  let generation = 0;
   const inspect = (kind: string, args: readonly string[]): DockerCommandResult => {
     const reference = args.at(-1) ?? '';
     const entry = find(kind, reference);
     if (entry === undefined) return absent(kind, reference);
     const format = args[2] === '--format' ? (args[3] ?? '') : undefined;
+    if (format?.startsWith('[{{json .Id}}')) return ok(JSON.stringify(projectServer(entry)));
+    if (format === '{{json .}}')
+      return ok(JSON.stringify(localVolume(entry.name, entry.labels, generation)));
     if (format === '{{json .Mounts}}')
       return ok(JSON.stringify((entry.anonymous ?? []).map((Name) => ({ Type: 'volume', Name }))));
     const label = /index \.(?:Config\.)?Labels "([^"]+)"/.exec(format ?? '')?.[1];
@@ -133,6 +143,7 @@ function world(
     return ok();
   };
   const settle = (verb: string): DockerCommandResult => {
+    if (verb === 'ps') return ok();
     const platform = find('container', 'dsh-team-platform');
     if (platform) platform.running = false;
     return ok(verb === 'wait' ? '0\n' : '');
@@ -157,9 +168,10 @@ function world(
     if (first === 'info') return ok('/var/lib/docker\n');
     if (args.join(' ') === `image tag ${TAGS.platform} dsh-team-platform:local`) return tagLocal();
     if (args.join(' ') === 'volume ls -q') return inventory();
+
     if (first === 'inspect') return ok('healthy\n');
     if (first === 'logs') return ok(`${args.at(-1) ?? ''} log tail ${secrets.jwt} model-secret\n`);
-    if (['kill', 'wait'].includes(first)) return settle(first);
+    if (['kill', 'wait', 'ps'].includes(first)) return settle(first);
     if (second === 'inspect') return inspect(first, args);
     if (second === 'rm') return remove(first, args);
     return { status: 1, stdout: '', stderr: `unexpected docker ${args.join(' ')}` };
@@ -195,8 +207,8 @@ function world(
       const labels = { 'com.docker.compose.project': basename(cwd) };
       add({ kind: 'network', name: `${basename(cwd)}_default`, labels });
       add({ kind: 'container', name: 'dsh-team-platform', labels, running: true });
-      add({ kind: 'container', name: 'dsh-team-documentserver', labels, anonymous: ['ds-anon'] });
-      add({ kind: 'volume', name: 'ds-anon', labels: {} });
+      generation++;
+      createServer(add, labels, !!journalAt.tag);
       add({ kind: 'container', name: 'dsh-team-documentserver-net', labels });
       return ok();
     }
@@ -356,6 +368,25 @@ describe('admission', () => {
 });
 
 describe('an installation', () => {
+  it('retires inherited anonymous volumes before reinstalling and captures the fresh generation', async () => {
+    const w = world();
+    const host = await admitOfflineHost(w.boundary);
+    await host.registerPackageImages(w.pkg);
+    const deployed = await host.install(w.pkg, 'stage2');
+    const inherited = () => {
+      const ds = w.resources.get('container:dsh-team-documentserver');
+      if (!ds) throw new Error('missing server');
+      ds.anonymous = [];
+      ds.id = 'f'.repeat(64);
+    };
+    inherited();
+    await host.reinstall(w.pkg);
+    expect(serverMounts().every((m) => !w.resources.has('volume:' + m.Name))).toBe(true);
+    await host.run('docker', ['up', '-d'], { cwd: deployed.directory, timeout: 1_000 });
+    inherited();
+    await host.cleanup();
+    expect(w.calls.filter((line) => line.startsWith('docker volume rm '))).toHaveLength(6);
+  });
   it('registers a local tag before creating it and boots stage 2 without an image variable', async () => {
     const w = world();
     const host = await admitOfflineHost(w.boundary);

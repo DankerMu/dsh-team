@@ -21,7 +21,6 @@ import { pollHealth } from './deployment-compose-fixture.ts';
 import { record } from './docker-cleanup.ts';
 import { isAbsentResource } from './docker-command.ts';
 import { DOCUMENT_SERVER, DOCUMENT_SERVER_NET } from './document-server-net-fixture.ts';
-import { UnsettledOfflineCommand } from './offline-command-fixture.ts';
 import {
   STAGE2_PLATFORM,
   admitOfflineHost,
@@ -46,6 +45,9 @@ import {
   assertUpgradePair,
   composeVersions,
   matchesVersion,
+  drillStep as step,
+  withDrillCleanup,
+  waitForIdleDeployment,
   DrillFailure,
 } from './upgrade-drill-fixture.ts';
 import type { DrillData } from './upgrade-drill-fixture.ts';
@@ -75,31 +77,6 @@ interface Employee {
 
 function check(value: boolean, message: string): asserts value {
   if (!value) throw new DrillFailure(message);
-}
-
-// Docker errors can include arguments, and assertions/logins can include raw response bodies.
-function diagnosed(stage: string, error: unknown) {
-  const reason =
-    error instanceof DrillFailure || error instanceof UnsettledOfflineCommand
-      ? ': ' + error.message
-      : '';
-  return new Error(`upgrade drill failed at ${stage}${reason}`);
-}
-
-/** Only the fixed step name, elapsed time and a closed result cross the logging boundary. */
-async function step<T>(stage: string, action: () => T | Promise<T>): Promise<T> {
-  const start = performance.now();
-  let passed = false;
-  try {
-    const result = await action();
-    passed = true;
-    return result;
-  } catch (error) {
-    throw diagnosed(stage, error);
-  } finally {
-    const ms = Math.round(performance.now() - start);
-    process.stdout.write(`upgrade-drill ${JSON.stringify({ stage, passed, ms })}\n`);
-  }
 }
 
 function read(host: OfflineHost, args: string[]) {
@@ -170,6 +147,17 @@ async function release(ctx: Context, version: 'old' | 'new', checkout?: string) 
   return platform;
 }
 
+async function ownedEmployees(host: OfflineHost, employee?: Employee) {
+  try {
+    await requireOwnEmployees(
+      (args) => Promise.resolve(read(host, args)),
+      employee ? [employee.id] : [],
+    );
+  } catch {
+    throw new DrillFailure('employee ownership unconfirmed');
+  }
+}
+
 /** Keep the command runner's allowlisted environment. Never forward the step's real model key. */
 async function maintenance(
   ctx: Context,
@@ -187,10 +175,7 @@ async function maintenance(
   } else {
     containers(ctx);
   }
-  await requireOwnEmployees(
-    (argv) => Promise.resolve(read(host, argv)),
-    employee ? [employee.id] : [],
-  );
+  await ownedEmployees(host, employee);
   const cwd = command === 'upgrade' ? host.packages.new : deployment.directory;
   // A rollback can put us in a deployment predating restore.sh. Use the new package's script.
   const script =
@@ -214,12 +199,17 @@ async function refused(ctx: Context, command: () => Promise<void>, employee?: Em
 
 function verifyBackup(ctx: Context, path: string, tag: string, id: string, employee?: Employee) {
   const { dataDir, managedDir } = ctx.deployment;
-  const backup: unknown = JSON.parse(readFileSync(join(path, 'backup.json'), 'utf8'));
-  assertBackup(
-    backup,
-    { dataDir, managedDir, tag, id, employee: employee?.id },
-    tag !== role(ctx.fresh, 'platform').tag,
-  );
+  try {
+    const backup: unknown = JSON.parse(readFileSync(join(path, 'backup.json'), 'utf8'));
+    assertBackup(
+      backup,
+      { dataDir, managedDir, tag, id, employee: employee?.id },
+      tag !== role(ctx.fresh, 'platform').tag,
+    );
+  } catch (error) {
+    if (error instanceof DrillFailure) throw error;
+    throw new DrillFailure('unreadable backup record');
+  }
 }
 
 async function upgrade(ctx: Context, previous: string, employee?: Employee) {
@@ -228,7 +218,7 @@ async function upgrade(ctx: Context, previous: string, employee?: Employee) {
   await maintenance(ctx, 'upgrade', ['--force', directory], employee);
   const backups = readdirSync(directory).filter((name) => /^backup-\d{8}T\d{6}Z-\d+$/.test(name));
   const [name] = backups;
-  if (!name || backups.length !== 1) throw new Error('one upgrade backup required');
+  if (!name || backups.length !== 1) throw new DrillFailure('one upgrade backup required');
   const backup = join(ctx.scratch, 'before');
   renameSync(join(directory, name), backup);
   verifyBackup(ctx, backup, tag, previous, employee);
@@ -383,10 +373,15 @@ async function packageRoundTrip(ctx: Context) {
   const changed = await step('new package: write', () => writeVersion(ctx, user, ctx.fresh, 37));
   await step('new package: read', () => verifyVersion(ctx, user, ctx.fresh, changed));
   const fresh = join(ctx.scratch, 'after');
-  await step('new package: backup', async () => {
-    await maintenance(ctx, 'backup', [fresh], user);
+  await step('new package: wait for idle', () => waitForIdleDeployment(host.command));
+  await step('new package: backup', () => maintenance(ctx, 'backup', [fresh], user));
+  await step('new package: verify backup', () => {
     verifyBackup(ctx, fresh, role(ctx.fresh, 'platform').tag, next, user);
   });
+  // Backup stops the employee. Platform startup retires that stopped container. Reauthenticate
+  // and start the same account again before rollback's live employee ownership check.
+  await step('new package: restart after backup', () => release(ctx, 'new'));
+  await step('new package: after backup', () => verifyVersion(ctx, user, ctx.fresh, changed));
   await step('rollback', () => maintenance(ctx, 'rollback', [backup], user));
   await step('rollback: version', () => release(ctx, 'old'));
   await step('rollback: data', () => verifyVersion(ctx, user, old, base));
@@ -416,41 +411,45 @@ async function packageRoundTrip(ctx: Context) {
 async function drill(mode: 'stage2' | 'package') {
   const host = await step('admission', () => admitOfflineHost());
   let scratch: string | undefined;
-  try {
-    const ctx = await step(`${mode}: install`, async () => {
-      const { old } = host.packages;
-      if (!old) throw new Error('old package missing');
-      await requireOwnEmployees((args) => Promise.resolve(read(host, args)), []);
-      const previous = await host.registerPackageImages(old);
-      const fresh = await host.registerPackageImages(host.packages.new);
-      assertUpgradePair(previous, fresh);
-      scratch = mkdtempSync(join(host.packages.root, 'drill-'));
-      const deployment = await host.install(old, mode === 'stage2' ? mode : undefined);
-      const help = host.compose(
-        deployment,
-        ['exec', '-T', 'platform', 'node', 'platform/dist/cli.js', '--help'],
-        30_000,
-      );
-      check(
-        help.status === 0 && help.stdout.includes('admin create') && !/\bbusy\b/.test(help.stdout),
-        'expected historical CLI',
-      );
-      const snapshots = composeVersions(
-        join(deployment.directory, COMPOSE),
-        readFileSync(join(host.packages.new, COMPOSE)),
-        mode === 'package' ? readFileSync(join(old, COMPOSE)) : undefined,
-      );
-      return { host, deployment, fresh, scratch, snapshots };
-    });
-    if (mode === 'stage2') await stage2(ctx);
-    else await packageRoundTrip(ctx);
-  } finally {
-    await step(`${mode}: cleanup`, () =>
-      host.cleanup(() => {
-        if (scratch) rmSync(scratch, { recursive: true, force: true });
-      }),
-    );
-  }
+  await withDrillCleanup(
+    async () => {
+      const ctx = await step(`${mode}: install`, async () => {
+        const { old } = host.packages;
+        if (!old) throw new Error('old package missing');
+        await ownedEmployees(host);
+        const previous = await host.registerPackageImages(old);
+        const fresh = await host.registerPackageImages(host.packages.new);
+        assertUpgradePair(previous, fresh);
+        scratch = mkdtempSync(join(host.packages.root, 'drill-'));
+        const deployment = await host.install(old, mode === 'stage2' ? mode : undefined);
+        const help = host.compose(
+          deployment,
+          ['exec', '-T', 'platform', 'node', 'platform/dist/cli.js', '--help'],
+          30_000,
+        );
+        check(
+          help.status === 0 &&
+            help.stdout.includes('admin create') &&
+            !/\bbusy\b/.test(help.stdout),
+          'expected historical CLI',
+        );
+        const snapshots = composeVersions(
+          join(deployment.directory, COMPOSE),
+          readFileSync(join(host.packages.new, COMPOSE)),
+          mode === 'package' ? readFileSync(join(old, COMPOSE)) : undefined,
+        );
+        return { host, deployment, fresh, scratch, snapshots };
+      });
+      if (mode === 'stage2') await stage2(ctx);
+      else await packageRoundTrip(ctx);
+    },
+    () =>
+      step(`${mode}: cleanup`, () =>
+        host.cleanup(() => {
+          if (scratch) rmSync(scratch, { recursive: true, force: true });
+        }),
+      ),
+  );
 }
 
 const singlePackage = readOfflinePackages(process.env).old === null;

@@ -2,9 +2,12 @@
 // neither an assertion diff of a Session list nor deployment environment values belong in CI.
 import { isDeepStrictEqual } from 'node:util';
 import { appendFileSync, readFileSync } from 'node:fs';
+import { waitForBackupIdle } from './backup-restore-fixture.ts';
 import { DS_PATHS } from './deploy-backup-fixture.ts';
 import { record } from './docker-cleanup.ts';
-import type { DockerCommandResult } from './docker-command.ts';
+import type { DockerCommand, DockerCommandResult } from './docker-command.ts';
+import { UnsettledOfflineCommand } from './offline-command-fixture.ts';
+import { OfflineVolumeFailure } from './offline-volumes-fixture.ts';
 import { role } from './offline-deployment-fixture.ts';
 import type { PackageImage } from './offline-deployment-fixture.ts';
 import { imageIdMatches } from './offline-install-evidence.ts';
@@ -13,6 +16,86 @@ const EARLY = '忙碌状态未知（平台早于忙碌检查）';
 
 /** Only closed diagnoses from these checks can appear in the offline report. */
 export class DrillFailure extends Error {}
+
+class DrillStepFailure extends Error {}
+
+// Docker errors can contain arguments, credentials and response bodies. Never retain the raw
+// cause on the reported error, including when retirement itself has several failures.
+function diagnoses(error: unknown): string[] {
+  if (error instanceof AggregateError) return error.errors.flatMap(diagnoses);
+  if (
+    error instanceof DrillFailure ||
+    error instanceof UnsettledOfflineCommand ||
+    error instanceof OfflineVolumeFailure
+  )
+    return [error.message];
+  return [];
+}
+
+export async function drillStep<T>(stage: string, action: () => T | Promise<T>): Promise<T> {
+  const start = performance.now();
+  let reason: string | undefined;
+  try {
+    return await action();
+  } catch (error) {
+    reason = [...new Set(diagnoses(error))].join(', ') || 'unclassified';
+    const suffix = reason === 'unclassified' ? '' : ': ' + reason;
+    throw new DrillStepFailure(`upgrade drill failed at ${stage}${suffix}`);
+  } finally {
+    const ms = Math.round(performance.now() - start);
+    process.stdout.write(
+      `upgrade-drill ${JSON.stringify({ stage, passed: reason === undefined, ms, reason })}\n`,
+    );
+  }
+}
+
+export async function withDrillCleanup(action: () => Promise<void>, cleanup: () => Promise<void>) {
+  const failures: DrillStepFailure[] = [];
+  for (const task of [action, cleanup]) {
+    try {
+      await task();
+    } catch (error) {
+      failures.push(
+        error instanceof DrillStepFailure ? error : new DrillStepFailure('upgrade drill failed'),
+      );
+    }
+  }
+  if (failures.length === 1 && failures[0]) throw failures[0];
+  if (failures.length)
+    throw new AggregateError(failures, failures.map((error) => error.message).join('; '));
+}
+
+function busyDiagnosis(result: DockerCommandResult) {
+  if (result.status === 1 && !result.error && !result.signal) {
+    if (result.stdout.includes('\t状态未知\n')) return 'unknown state';
+    if (result.stdout.includes('\t回合运行中\n')) return 'active turn';
+    if (result.stdout.includes('\t编辑器打开\n')) return 'open editor';
+  }
+  return 'unconfirmed probe';
+}
+
+export async function waitForIdleDeployment(
+  command: DockerCommand,
+  clock?: Parameters<typeof waitForBackupIdle>[1],
+) {
+  let reason = 'unconfirmed probe';
+  try {
+    await waitForBackupIdle(
+      (args, timeout) =>
+        Promise.resolve().then(() => {
+          reason = 'unconfirmed probe';
+          const result = command(args, timeout ?? 30_000);
+          reason = busyDiagnosis(result);
+          return result.status === 0 && !result.error && !result.signal && result.stderr === ''
+            ? result.stdout
+            : 'unknown';
+        }),
+      clock,
+    );
+  } catch {
+    throw new DrillFailure('busy did not confirm idle: ' + reason);
+  }
+}
 
 /** Both packages can ship identical Compose bytes. Only the invocation's private, installed
  * old copy gets a YAML comment. Never change the checkout model, either package or a backup. */
@@ -146,8 +229,25 @@ export function assertScript(result: DockerCommandResult, refusal?: 'early' | 'd
       'tag has drifted',
       'backup failed',
       'import failed',
+      'cannot inspect',
+      'cannot read',
+      'cannot list',
+      'cannot stop',
+      'cannot archive',
+      'cannot digest',
+      'cannot copy',
+      'cannot create',
+      'cannot write',
+      'cannot rename',
+      'cannot disconnect',
+      'invalid employee volume',
+      'unexpected Document Server volume',
+      'unexpected image ID',
+      '备份已完成，服务没有恢复运行',
     ];
-    const code = codes.find((text) => result.stderr.includes(text));
+    const code = result.stderr.includes('backup: 忙碌或状态未知')
+      ? 'busy or unknown'
+      : codes.find((text) => result.stderr.includes(text));
     throw new DrillFailure(
       `script failed (exit ${String(result.status)})${code ? ': ' + code : ''}`,
     );
