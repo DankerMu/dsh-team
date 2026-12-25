@@ -9,6 +9,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -17,6 +18,8 @@ import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
+import { expect } from 'vitest';
 import { dockerProxyEnvironment } from '../../scripts/docker-proxy-environment.mjs';
 import { createAdministratorThroughTerminal } from './deployment-account-fixture.ts';
 import { pollHealth } from './deployment-compose-fixture.ts';
@@ -43,6 +46,7 @@ export const ADMIN_COMMAND = `${COMPOSE} exec platform node platform/dist/cli.js
 const COMPOSE_PROJECT = 'com.docker.compose.project';
 const SOURCE_LABEL = 'dsh-team.source-sha';
 const FIXED = ['dsh-team-platform', DOCUMENT_SERVER, DOCUMENT_SERVER_NET] as const;
+export const STAGE2_PLATFORM = 'dsh-team-platform:local';
 const MINIMUM_COMPOSE = [2, 33, 1] as const;
 // Kept after the first real run (lane o830a, 2026-12-23): the host had about 25 GiB free; the
 // run's 6.1 G of staging sat outside the Docker data root, the 4.27 GB Document Server image on it.
@@ -103,6 +107,7 @@ export interface OfflineBoundary {
 export interface OfflineHost {
   readonly packages: { readonly root: string; readonly new: string; readonly old: string | null };
   readonly command: DockerCommand;
+  readonly run: ProcessRun;
   /** The Docker CLI environment for the caller's own (streaming) docker processes. */
   readonly environment: Readonly<Record<string, string>>;
   readonly executed: readonly ExecutedCommand[];
@@ -112,7 +117,9 @@ export interface OfflineHost {
     name: string,
     ownership: Readonly<Record<string, string>>,
   ) => Promise<void>;
-  readonly install: (pkg: string) => Promise<OfflineDeployment>;
+  readonly install: (pkg: string, mode?: 'stage2') => Promise<OfflineDeployment>;
+  /** Retire the test deployment, keep its lock and install the package without starting it. */
+  readonly reinstall: (pkg: string) => Promise<void>;
   readonly compose: (
     deployment: OfflineDeployment,
     args: readonly string[],
@@ -142,7 +149,7 @@ export function documentedArgv(
   });
 }
 
-function readOfflinePackages(environment: NodeJS.ProcessEnv): OfflineHost['packages'] {
+export function readOfflinePackages(environment: NodeJS.ProcessEnv): OfflineHost['packages'] {
   const path = environment[PACKAGES];
   const refuse = (reason: string) =>
     new Error(`${PACKAGES} ${reason}; the offline project runs only under pnpm lane:vps:offline`);
@@ -165,8 +172,12 @@ function readOfflinePackages(environment: NodeJS.ProcessEnv): OfflineHost['packa
     typeof value === 'string' && isAbsolute(value);
   if (!directory(fresh) || (old !== null && !directory(old)))
     throw refuse('must name {"new": <directory>, "old": <directory or null>}');
-  if (!statSync(fresh, { throwIfNoEntry: false })?.isDirectory())
-    throw refuse('new package is not a directory');
+  const available = (dir: string) => statSync(dir, { throwIfNoEntry: false })?.isDirectory();
+  if (!available(fresh)) throw refuse('new package is not a directory');
+  if (old !== null) {
+    if (!available(old)) throw refuse('old package is not a directory');
+    if (realpathSync(old) === realpathSync(fresh)) throw refuse('packages must be distinct');
+  }
   return { root: dirname(path), new: fresh, old };
 }
 
@@ -311,6 +322,7 @@ interface Installed {
   project?: string;
   directory?: string;
   deployment?: OfflineDeployment;
+  volumes?: string[];
 }
 
 function openHost(state: HostState): OfflineHost {
@@ -335,6 +347,7 @@ function openHost(state: HostState): OfflineHost {
   return {
     packages,
     command,
+    run: settings.run,
     environment: state.environment,
     executed,
     registerResourceAsync: registration.registerResourceAsync,
@@ -347,14 +360,33 @@ function openHost(state: HostState): OfflineHost {
       registered.set(pkg, images);
       return images;
     },
-    install: async (pkg) => {
+    install: async (pkg, mode) => {
       const images = registered.get(pkg);
       if (images === undefined) throw new Error('register the package images before installing it');
       if (installed.project !== undefined)
         throw new Error('this fixture installs one deployment per host');
+      if (mode === 'stage2' || pkg === packages.old) installed.volumes = volumeInventory(command);
+      if (mode === 'stage2') {
+        const sha = sourceSha(settings.run, pkg, role(images, 'platform'));
+        await registration.registerResourceAsync('image', STAGE2_PLATFORM, { [SOURCE_LABEL]: sha });
+      }
       const context = { command, settings, registration, packages, pkg, images, documented };
-      installed.deployment = await installPackage({ ...context, secrets, installed });
+      installed.deployment = await installPackage({ ...context, secrets, installed }, mode);
       return installed.deployment;
+    },
+    reinstall: async (pkg) => {
+      if (!registered.has(pkg)) throw new Error('register the package images before installing it');
+      const deployment = installed.deployment;
+      if (!deployment) throw new Error('nothing installed to retire');
+      // The backup carries absolute bind sources. Recreate the same path from scratch under
+      // the same lock and ownership journal. Require install.sh to load both project images
+      // again. The shared Document Server image is never a registered cleanup target.
+      const failures = await retireDeployment(state, installed, targets, runId);
+      if (failures.length !== 0) throw new Error('deployment retirement failed');
+      const { directory } = deployment;
+      rmSync(directory, { recursive: true });
+      mkdirSync(directory, { mode: 0o700 });
+      installInto(settings, documented, pkg, directory);
     },
     compose,
     createAdministrator: (target, email, password) => {
@@ -423,7 +455,10 @@ function environmentValues(context: InstallContext, directory: string, port: num
  * uid), then the documented sequence: install.sh in the package, the mandatory .env values, compose
  * up in the deployment, the Document Server healthy within 8 minutes and the platform's /healthz.
  */
-async function installPackage(context: InstallContext): Promise<OfflineDeployment> {
+async function installPackage(
+  context: InstallContext,
+  mode?: 'stage2',
+): Promise<OfflineDeployment> {
   const { settings, registration, packages, pkg, documented, installed } = context;
   const project = `dsh-team-offline-${randomBytes(4).toString('hex')}`;
   const directory = join(packages.root, 'deployments', project);
@@ -443,12 +478,13 @@ async function installPackage(context: InstallContext): Promise<OfflineDeploymen
   };
   let since = performance.now();
   const elapsed = () => Math.round(performance.now() - since);
-  required(documented(INSTALL_COMMAND, { '<部署目录>': directory }, pkg), pkg, INSTALL_MS);
+  installInto(settings, documented, pkg, directory);
   const install = elapsed();
   const values = environmentValues(context, directory, await settings.port());
   const env = join(directory, '.env');
   writeFileSync(env, completeEnvironment(readFileSync(env, 'utf8'), values), { mode: 0o600 });
   chmodSync(env, 0o600);
+  if (mode === 'stage2') prepareCheckout(context, directory);
   since = performance.now();
   required(documented(START_COMMAND, {}, directory), directory, COMPOSE_UP_MS);
   const up = elapsed();
@@ -461,8 +497,35 @@ async function installPackage(context: InstallContext): Promise<OfflineDeploymen
   return { package: pkg, directory, project, network, base, dataDir, managedDir, images, timings };
 }
 
+function installInto(
+  settings: OfflineBoundary,
+  documented: InstallContext['documented'],
+  pkg: string,
+  directory: string,
+) {
+  const argv = documented(INSTALL_COMMAND, { '<部署目录>': directory }, pkg);
+  const [file = '', ...args] = argv;
+  output(settings.run(file, args, { cwd: pkg, timeout: INSTALL_MS }), argv);
+}
+
+/** Change only the two deployment inputs that distinguish a checkout. The executable in the
+ * historical image supplies its own --help. Never substitute a CLI or change the package. */
+function prepareCheckout(context: InstallContext, directory: string) {
+  const platform = role(context.images, 'platform');
+  const tag = ['image', 'tag', platform.tag, STAGE2_PLATFORM];
+  output(context.command(tag, 30_000), tag);
+  const file = join(directory, 'deploy/compose.yml');
+  const template = 'image: ${PLATFORM_IMAGE:?}';
+  const original = readFileSync(file, 'utf8');
+  if (original.split(template).length !== 3)
+    throw new Error('unexpected platform image references');
+  writeFileSync(file, original.replaceAll(template, `image: ${STAGE2_PLATFORM}`));
+  const env = join(directory, '.env');
+  writeFileSync(env, readFileSync(env, 'utf8').replace(/^PLATFORM_IMAGE=.*\n?/m, ''));
+}
+
 /** Polls the delivered healthcheck's state (docs/DEPLOY.md), never /healthcheck. */
-async function documentServerHealthy(command: DockerCommand, pollMs: number, since: number) {
+export async function documentServerHealthy(command: DockerCommand, pollMs: number, since: number) {
   const args = ['inspect', '--format', '{{.State.Health.Status}}', DOCUMENT_SERVER];
   for (;;) {
     const result = command(args, 30_000);
@@ -527,26 +590,32 @@ function anonymousVolumes(command: DockerCommand): string[] {
   });
 }
 
-/**
- * Drains the platform (SIGTERM, exit 0) by its compose project, removes every registered target
- * (containers with their anonymous volumes, networks, volumes, the two package images), confirms
- * the Document Server's anonymous volumes gone, removes the deployment directory and releases
- * the lock. Each step runs whatever failed before; any failure fails the caller.
- */
-async function retire(
-  state: HostState,
-  installed: Installed,
-  targets: readonly CleanupTarget[],
-  runId: string,
-): Promise<void> {
-  const failures: unknown[] = [];
-  const attempt = async (step: () => unknown) => {
+function volumeInventory(command: DockerCommand) {
+  const args = ['volume', 'ls', '-q'];
+  return output(command(args, 30_000), args).trim().split('\n').sort();
+}
+
+function collectFailures(failures: unknown[]) {
+  return async (step: () => unknown) => {
     try {
       await step();
     } catch (error) {
       failures.push(error);
     }
   };
+}
+
+/** Drain by project and remove exact-owned targets. Across Compose replacements the final
+ * container cannot tell us about orphaned anonymous volumes, so the drill checks the complete
+ * inventory too, before installing again or releasing the lock. Never remove by difference. */
+async function retireDeployment(
+  state: HostState,
+  installed: Installed,
+  targets: readonly CleanupTarget[],
+  runId: string,
+): Promise<unknown[]> {
+  const failures: unknown[] = [];
+  const attempt = collectFailures(failures);
   const { command, commandAsync } = state.docker;
   let volumes: string[] = [];
   const project = installed.project;
@@ -561,6 +630,22 @@ async function retire(
     if (!isAbsentResource(result, 'volume', volume))
       failures.push(new Error(`Document Server anonymous volume ${volume} remains after cleanup`));
   }
+  await attempt(() => {
+    if (installed.volumes && !isDeepStrictEqual(volumeInventory(command), installed.volumes))
+      throw new Error('volume inventory changed');
+  });
+  return failures;
+}
+
+/** Retire the deployment, including package images, private directory and lock. */
+async function retire(
+  state: HostState,
+  installed: Installed,
+  targets: readonly CleanupTarget[],
+  runId: string,
+): Promise<void> {
+  const failures = await retireDeployment(state, installed, targets, runId);
+  const attempt = collectFailures(failures);
   for (const path of [installed.directory, state.config])
     if (path !== undefined)
       await attempt(() => {
@@ -572,4 +657,56 @@ async function retire(
       failures,
       failures.map((error) => (error instanceof Error ? error.message : String(error))).join('\n'),
     );
+}
+
+export const role = (images: readonly PackageImage[], name: PackageImage['role']) => {
+  const image = images.find((candidate) => candidate.role === name);
+  if (image === undefined) throw new Error(`images.json lacks ${name}`);
+  return image;
+};
+
+export async function api(
+  base: string,
+  path: string,
+  init: { cookie?: string; method?: string; body?: unknown },
+) {
+  return fetch(`${base}${path}`, {
+    method: init.method ?? 'GET',
+    headers: {
+      origin: base,
+      ...(init.cookie === undefined ? {} : { cookie: init.cookie }),
+      ...(init.body === undefined ? {} : { 'content-type': 'application/json' }),
+    },
+    ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+  });
+}
+
+/** A platform login's session cookie. */
+export async function login(base: string, email: string, password: string): Promise<string> {
+  const response = await api(base, '/_platform/api/login', {
+    method: 'POST',
+    body: { email, password },
+  });
+  expect(response.status).toBe(200);
+  await response.arrayBuffer();
+  const cookie = response.headers.get('set-cookie')?.split(';')[0];
+  if (cookie === undefined) throw new Error('platform session missing');
+  return cookie;
+}
+
+const RUNNING_MS = 120_000;
+/** Polls the employee's instance until running; a terminal error fails at once. */
+export async function running(base: string, cookie: string): Promise<void> {
+  const started = performance.now();
+  for (;;) {
+    const response = await api(base, '/_platform/api/instance', { cookie });
+    const { status } = (await response.json()) as { status?: unknown }; // checked below
+    if (status === 'running') return;
+    if (status === 'error') throw new Error('employee instance ended in error');
+    if (performance.now() - started > RUNNING_MS)
+      throw new Error(
+        `employee instance not running within ${String(RUNNING_MS)} ms (${String(status)})`,
+      );
+    await delay(1_000);
+  }
 }

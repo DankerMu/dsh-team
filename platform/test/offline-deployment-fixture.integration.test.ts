@@ -17,6 +17,7 @@ import {
   admitOfflineHost,
   documentedArgv,
   INSTALL_COMMAND,
+  readOfflinePackages,
   START_COMMAND,
 } from './offline-deployment-fixture.ts';
 import type { OfflineBoundary } from './offline-deployment-fixture.ts';
@@ -133,15 +134,29 @@ function world(options: { uid?: number; composeVersion?: string; freeKib?: numbe
     if (platform) platform.running = false;
     return ok(verb === 'wait' ? '0\n' : '');
   };
+  const tagLocal = () => {
+    journalAt.tag = readJournal();
+    add({ kind: 'image', name: 'dsh-team-platform:local', labels: { 'dsh-team.source-sha': SHA } });
+    return ok();
+  };
+  const inventory = () =>
+    ok(
+      [...resources.values()]
+        .filter((entry) => entry.kind === 'volume')
+        .map((entry) => entry.name)
+        .join('\n'),
+    );
   const docker = (args: readonly string[]): DockerCommandResult => {
     calls.push(`docker ${args.join(' ')}`);
     const [first = '', second = ''] = args;
     if (first === 'compose' && second === 'version')
       return ok(`${options.composeVersion ?? '2.33.1'}\n`);
     if (first === 'info') return ok('/var/lib/docker\n');
+    if (args.join(' ') === `image tag ${TAGS.platform} dsh-team-platform:local`) return tagLocal();
+    if (args.join(' ') === 'volume ls -q') return inventory();
     if (first === 'inspect') return ok('healthy\n');
     if (first === 'logs') return ok(`${args.at(-1) ?? ''} log tail ${secrets.jwt} model-secret\n`);
-    if (first === 'kill' || first === 'wait') return settle(first);
+    if (['kill', 'wait'].includes(first)) return settle(first);
     if (second === 'inspect') return inspect(first, args);
     if (second === 'rm') return remove(first, args);
     return { status: 1, stdout: '', stderr: `unexpected docker ${args.join(' ')}` };
@@ -155,10 +170,16 @@ function world(options: { uid?: number; composeVersion?: string; freeKib?: numbe
     if (file === 'free') return ok('Mem: 7000 3000 4000\n');
     if (file === 'sh') {
       journalAt.install = readJournal();
+      const dest = args[1] ?? '';
+      mkdirSync(join(dest, 'deploy'));
+      writeFileSync(
+        join(dest, 'deploy/compose.yml'),
+        readFileSync(join(REPOSITORY, 'deploy/compose.yml')),
+      );
       const example = readFileSync(join(REPOSITORY, '.env.example'), 'utf8')
         .replace(/^PLATFORM_IMAGE=.*$/m, `PLATFORM_IMAGE=${TAGS.platform}`)
         .replace(/^PLATFORM_USER_IMAGE=.*$/m, `PLATFORM_USER_IMAGE=${TAGS.user}`);
-      writeFileSync(join(args[1] ?? '', '.env'), example, { mode: 0o600 });
+      writeFileSync(join(dest, '.env'), example, { mode: 0o600 });
       for (const tag of [TAGS.platform, TAGS.user, TAGS.documentserver])
         add({ kind: 'image', name: tag, labels: { 'dsh-team.source-sha': SHA } });
       return ok('Loaded image: x\n');
@@ -224,6 +245,24 @@ const mutating = (calls: readonly string[]) =>
   );
 
 describe('admission', () => {
+  it('distinguishes an explicit single package from an unavailable or repeated old one', () => {
+    const { root, pkg, boundary } = world();
+    const env = boundary.environment ?? {};
+    const pair = (old: string) => {
+      writeFileSync(join(root, 'packages.json'), JSON.stringify({ new: pkg, old }));
+    };
+
+    expect(readOfflinePackages(env).old).toBeNull();
+    pair(join(root, 'missing'));
+    expect(() => readOfflinePackages(env)).toThrow('old package is not a directory');
+    pair(pkg);
+    expect(() => readOfflinePackages(env)).toThrow('packages must be distinct');
+    const old = join(root, 'old');
+    mkdirSync(old);
+    pair(old);
+    expect(readOfflinePackages(env).old).toBe(old);
+  });
+
   it.each([
     ['is not set', () => ({}), 'DSH_TEAM_OFFLINE_PACKAGES is not set'],
     [
@@ -309,6 +348,56 @@ describe('admission', () => {
 });
 
 describe('an installation', () => {
+  it('registers a local tag before creating it and boots stage 2 without an image variable', async () => {
+    const w = world();
+    const host = await admitOfflineHost(w.boundary);
+    await host.registerPackageImages(w.pkg);
+
+    const deployment = await host.install(w.pkg, 'stage2');
+
+    expect(w.journalAt.tag).toContain(
+      `image dsh-team-platform:local {"dsh-team.source-sha":"${SHA}"}`,
+    );
+    const compose = readFileSync(join(deployment.directory, 'deploy/compose.yml'), 'utf8');
+    expect(compose.match(/image: dsh-team-platform:local/g)).toHaveLength(2);
+    expect(compose).not.toContain('PLATFORM_IMAGE');
+    const env = readFileSync(join(deployment.directory, '.env'), 'utf8');
+    expect(env.includes('PLATFORM_IMAGE=')).toBe(false);
+    expect(env.includes(`PLATFORM_USER_IMAGE=${TAGS.user}`)).toBe(true);
+    expect(w.calls.findIndex((call) => call.startsWith('docker image tag '))).toBeLessThan(
+      w.calls.findIndex((call) => call.endsWith(`up -d @${deployment.project}`)),
+    );
+    await host.cleanup();
+    expect(w.resources.has('image:dsh-team-platform:local')).toBe(false);
+  });
+
+  it('neither claims nor removes an existing local tag', async () => {
+    const w = world();
+    const host = await admitOfflineHost(w.boundary);
+    await host.registerPackageImages(w.pkg);
+    w.add({ kind: 'image', name: 'dsh-team-platform:local', labels: {} });
+
+    await expect(host.install(w.pkg, 'stage2')).rejects.toThrow('already exists');
+
+    await host.cleanup();
+    expect(w.resources.has('image:dsh-team-platform:local')).toBe(true);
+    expect(w.calls.some((call) => call.startsWith('docker image tag '))).toBe(false);
+    expect(w.calls.some((call) => call.startsWith('sh deploy/install.sh'))).toBe(false);
+  });
+
+  it('detects an anonymous volume lost by a prior recreation while still holding the lock', async () => {
+    const w = world();
+    const host = await admitOfflineHost(w.boundary);
+    await host.registerPackageImages(w.pkg);
+    await host.install(w.pkg, 'stage2');
+    w.add({ kind: 'volume', name: 'orphan', labels: {} });
+
+    await expect(host.cleanup()).rejects.toThrow('volume inventory changed');
+
+    expect(w.calls.lastIndexOf('docker volume ls -q')).toBeLessThan(w.calls.indexOf('release'));
+    expect(w.resources.has('volume:orphan')).toBe(true);
+  });
+
   async function installed() {
     const w = world();
     const host = await admitOfflineHost(w.boundary);
@@ -316,6 +405,64 @@ describe('an installation', () => {
     const deployment = await host.install(w.pkg);
     return { ...w, host, images, deployment };
   }
+
+  it('retires the original deployment before installing into the empty original path', async () => {
+    const { host, pkg, deployment, add, calls, resources, lockState } = await installed();
+    const labels = { 'dsh-team.user': 'employee' };
+    await host.registerResourceAsync('volume', 'dsh-team-work-employee', labels);
+    add({ kind: 'volume', name: 'dsh-team-work-employee', labels });
+    writeFileSync(join(deployment.dataDir, 'platform.db'), 'previous');
+    calls.splice(0);
+
+    await host.reinstall(pkg);
+
+    const install = calls.indexOf(`sh deploy/install.sh ${deployment.directory} @package`);
+    for (const removal of [
+      'docker volume rm dsh-team-work-employee',
+      `docker image rm ${TAGS.user}`,
+      `docker image rm ${TAGS.platform}`,
+    ]) {
+      expect(calls.indexOf(removal)).toBeGreaterThanOrEqual(0);
+      expect(calls.indexOf(removal)).toBeLessThan(install);
+    }
+    expect(calls).not.toContain(`docker image rm ${TAGS.documentserver}`);
+    expect(resources.has('volume:dsh-team-work-employee')).toBe(false);
+    expect(resources.has('volume:ds-anon')).toBe(false);
+    expect(resources.has('container:dsh-team-platform')).toBe(false);
+    expect(existsSync(deployment.dataDir)).toBe(false);
+    expect(existsSync(deployment.managedDir)).toBe(false);
+    expect(existsSync(join(deployment.directory, '.env'))).toBe(true);
+    expect(lockState.released).toBe(0);
+    await host.cleanup();
+    expect(lockState.released).toBe(1);
+    expect(existsSync(deployment.directory)).toBe(false);
+  });
+
+  it('never reinstalls when retirement failed and still releases the lock on final cleanup', async () => {
+    const { host, pkg, deployment, calls, failing, lockState } = await installed();
+    const block = 'container rm --force --volumes dsh-team-platform';
+    failing.add(block);
+    calls.splice(0);
+
+    await expect(host.reinstall(pkg)).rejects.toThrow('failed');
+
+    expect(calls.some((line) => line.startsWith('sh deploy/install.sh'))).toBe(false);
+    expect(existsSync(deployment.directory)).toBe(true);
+    failing.delete(block);
+    await host.cleanup();
+    expect(lockState.released).toBe(1);
+  });
+
+  it('refuses to retire resources for an unregistered package', async () => {
+    const { host, calls, deployment } = await installed();
+    calls.splice(0);
+
+    await expect(host.reinstall('/another')).rejects.toThrow('register the package');
+
+    expect(calls).toEqual([]);
+    expect(existsSync(deployment.directory)).toBe(true);
+    await host.cleanup();
+  });
 
   it('registers both package images and the compose resources before the commands that create them', async () => {
     const { journalAt, deployment } = await installed();

@@ -55,8 +55,11 @@ export default defineConfig({
           // after 79.8 s (lane o830f: page checks 3.5 s workbench, 0.2 s files, 3.7 s editor,
           // 0.8 s panel). The case bound stays: the longest case, the model-unreachable phase,
           // sums its own bounds, about ten times those measurements (the turn's 10 minutes
-          // included), to about 24 minutes (offline-install.offline.test.ts). The cases of 33.2 and 38.5 adjust it from their
-          // own runs, accounted here as the stack project does.
+          // included), to about 24 minutes (offline-install.offline.test.ts). 33.2 uses this
+          // 30-minute bound for checkout installation, refusal and upgrade. Its second case
+          // has 60 minutes for the old install, upgrade, backup, rollback, two restores,
+          // rejection and fresh install (six Document Server readiness windows of up to 8 min
+          // and 12 minutes for other steps). Both share the offline unit's 7,200-second cap.
           testTimeout: 1_800_000,
         },
       },
