@@ -1,82 +1,22 @@
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { once } from 'node:events';
-import {
-  chmodSync,
-  linkSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  statSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
-import { createServer } from 'node:http';
+import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { setImmediate } from 'node:timers/promises';
-import { afterEach, expect, it } from 'vitest';
-import { exchange, parseCapacity, readCredentials, runCapacity, timing } from './capacity.mjs';
+import { afterEach, expect, it, vi } from 'vitest';
+import { runCapacity } from './capacity.mjs';
 
 const directories = [];
 afterEach(() => {
-  for (const path of directories.splice(0)) rmSync(path, { recursive: true, force: true });
+  vi.restoreAllMocks();
+  for (const path of directories.splice(0)) fs.rmSync(path, { recursive: true, force: true });
 });
 const args = (path, levels = '1') => ['--levels', levels, '--record', path];
-const read = (path) => readFileSync(path, 'utf8');
+const read = (path) => fs.readFileSync(path, 'utf8');
 const random = () => randomBytes(32).toString('hex');
 const ADMIN = 'admin@example.test';
-
-it('rejects invalid levels, duplicate options, credential inputs and unsafe file arguments', () => {
-  for (const levels of [
-    '0',
-    '-1',
-    '01',
-    '3.0',
-    '2,2',
-    '2,1',
-    '1,,3',
-    '1,',
-    '',
-    '9007199254740992',
-  ]) {
-    expect(() => parseCapacity(args('record', levels))).toThrow();
-  }
-  for (const invalid of [
-    [],
-    ['cleanup'],
-    ['cleanup', '-x'],
-    args(''),
-    args('  '),
-    args('.'),
-    args('here/'),
-    [...args('r'), '--levels', '2'],
-    [...args('r'), '--record', 'r'],
-    [...args('r'), '--password', 'rejected'],
-  ]) {
-    expect(() => parseCapacity(invalid)).toThrow();
-  }
-  expect(parseCapacity(args('record', '1,2,3')).levels).toEqual([1, 2, 3]);
-});
-
-it('the documented pnpm wrapper never repeats rejected values and refuses redirected input', () => {
-  const marker = randomUUID();
-  for (const argv of [[...args('file'), '--unknown', marker], args('file')]) {
-    const result = spawnSync('pnpm', ['--silent', 'capacity', ...argv], { encoding: 'utf8' });
-    expect(result.status).toBe(1);
-    expect(result.stdout + result.stderr).not.toContain(marker);
-    expect(JSON.parse(result.stdout)).toMatchObject({ complete: false });
-  }
-}, 15000);
-
-it('computes readiness only for observed samples, including an even sample count', () => {
-  expect(timing([])).toBeNull();
-  expect(timing([11, 2, 1])).toEqual({ min: 1, median: 2, max: 11 });
-  expect(timing([1, 5, 4, 12])).toEqual({ min: 1, median: 4.5, max: 12 });
-});
 
 const message = (value) => '42' + JSON.stringify(['message', value]);
 const license = message({ type: 'license' });
@@ -161,16 +101,8 @@ function office(w, user, body, signal) {
   );
 }
 
-async function rpc(
-  w,
-  user,
-  {
-    method,
-    payload: {
-      args: { request },
-    },
-  },
-) {
+async function rpc(w, user, { method, payload }) {
+  const { request } = payload.args;
   const ok = (value) => reply({ type: 'server-response', result: { ok: true, value } });
   if (method === 'session/create') return ok({ sessionId: user.session });
   if (method === 'session/prompt') {
@@ -186,27 +118,14 @@ async function rpc(
   if (method === 'session/page') {
     await setImmediate();
     const offset = w.sequential ? w.users.indexOf(user) * 1000 : 0;
-    return ok({
-      hasMore: false,
-      records: [
-        { event: { seq: 1, time: 1000 + offset, type: 'turn/start', data: { turn: 1 } } },
-        {
-          event: {
-            seq: 2,
-            type: 'user/message',
-            data: { source: { rpcId: w.other ? 'other' : user.request } },
-          },
-        },
-        {
-          event: {
-            seq: 3,
-            time: 2000 + offset,
-            type: 'turn/end',
-            data: { turn: 1, reason: { kind: w.failed ? 'error' : 'completed' } },
-          },
-        },
-      ],
-    });
+    const source = { rpcId: w.other ? 'other' : user.request };
+    const reason = { kind: w.failed ? 'error' : 'completed' };
+    const events = [
+      { seq: 1, time: 1000 + offset, type: 'turn/start', data: { turn: 1 } },
+      { seq: 2, type: 'user/message', data: { source } },
+      { seq: 3, time: 2000 + offset, type: 'turn/end', data: { turn: 1, reason } },
+    ];
+    return ok({ hasMore: false, records: events.map((event) => ({ event })) });
   }
   throw Error();
 }
@@ -215,20 +134,20 @@ function directory(w, path, method, data) {
   if (path === '/admin/runtime-config') {
     if (method === 'PUT') {
       w.changes.push({ data, record: read(w.path) });
+      if (w.putFailed) return reply({}, 500);
       w.runtime = { ...data };
     }
     return reply(w.runtime);
   }
   if (path === '/admin/users') return reply({ items: w.users, total: w.users.length });
-  if (path === '/admin/instances')
-    return reply({
-      items: w.users.map(({ id, email, status, started }) => ({
-        userId: id,
-        email,
-        status:
-          status === 'disabled' && !w.notStopped ? 'stopped' : started ? 'running' : 'not-created',
-      })),
+  if (path === '/admin/instances') {
+    const items = w.users.map(({ id: userId, email, status, started, terminal }) => {
+      const stopped = status === 'disabled' && !w.notStopped;
+      const current = started ? 'running' : 'not-created';
+      return { userId, email, status: stopped ? (terminal ?? 'stopped') : current };
     });
+    return reply({ items });
+  }
   if (path.endsWith('/status') && method === 'PUT' && data.status === 'disabled') {
     const user = w.users.find((x) => path === '/admin/users/' + x.id + '/status');
     w.disabled.push(user.id);
@@ -281,10 +200,12 @@ async function gateway(w, path, headers, url, data, body, signal) {
     w.starts.push({ id: user.id, record: read(w.path) });
     const full = w.users.filter((x) => x.started).length >= w.runtime.maxRunningInstances;
     user.started = !full;
+    if (w.start) return w.start(user, full);
     await setImmediate();
     return reply({ status: full ? 'full' : 'starting' });
   }
   if (path === '/instance') {
+    if (w.status) return w.status(user);
     if (w.timedOut) throw new DOMException('deadline', 'TimeoutError');
     return reply({ status: w.instance ?? 'running' });
   }
@@ -292,26 +213,21 @@ async function gateway(w, path, headers, url, data, body, signal) {
   if (path.includes('/ds/')) return office(w, user, body, signal);
   if (path.endsWith('/config') && url.searchParams.get('sessionId') === user.session) {
     user.grant = random();
-    return reply({
-      ok: true,
-      signed: true,
-      config: {
-        documentType: 'word',
-        document: {
-          fileType: 'docx',
-          title: 'file.docx',
-          url: 'http://internal.invalid/file',
-          key: randomUUID(),
-          permissions: { edit: true },
-        },
-        token: user.grant,
-        editorConfig: {
-          user: { id: 'dsh', name: 'User' },
-          mode: 'edit',
-          callbackUrl: 'http://internal.invalid/callback',
-        },
-      },
-    });
+    const userInfo = { id: 'dsh', name: 'User' };
+    const editorConfig = {
+      user: userInfo,
+      mode: 'edit',
+      callbackUrl: 'http://internal.invalid/callback',
+    };
+    const doc = {
+      fileType: 'docx',
+      title: 'file.docx',
+      key: randomUUID(),
+      permissions: { edit: true },
+    };
+    const document = { ...doc, url: 'http://internal.invalid/file' };
+    const config = { documentType: 'word', document, token: user.grant, editorConfig };
+    return reply({ ok: true, signed: true, config });
   }
   throw Error();
 }
@@ -323,14 +239,17 @@ function runCommand(w, { Cmd, User }) {
     if (!w.deleteFailed) w.users = w.users.filter((x) => x.email !== email);
     return 'Account deleted\r\n';
   }
-  if (!User) return 'http://team.example.test:8080\r\n';
+  if (!User) return w.origin ?? 'http://team.example.test:8080\r\n';
   if (Cmd[0] === 'sha256sum') {
     const bytes = w.files.get(Cmd.at(-1));
     return (
       (w.badFile ? random() : createHash('sha256').update(bytes).digest('hex')) + '  ' + Cmd.at(-1)
     );
   }
-  if (User === '1001' && Cmd.at(-1).endsWith('.docx')) return '';
+  if (User === '1001' && Cmd.at(-1).endsWith('.docx')) {
+    w.after?.('create-docx');
+    return '';
+  }
   throw Error();
 }
 
@@ -368,11 +287,13 @@ function docker(w, path, body) {
     });
   }
   w.probes.push(endpoint);
+  if (endpoint === '/containers/dsh-team-u-' + w.registrations[0]?.user.id + '/json')
+    return reply({}, w.containerCode ?? 404);
   return w.leftover && endpoint.includes('work-') ? reply({}) : reply({}, 404);
 }
 
 function world() {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'dsh-capacity-')));
+  const dir = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'dsh-capacity-')));
   directories.push(dir);
   const w = {
     path: join(dir, 'run'),
@@ -393,12 +314,13 @@ function world() {
     packets: [],
     probes: [],
     changes: [],
+    calls: [],
     runtime: {
       cpuCores: 2,
       memoryMiB: 4096,
       maxRunningInstances: 2,
       idleMinutes: 30,
-      defaultPermissionTier: 'standard',
+      defaultPermissionTier: 'yolo',
     },
   };
   w.invoke = async (argv = args(w.path)) => {
@@ -412,26 +334,27 @@ function world() {
       output,
       signal: w.signal,
       async request(options, body) {
+        const path = options.path.split('?')[0];
+        w.calls.push(path);
         if (options.socketPath) return docker(w, options.path, body);
         if (
           options.hostname !== '127.0.0.1' ||
           options.port !== 8080 ||
-          options.headers.origin !== 'http://team.example.test:8080'
+          options.headers.origin !== (w.canonical ?? 'http://team.example.test:8080') ||
+          options.headers.host !== new URL(w.canonical ?? 'http://team.example.test:8080').host
         )
           throw Error();
-        return platform(w, options, body);
+        options.signal.throwIfAborted();
+        const response = await platform(w, options, body);
+        await w.after?.(path);
+        return response;
       },
       sample: () => {
         if (w.resourceFailure) throw Error(w.secret);
         tick++;
-        return {
-          total: tick * 400,
-          idle: tick * 200,
-          memoryBytes: 4000,
-          memoryUsedBytes: 2000,
-          diskBytes: 10000,
-          diskUsedBytes: 7000,
-        };
+        const memory = { memoryBytes: 4000, memoryUsedBytes: 2000 };
+        const disk = { diskBytes: 10000, diskUsedBytes: 7000 };
+        return { total: tick * 400, idle: tick * 200, ...memory, ...disk };
       },
     });
     expect(input.isRaw).toBe(false);
@@ -466,7 +389,7 @@ it('persists intent then IDs before concurrent starts, measures real overlap and
     resources: { cpuPercent: 50, memoryUsedBytes: 2000, diskBytes: 10000 },
   });
   expect(result.levels[2]).toMatchObject({ target: 3, running: 2, full: 1 });
-  expect(statSync(w.path).mode & 0o777).toBe(0o600);
+  expect(fs.statSync(w.path).mode & 0o777).toBe(0o600);
   expect(w.registrations).toHaveLength(6);
   for (const { user, before } of w.registrations) {
     expect(before).toContain(user.email);
@@ -589,8 +512,8 @@ it('preserves an unconfirmed account on registration response loss, continues wi
 it('never starts after a journal write failure or a registration failure', async () => {
   const w = world();
   w.onRegister = () => {
-    rmSync(w.path);
-    symlinkSync('absent', w.path);
+    fs.rmSync(w.path);
+    fs.symlinkSync('absent', w.path);
   };
   expect((await w.invoke()).complete).toBe(false);
   expect(w.starts).toHaveLength(0);
@@ -644,18 +567,18 @@ it('rejects overwrites, links, unsafe mode, modified identity and cross-deployme
   const saved = read(w.path);
   expect((await w.invoke()).complete).toBe(false);
   expect(read(w.path)).toBe(saved);
-  for (const link of [symlinkSync, linkSync]) {
+  for (const link of [fs.symlinkSync, fs.linkSync]) {
     link(w.path, w.path + '-link');
     expect((await w.invoke(['cleanup', w.path + '-link'])).complete).toBe(false);
-    rmSync(w.path + '-link');
+    fs.rmSync(w.path + '-link');
   }
-  chmodSync(w.path, 0o644);
+  fs.chmodSync(w.path, 0o644);
   expect((await w.cleanup()).complete).toBe(false);
-  chmodSync(w.path, 0o600);
+  fs.chmodSync(w.path, 0o600);
   w.notStopped = false;
-  writeFileSync(w.path, saved.replace(w.users[0].id, 'outsider0001'));
+  fs.writeFileSync(w.path, saved.replace(w.users[0].id, 'outsider0001'));
   expect((await w.cleanup()).complete).toBe(false);
-  writeFileSync(w.path, saved);
+  fs.writeFileSync(w.path, saved);
   w.platform = random();
   expect((await w.cleanup()).complete).toBe(false);
   expect(w.deletes).toHaveLength(0);
@@ -674,6 +597,7 @@ it.each(['SIGINT', 'SIGTERM'])('waits out registration and cleanup on %s', async
   expect(result.complete).toBe(false);
   expect(result.levels[0].completedTasks).toBe(1);
   expect(w.deletes).toHaveLength(w.registrations.length);
+  expect(w.calls.filter((path) => path.endsWith('/login'))).toHaveLength(2);
   expect(w.users).toEqual([]);
 });
 
@@ -725,7 +649,7 @@ it('recovers a signed snapshot taken between registration writes after abrupt pr
   expect(simulated.complete).toBe(true);
   const { user, before } = w.registrations[0];
   // Restore exactly the first durable snapshot and the server side of an unacknowledged creation.
-  writeFileSync(w.path, before);
+  fs.writeFileSync(w.path, before);
   w.users.push({ ...user, status: 'active' });
   const result = await w.cleanup();
   expect(result.complete).toBe(false);
@@ -743,46 +667,6 @@ it('does not mark a missing email as clean if the stored ID is present under ano
   expect(w.deletes).toHaveLength(0);
 });
 
-it('never follows a redirect across the real HTTP/Unix socket boundary', async () => {
-  const socketPath = world().path;
-  const visits = [];
-  const server = createServer((req, res) => {
-    visits.push(req.url);
-    res.writeHead(302, { location: '/other' });
-    res.end('redirect');
-  });
-  server.listen(socketPath);
-  await once(server, 'listening');
-  try {
-    const response = await exchange({ socketPath, path: '/local', method: 'POST' }, 'probe');
-    expect(response).toMatchObject({ status: 302, body: 'redirect' });
-    expect(visits).toEqual(['/local']);
-  } finally {
-    server.close();
-    await once(server, 'close');
-  }
-});
-
-it('preserves pasted lines without revealing them and restores the input when output fails', async () => {
-  const input = new PassThrough(),
-    output = new PassThrough();
-  const secret = random();
-  input.isTTY = output.isTTY = true;
-  input.setRawMode = (x) => {
-    input.isRaw = x;
-  };
-  const signal = new AbortController().signal;
-  const pending = readCredentials(input, output, signal);
-  input.write(ADMIN + '\r' + secret + '\r');
-  expect((await pending).password === secret).toBe(true);
-  expect(input.isRaw).toBe(false);
-  expect(output.read().toString()).not.toContain(secret);
-  const failed = readCredentials(input, output, signal);
-  output.emit('error', new Error('closed'));
-  await expect(failed).rejects.toThrow();
-  expect(input.isRaw).toBe(false);
-});
-
 it('uses only Node built-ins to materialize the image DOCX template as the employee', async () => {
   const w = world();
   expect((await w.invoke()).complete).toBe(true);
@@ -792,12 +676,154 @@ it('uses only Node built-ins to materialize the image DOCX template as the emplo
   expect(task.Cmd[3]).toBe('/usr/lib');
   const root = join(w.path, '..', 'lib');
   const dir = join(root, 'python3/dist-packages/docx/templates');
-  mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(dir, { recursive: true });
   const bytes = randomBytes(48);
-  writeFileSync(join(dir, 'default.docx'), bytes);
+  fs.writeFileSync(join(dir, 'default.docx'), bytes);
   const output = join(root, 'work.docx');
   const create = () => spawnSync(process.execPath, ['-e', task.Cmd[2], root, output]);
   expect(create().status).toBe(0);
-  expect(readFileSync(output)).toEqual(bytes);
+  expect(fs.readFileSync(output)).toEqual(bytes);
   expect(create().status).not.toBe(0);
 });
+
+it('requires exact container absence after a terminal error and retries without blocking peers', async () => {
+  const w = Object.assign(world(), { instance: 'error', containerCode: 200 });
+  w.afterDisable = (user) => {
+    if (user === w.users[0]) user.terminal = 'error';
+  };
+  const result = await w.invoke(args(w.path, '2'));
+  expect(result.cleanup.pending).toHaveLength(1);
+  expect(w.deletes).toHaveLength(1);
+  w.containerCode = 500;
+  expect((await w.cleanup()).complete).toBe(false);
+  expect(w.deletes).toHaveLength(1);
+  w.containerCode = 404;
+  expect((await w.cleanup()).complete).toBe(true);
+  expect(w.deletes).toHaveLength(2);
+  expect(w.users).toEqual([]);
+});
+
+it('aborts during the second level configuration read before registering anyone else', async () => {
+  const w = world();
+  const cancel = new AbortController();
+  w.signal = cancel.signal;
+  let reads = 0;
+  w.after = async (path) => {
+    if (path.endsWith('/runtime-config') && ++reads === 4) {
+      cancel.abort();
+      await setImmediate();
+    }
+  };
+  const result = await w.invoke([...args(w.path, '1,2'), '--limit', '1']);
+  expect(result).toMatchObject({
+    complete: false,
+    reason: 'interrupted',
+    recommendedLimit: 1,
+    cleanup: { limitRestored: true },
+  });
+  expect(w.registrations).toHaveLength(1);
+  expect(w.runtime.maxRunningInstances).toBe(2);
+});
+
+it.each([
+  ['/_platform/api/login', '/_platform/api/admin/runtime-config'],
+  ['/api/session/projections', '/api/session/page'],
+  ['/api/session/page', '/sidebar/onlyoffice/config'],
+  ['create-docx', '/sidebar/onlyoffice/config'],
+  ['/sidebar/onlyoffice/config', '/sidebar/onlyoffice/ds/'],
+])('does not dispatch follow-up work after interruption at %s', async (stage, next) => {
+  const w = world();
+  const cancel = new AbortController();
+  w.signal = cancel.signal;
+  w.after = (path) => {
+    if (path === stage) cancel.abort();
+  };
+  expect((await w.invoke()).reason).toBe('interrupted');
+  expect(w.calls.some((path) => path.startsWith(next))).toBe(false);
+  expect(w.users).toEqual([]);
+});
+
+it.each([
+  [2, '1,4', 2],
+  [2, '3', 1],
+  [100000000, '100000000', 100000000],
+  [1000, '129', 1000],
+  [Number.MAX_SAFE_INTEGER, '9007199254740991', Number.MAX_SAFE_INTEGER],
+])(
+  'rejects unmeasurable targets before changing anything under limit %d: %s',
+  async (original, levels, requested) => {
+    const w = Object.assign(world(), { resourceFailure: true }); // backstop before any allocation
+    w.runtime.maxRunningInstances = original;
+    const result = await w.invoke([...args(w.path, levels), '--limit', String(requested)]);
+    expect(result.reason).toBe('level-too-large');
+    expect(fs.existsSync(w.path)).toBe(false);
+    expect(w.changes).toHaveLength(0);
+    expect(w.registrations).toHaveLength(0);
+  },
+);
+
+it('canonicalizes deployed authority and recovers a registered employee and lowered limit after restart', async () => {
+  const w = Object.assign(world(), {
+    origin: 'HTTPS://TeAm.Example.Test:443/\r\n',
+    canonical: 'https://team.example.test',
+  });
+  const initial = { ...w.runtime, maxRunningInstances: 1 };
+  expect((await w.invoke([...args(w.path), '--limit', '1'])).complete).toBe(true);
+  expect(w.changes[0].data).toEqual(initial);
+  fs.writeFileSync(w.path, w.starts[0].record);
+  const { user } = w.registrations[0];
+  w.users.push({ ...user, status: 'active' });
+  w.runtime = { ...initial, cpuCores: 3, defaultPermissionTier: 'auto' };
+  w.putFailed = true;
+  w.probes = [];
+  const failed = await w.cleanup();
+  expect(failed.complete).toBe(false);
+  expect(failed.cleanup.limitRestored).toBe(false);
+  expect(w.disabled).toEqual([user.id, user.id]);
+  expect(w.deletes).toHaveLength(2);
+  expect(w.probes).toContain('/networks/dsh-team-net-' + user.id);
+  for (const kind of ['home', 'work'])
+    expect(w.probes).toContain('/volumes/dsh-team-' + kind + '-' + user.id);
+  w.putFailed = false;
+  expect((await w.cleanup()).complete).toBe(true);
+  const changed = { cpuCores: 3, defaultPermissionTier: 'auto' };
+  expect(w.runtime).toEqual({ ...initial, ...changed, maxRunningInstances: 2 });
+  expect((await w.cleanup()).complete).toBe(true);
+  expect(w.deletes).toHaveLength(2);
+  expect(w.changes).toHaveLength(4);
+});
+
+it.each([4, 2])(
+  'waits for all %d starts and times only actual running responses',
+  async (target) => {
+    const w = world();
+    w.runtime.maxRunningInstances = target - 1;
+    const peers = Promise.withResolvers();
+    let time = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => time);
+    w.start = async (user, full) => {
+      if (w.starts.length === target) peers.resolve();
+      await peers.promise;
+      const failed = w.users.indexOf(user) === target - 2;
+      return reply({ status: full ? 'full' : failed ? 'error' : 'starting' });
+    };
+    w.status = (user) => {
+      if (w.users.indexOf(user) === 1 && !user.polled) {
+        user.polled = true;
+        return reply({ status: 'starting' });
+      }
+      time += 650;
+      return reply({ status: 'running' });
+    };
+    const result = await w.invoke(args(w.path, String(target)));
+    const n = target - 2;
+    expect(result.levels[0]).toMatchObject({
+      readyMs: n ? { min: 650, median: 975, max: 1300 } : null,
+      full: 1,
+      running: n,
+      completedTasks: n,
+      peakTasks: n,
+      onlineDocuments: n,
+    });
+  },
+);

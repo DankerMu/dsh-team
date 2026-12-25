@@ -1,17 +1,6 @@
 // Also shipped unchanged in the offline package. Use the platform image's Node runtime.
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
-import {
-  closeSync,
-  existsSync,
-  fsyncSync,
-  lstatSync,
-  openSync,
-  readFileSync,
-  realpathSync,
-  renameSync,
-  statfsSync,
-  writeFileSync,
-} from 'node:fs';
+import fs from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import os from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -30,6 +19,14 @@ function check(ok, reason = 'invalid-response') {
   if (!ok) throw new Refusal(reason);
 }
 const positive = (n) => Number.isSafeInteger(n) && n > 0;
+// Every ready employee issues a real model request and holds an editor at once.
+const MAX_LEVEL = 128;
+function reachable(levels, limit) {
+  if (!levels) return [];
+  const last = levels.find((n) => n > limit) ?? levels.at(-1);
+  check(last <= MAX_LEVEL && last - limit <= 1, 'level-too-large');
+  return levels.filter((n) => n <= last);
+}
 
 export function parseCapacity(argv) {
   const cleanup = argv[0] === 'cleanup';
@@ -92,16 +89,16 @@ export async function readCredentials(input, output, signal) {
 // Synchronous commits serialize concurrent registration replies. Rename only fully synced
 // snapshots. The private directory, including its independent signing key, stays with its owner.
 function durable(path, content) {
-  const fd = openSync(path, 'wx', 0o600);
+  const fd = fs.openSync(path, 'wx', 0o600);
   try {
-    writeFileSync(fd, content);
-    fsyncSync(fd);
+    fs.writeFileSync(fd, content);
+    fs.fsyncSync(fd);
   } finally {
-    closeSync(fd);
+    fs.closeSync(fd);
   }
 }
 function privateFile(path) {
-  const stat = lstatSync(path);
+  const stat = fs.lstatSync(path);
   check(
     stat.isFile() &&
       stat.nlink === 1 &&
@@ -114,19 +111,19 @@ function privateFile(path) {
 function journal({ file, cleanup }, deployment, original, requested) {
   const path = resolve(file);
   const dir = dirname(path);
-  const stat = lstatSync(dir);
+  const stat = fs.lstatSync(dir);
   check(
     stat.isDirectory() &&
-      dir === realpathSync(dir) &&
+      dir === fs.realpathSync(dir) &&
       stat.uid === process.getuid() &&
       !(stat.mode & 0o077),
     'private-directory-required',
   );
   const keyPath = join(dir, '.capacity-owner');
   check(path !== keyPath, 'invalid-path');
-  if (!cleanup && !existsSync(keyPath)) durable(keyPath, randomBytes(32));
+  if (!cleanup && !fs.existsSync(keyPath)) durable(keyPath, randomBytes(32));
   privateFile(keyPath);
-  const key = readFileSync(keyPath);
+  const key = fs.readFileSync(keyPath);
   check(key.length === 32, 'invalid-owner');
   const signature = (data) => createHmac('sha256', key).update(JSON.stringify(data)).digest('hex');
   let data = { deployment, original, requested, restored: original === requested, users: [] };
@@ -138,19 +135,19 @@ function journal({ file, cleanup }, deployment, original, requested) {
       check(inode === privateFile(path), 'record-changed');
       const next = join(dir, '.capacity-' + randomUUID());
       durable(next, content);
-      renameSync(next, path);
+      fs.renameSync(next, path);
     }
     inode = privateFile(path);
-    const fd = openSync(dir, 'r');
+    const fd = fs.openSync(dir, 'r');
     try {
-      fsyncSync(fd);
+      fs.fsyncSync(fd);
     } finally {
-      closeSync(fd);
+      fs.closeSync(fd);
     }
   };
   if (cleanup) {
     inode = privateFile(path);
-    const saved = JSON.parse(readFileSync(path, 'utf8'));
+    const saved = JSON.parse(fs.readFileSync(path, 'utf8'));
     check(
       saved.signature === signature(saved.data) && saved.data.deployment === deployment,
       'record-mismatch',
@@ -173,7 +170,8 @@ function journal({ file, cleanup }, deployment, original, requested) {
 
 export function exchange(options, body) {
   return new Promise((accept, reject) => {
-    const req = httpRequest(options, (res) => {
+    // Never delegate local sessions to a proxy-enabled global agent.
+    const req = httpRequest({ ...options, agent: false }, (res) => {
       let size = 0;
       const chunks = [];
       res.on('data', (chunk) => {
@@ -182,20 +180,17 @@ export function exchange(options, body) {
         else chunks.push(chunk);
       });
       res.on('error', reject);
-      res.on('end', () =>
-        accept({
-          status: res.statusCode,
-          headers: res.headers,
-          body: Buffer.concat(chunks).toString(),
-        }),
-      );
+      res.on('end', () => {
+        const { statusCode: status, headers } = res;
+        accept({ status, headers, body: Buffer.concat(chunks).toString() });
+      });
     });
     req.on('error', reject);
     req.end(body);
   });
 }
 
-async function localDeployment(request) {
+async function localDeployment(request, signal) {
   const docker = async (path, payload, status = 200) => {
     const response = await request(
       {
@@ -211,13 +206,15 @@ async function localDeployment(request) {
     if (status !== 404)
       return path.endsWith('/start') ? response.body.trim() : JSON.parse(response.body);
   };
-  const execute = async (container, Cmd, User) => {
+  const execute = async (container, Cmd, User, guard) => {
+    guard?.throwIfAborted();
     const { Id } = await docker(
       '/containers/' + container + '/exec',
       { AttachStdout: true, AttachStderr: true, Tty: true, User, Cmd },
       201,
     );
     check(DOCKER_ID.test(Id));
+    guard?.throwIfAborted();
     const output = await docker('/exec/' + Id + '/start', { Detach: false, Tty: true });
     const state = await docker('/exec/' + Id + '/json');
     check(
@@ -233,6 +230,7 @@ async function localDeployment(request) {
     check(row?.State === 'running' && DOCKER_ID.test(row.Id), 'container-missing');
     return row;
   };
+  signal.throwIfAborted();
   const platform = await container('dsh-team-platform');
   check(
     platform.Labels['com.docker.compose.service'] === 'platform' &&
@@ -243,26 +241,19 @@ async function localDeployment(request) {
     (p) =>
       p.Type === 'tcp' && p.PublicPort === p.PrivatePort && ['127.0.0.1', '0.0.0.0'].includes(p.IP),
   );
-  const origin = await execute(platform.Id, ['node', '-p', 'process.env.PLATFORM_PUBLIC_URL']);
-  const { host } = new URL(origin);
-  const call = async (path, method, body, headers, signal) => {
+  const cmd = ['node', '-p', 'process.env.PLATFORM_PUBLIC_URL'];
+  const { host, origin } = new URL(await execute(platform.Id, cmd, undefined, signal));
+  const call = async (path, method, body, extra, cancel) => {
     const timeout = AbortSignal.timeout(120000);
-    return request(
-      {
-        hostname: '127.0.0.1',
-        port,
-        path,
-        method,
-        headers: { ...headers, host, origin },
-        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-      },
-      body,
-    );
+    const signal = cancel ? AbortSignal.any([cancel, timeout]) : timeout;
+    const headers = { ...extra, host, origin };
+    return request({ hostname: '127.0.0.1', port, path, method, headers, signal }, body);
   };
-  async function employee(id) {
+  async function employee(id, guard) {
+    guard.throwIfAborted();
     const row = await container('dsh-team-u-' + id);
     check(row.Labels['dsh-team.user'] === id, 'container-mismatch');
-    return (cmd) => execute(row.Id, cmd, '1001');
+    return (cmd) => execute(row.Id, cmd, '1001', guard);
   }
   const remove = async (email) => {
     check(
@@ -271,19 +262,21 @@ async function localDeployment(request) {
       'delete-failed',
     );
   };
+  const noContainer = (id) => docker('/containers/dsh-team-u-' + id + '/json', undefined, 404);
   const absent = async (id) => {
+    await noContainer(id);
     for (const path of [
       '/volumes/dsh-team-home-' + id,
       '/volumes/dsh-team-work-' + id,
       '/networks/dsh-team-net-' + id,
-      '/containers/dsh-team-u-' + id + '/json',
     ])
       await docker(path, undefined, 404);
   };
-  return { deployment: platform.Id, call, remove, absent, employee };
+  return { deployment: platform.Id, call, remove, absent, employee, noContainer };
 }
 
-async function login(call, credentials, role, id) {
+async function login(call, credentials, role, id, signal) {
+  signal?.throwIfAborted();
   const response = await call(API + '/login', 'POST', JSON.stringify(credentials), JSON_TYPE);
   check(response.status === 200, 'login-rejected');
   const account = JSON.parse(response.body);
@@ -297,6 +290,7 @@ async function login(call, credentials, role, id) {
   const cookie = response.headers['set-cookie'][0].split(';')[0];
   check(/^platform_session=[a-f0-9]{64}$/.test(cookie));
   async function json(path, body, method = body ? 'POST' : 'GET', expected = 200) {
+    signal?.throwIfAborted();
     const res = await call(
       path,
       method,
@@ -405,6 +399,7 @@ function participant(state, msg) {
 // Socket.IO over Engine.IO polling via the employee's same-origin ONLYOFFICE proxy.
 // Readiness is revocable. Keep consuming heartbeats and disconnects until the shared sample.
 export async function openCollaboration(config, poll, signal = AbortSignal.timeout(120000)) {
+  signal.throwIfAborted();
   const auth = connectPacket(config);
   const base = '/sidebar/onlyoffice/ds/doc/' + config.document.key + '/c/?EIO=4&transport=polling';
   const hello = await poll(base, undefined, signal);
@@ -418,13 +413,16 @@ export async function openCollaboration(config, poll, signal = AbortSignal.timeo
   const ready = Promise.withResolvers();
   const send = async (body) => check((await poll(path, body)) === 'ok');
   const loop = async () => {
+    signal.throwIfAborted();
     await send('40' + JSON.stringify(auth));
     while (!closing) {
+      signal.throwIfAborted();
       const deadline = AbortSignal.timeout(pingInterval + pingTimeout);
       const read = AbortSignal.any([signal, stop.signal, deadline]);
       const payload = await poll(path, undefined, read);
       if (closing) return;
       for (const packet of payload.split('\x1e')) {
+        signal.throwIfAborted();
         if (packet === '2') await send('3');
         else await socketEvent(state, packet, auth, send);
       }
@@ -451,7 +449,8 @@ export async function openCollaboration(config, poll, signal = AbortSignal.timeo
   };
 }
 
-async function register(ctx) {
+async function register(ctx, signal) {
+  signal.throwIfAborted();
   const user = {
     email: 'capacity-' + randomBytes(20).toString('hex') + '@example.invalid',
     id: null,
@@ -465,7 +464,7 @@ async function register(ctx) {
   check(USER_ID.test(account.id) && account.email === user.email && account.role === 'employee');
   user.id = account.id;
   ctx.save();
-  return { ...(await login(ctx.call, credentials, 'employee', user.id)), id: user.id };
+  return { ...(await login(ctx.call, credentials, 'employee', user.id, signal)), id: user.id };
 }
 
 async function start(employee, signal) {
@@ -477,6 +476,7 @@ async function start(employee, signal) {
   }
   if (result.status === 'running') employee.ms = Math.round(performance.now() - begin);
   else check(result.status === 'full', 'start-failed');
+  return employee;
 }
 
 async function history(rpc, sessionId, requestId, signal) {
@@ -536,7 +536,7 @@ async function task(ctx, employee, signal) {
   check(sent.accepted === true);
   employee.turn = await history(rpc, sessionId, requestId, signal);
   check(employee.turn.completed, 'turn-failed');
-  const exec = await ctx.employee(id);
+  const exec = await ctx.employee(id, signal);
   const actual = await exec(['sha256sum', file]);
   check(actual.split(' ')[0] === createHash('sha256').update(bytes).digest('hex'), 'wrong-bytes');
   employee.done = true;
@@ -590,14 +590,14 @@ export function sampleHost(
   file,
   {
     platform = process.platform,
-    container = existsSync('/.dockerenv'),
-    read = readFileSync,
+    container = fs.existsSync('/.dockerenv'),
+    read = fs.readFileSync,
     host = os,
   } = {},
 ) {
   check(platform === 'darwin' || platform === 'linux', 'unsupported-host');
   const counters = platform === 'darwin' ? darwinCounters(host) : linuxCounters(container, read);
-  const { blocks, bfree, bsize } = statfsSync(file);
+  const { blocks, bfree, bsize } = fs.statfsSync(file);
   const diskBytes = blocks * bsize;
   return {
     ...counters,
@@ -622,7 +622,7 @@ function resources(before, { idle, total, ...bytes }) {
   return { ...bytes, cpuPercent: Math.round(percent * 100) / 100 };
 }
 
-async function cleanupUser({ api, remove, absent }, { id, email }) {
+async function cleanupUser({ api, remove, absent, noContainer }, { id, email }) {
   check(id, 'unconfirmed-registration');
   async function lookup() {
     const { items, total } = await api(
@@ -640,7 +640,8 @@ async function cleanupUser({ api, remove, absent }, { id, email }) {
     await api('/admin/users/' + id + '/status', { status: 'disabled' }, 'PUT', 204);
     const { items } = await api('/admin/instances');
     const row = items.find((x) => x.userId === id && x.email === email);
-    check(['stopped', 'not-created'].includes(row?.status), 'not-stopped');
+    if (row?.status === 'error') await noContainer(id);
+    else check(['stopped', 'not-created'].includes(row?.status), 'not-stopped');
     // The deployed deletion command takes an email. Re-read the exact disabled identity last.
     check((await lookup())?.status === 'disabled', 'ownership-uncertain');
     await remove(email);
@@ -692,26 +693,21 @@ async function batch(items, fn, row) {
 
 async function measure(ctx, target, row) {
   const { maxRunningInstances, cpuCores, memoryMiB } = await ctx.api(RUNTIME);
+  ctx.signal.throwIfAborted();
   check(maxRunningInstances === ctx.data.requested && positive(memoryMiB) && cpuCores > 0);
   row.limits = { maxRunningInstances, cpuCores, memoryMiB };
   const before = ctx.sample();
   const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(300000)]);
-  const people = await batch(Array.from({ length: target }), () => register(ctx), row);
+  const people = await batch(Array.from({ length: target }), () => register(ctx, signal), row);
   signal.throwIfAborted();
-  const started = await batch(
-    people,
-    async (employee) => {
-      await start(employee, signal);
-      return employee;
-    },
-    row,
-  );
+  const started = await batch(people, (e) => start(e, signal), row);
   const ready = started.filter((e) => e.ms !== undefined);
   row.full = started.length - ready.length;
   row.readyMs = timing(ready.map((e) => e.ms));
   try {
     signal.throwIfAborted();
     await batch(ready, (e) => task(ctx, e, signal), row);
+    signal.throwIfAborted();
     const turns = ready.map((e) => e.turn).filter(Boolean);
     row.peakTasks = Math.max(
       0,
@@ -719,6 +715,7 @@ async function measure(ctx, target, row) {
     );
     row.completedTasks = ready.filter((e) => e.done).length;
     const { items } = await ctx.api('/admin/instances');
+    signal.throwIfAborted();
     row.running = ready.filter((e) =>
       items.some((x) => x.userId === e.id && x.status === 'running'),
     ).length;
@@ -734,9 +731,9 @@ async function measure(ctx, target, row) {
   );
 }
 
-async function runLevels(ctx, result, options, settings) {
+async function runLevels(ctx, result, levels, settings) {
   if (!ctx.data.restored) await setLimit(ctx.api, settings, ctx.data.requested);
-  for (const target of options.levels) {
+  for (const target of levels) {
     ctx.signal.throwIfAborted();
     const row = {
       target,
@@ -777,12 +774,16 @@ export async function runCapacity(
   try {
     const options = parseCapacity(argv);
     const credentials = await readCredentials(input, output, signal);
-    const local = await localDeployment(request);
+    const local = await localDeployment(request, signal);
+    signal.throwIfAborted();
     const { api } = await login(local.call, credentials, 'admin');
+    signal.throwIfAborted();
     const settings = await api(RUNTIME);
+    signal.throwIfAborted();
     const original = settings.maxRunningInstances;
     const requested = options.limit ?? original;
     check(positive(original) && requested <= original, 'invalid-limit');
+    const levels = reachable(options.levels, requested);
     const record = journal(options, local.deployment, original, requested);
     const ctx = {
       ...record,
@@ -793,7 +794,7 @@ export async function runCapacity(
     };
     try {
       signal.throwIfAborted();
-      if (!options.cleanup) await runLevels(ctx, result, options, settings);
+      if (!options.cleanup) await runLevels(ctx, result, levels, settings);
     } finally {
       if (!result.cleanup.pending.length) await cleanup(ctx, result);
       result.cleanup.removed = ctx.data.users.filter((user) => user.removed).length;
