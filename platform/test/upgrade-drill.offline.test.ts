@@ -12,6 +12,7 @@ import {
   rmSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual, parseEnv } from 'node:util';
 import { it } from 'vitest';
 import { requireOwnEmployees } from './backup-restore-fixture.ts';
@@ -182,6 +183,25 @@ async function maintenance(
     command === 'restore' ? join(host.packages.new, 'deploy/restore.sh') : `deploy/${command}.sh`;
   const answer = await host.run('sh', [script, ...args], { cwd, timeout: SCRIPT_MS });
   assertScript(answer, refusal);
+}
+
+// The preceding Session read can dirty activity for the platform's one-second writeback.
+// Require two stable ticks of the entire tree, including the WAL, before taking the baseline.
+async function waitForStableDeployment(directory: string) {
+  const deadline = performance.now() + 10_000;
+  let previous = tree(directory);
+  let stableSince = performance.now();
+  while (performance.now() + 1_000 <= deadline) {
+    await delay(1_000);
+    const current = tree(directory);
+    const now = performance.now();
+    if (now > deadline) break;
+    if (!isDeepStrictEqual(previous, current)) {
+      previous = current;
+      stableSince = now;
+    } else if (now - stableSince >= 2_000) return;
+  }
+  throw new DrillFailure('deployment tree did not settle');
 }
 
 async function refused(ctx: Context, command: () => Promise<void>, employee?: Employee) {
@@ -392,6 +412,7 @@ async function packageRoundTrip(ctx: Context) {
     const damaged = join(ctx.scratch, 'damaged');
     cpSync(fresh, damaged, { recursive: true, errorOnExist: true, force: false });
     appendFileSync(join(damaged, 'platform-data.tar'), 'damaged');
+    await waitForStableDeployment(deployment.directory);
     await refused(
       ctx,
       () => maintenance(ctx, 'restore', [damaged, '--confirm'], user, 'damaged'),
