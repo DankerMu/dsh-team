@@ -21,7 +21,7 @@ import type { ArchiveShape, Lane, LaneOptions, Scenario } from './vps-lane-fixtu
 
 const REPOSITORY = fileURLToPath(new URL('../../', import.meta.url));
 const SUBFONT = 'assets/fonts/sub/b.otf';
-// Design decision 16's tree through 33.1, with the fixture's two synthetic fonts.
+// Design decision 16's tree through 38.1, with the fixture's two synthetic fonts.
 const TREE = [
   '.env.example',
   FONT,
@@ -41,13 +41,23 @@ const TREE = [
   'images/platform.tar',
   'images/user.tar',
   'manifest.sha256',
+  'scripts/capacity.mjs',
 ];
 // The package's source files, committed into the fixture repository with their real bytes.
 const FILES = TREE.filter((path) => !/^(assets\/|images|manifest\.sha256$)/.test(path));
 const SOURCES = Object.fromEntries(
   FILES.map((path) => [path, readFileSync(join(REPOSITORY, path))]),
 );
-const DIRECTORIES = ['', 'assets', 'assets/fonts', 'assets/fonts/sub', 'deploy', 'docs', 'images'];
+const DIRECTORIES = [
+  '',
+  'assets',
+  'assets/fonts',
+  'assets/fonts/sub',
+  'deploy',
+  'docs',
+  'images',
+  'scripts',
+];
 const EXECUTABLES = [
   'deploy/backup.sh',
   'deploy/import.sh',
@@ -149,9 +159,9 @@ it(
       expect(readFileSync(join(pkg, `images/${role}.tar`))).toEqual(readFileSync(oci[role] ?? ''));
     expect(statSync(join(lane.repo, FONT)).mode & 0o777).toBe(0o600);
     const modes = (paths: string[]) => paths.map((path) => statSync(join(pkg, path)).mode & 0o777);
-    expect(modes([...DIRECTORIES, ...EXECUTABLES])).toEqual(Array(13).fill(0o755));
+    expect(modes([...DIRECTORIES, ...EXECUTABLES])).toEqual(Array(14).fill(0o755));
     expect(modes(TREE.filter((path) => !EXECUTABLES.includes(path)))).toEqual(
-      Array(12).fill(0o644),
+      Array(13).fill(0o644),
     );
     expect(readFileSync(join(pkg, 'images.json'), 'utf8')).toBe(imagesJson(tags, world.digests));
     const listed = TREE.filter((path) => path !== 'manifest.sha256')
