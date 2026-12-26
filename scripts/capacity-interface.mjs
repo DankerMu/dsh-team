@@ -1,0 +1,368 @@
+import { request as httpRequest } from 'node:http';
+import { createInterface } from 'node:readline/promises';
+import { Writable } from 'node:stream';
+
+const USER_ID = /^[a-z0-9]{12}$/;
+const DOCKER_ID = /^[a-f0-9]{64}$/;
+const API = '/_platform/api';
+const JSON_TYPE = { 'content-type': 'application/json' };
+class Refusal extends Error {}
+function check(ok, reason = 'invalid-response') {
+  if (!ok) throw new Refusal(reason);
+}
+const positive = (n) => Number.isSafeInteger(n) && n > 0;
+
+async function readCredentials(input, output, signal) {
+  check(input.isTTY && output.isTTY && !input.isRaw, 'interactive-terminal-required');
+  const terminal = createInterface({
+    input,
+    output: new Writable({
+      write(_data, _encoding, done) {
+        done();
+      },
+    }),
+    terminal: true,
+    historySize: 0,
+  });
+  const stop = () => terminal.close();
+  terminal.once('SIGINT', stop).once('error', stop);
+  output.once('error', stop);
+  signal.addEventListener('abort', stop, { once: true });
+  const lines = terminal[Symbol.asyncIterator]();
+  async function ask(label) {
+    signal.throwIfAborted();
+    output.write('Administrator ' + label + ': ');
+    const { value: answer } = await lines.next();
+    output.write('\n');
+    check(answer?.length, 'missing-input');
+    return answer;
+  }
+  try {
+    return { email: (await ask('email')).trim().toLowerCase(), password: await ask('password') };
+  } finally {
+    signal.removeEventListener('abort', stop);
+    output.off('error', stop);
+    terminal.close();
+  }
+}
+
+function exchange(options, body) {
+  return new Promise((accept, reject) => {
+    // Never delegate local sessions to a proxy-enabled global agent.
+    const req = httpRequest({ ...options, agent: false }, (res) => {
+      let size = 0;
+      const chunks = [];
+      res.on('data', (chunk) => {
+        size += chunk.length;
+        if (size > 8 * 1024 * 1024) res.destroy(new Refusal('oversize-response'));
+        else chunks.push(chunk);
+      });
+      res.on('error', reject);
+      res.on('end', () => {
+        const { statusCode: status, headers } = res;
+        accept({ status, headers, body: Buffer.concat(chunks).toString() });
+      });
+    });
+    req.on('error', reject);
+    req.end(body);
+  });
+}
+
+async function localDeployment(request, signal) {
+  const docker = async (path, payload, status = 200) => {
+    const response = await request(
+      {
+        socketPath: '/var/run/docker.sock',
+        path: '/v1.44' + path,
+        method: payload ? 'POST' : 'GET',
+        headers: JSON_TYPE,
+        signal: AbortSignal.timeout(120000),
+      },
+      JSON.stringify(payload),
+    );
+    check(response.status === status, 'docker-failed');
+    if (status !== 404 && status !== 204)
+      return path.endsWith('/start') ? response.body.trim() : JSON.parse(response.body);
+  };
+  const execute = async (container, Cmd, User, guard) => {
+    guard?.throwIfAborted();
+    const { Id } = await docker(
+      '/containers/' + container + '/exec',
+      { AttachStdout: true, AttachStderr: true, Tty: true, User, Cmd },
+      201,
+    );
+    check(DOCKER_ID.test(Id));
+    guard?.throwIfAborted();
+    const output = await docker('/exec/' + Id + '/start', { Detach: false, Tty: true });
+    const state = await docker('/exec/' + Id + '/json');
+    check(
+      state.ContainerID === container && state.Running === false && state.ExitCode === 0,
+      'exec-failed',
+    );
+    return output;
+  };
+  const container = async (name) => {
+    const filters = encodeURIComponent(JSON.stringify({ name: ['^/' + name + '$'] }));
+    const rows = await docker('/containers/json?filters=' + filters);
+    const row = rows.find((r) => r.Names.includes('/' + name));
+    check(row?.State === 'running' && DOCKER_ID.test(row.Id), 'container-missing');
+    return row;
+  };
+  signal.throwIfAborted();
+  const platform = await container('dsh-team-platform');
+  check(
+    platform.Labels['com.docker.compose.service'] === 'platform' &&
+      platform.Labels['com.docker.compose.project'],
+    'unexpected-platform',
+  );
+  const { PublicPort: port } = platform.Ports.find(
+    (p) =>
+      p.Type === 'tcp' && p.PublicPort === p.PrivatePort && ['127.0.0.1', '0.0.0.0'].includes(p.IP),
+  );
+  const cmd = ['node', '-p', 'process.env.PLATFORM_PUBLIC_URL'];
+  const { host, origin } = new URL(await execute(platform.Id, cmd, undefined, signal));
+  const call = async (path, method, body, extra, cancel) => {
+    const timeout = AbortSignal.timeout(120000);
+    const signal = cancel ? AbortSignal.any([cancel, timeout]) : timeout;
+    const headers = { ...extra, host, origin };
+    return request({ hostname: '127.0.0.1', port, path, method, headers, signal }, body);
+  };
+  async function employee(id, guard) {
+    guard.throwIfAborted();
+    const row = await container('dsh-team-u-' + id);
+    check(row.Labels['dsh-team.user'] === id, 'container-mismatch');
+    return { container: row.Id, exec: (cmd) => execute(row.Id, cmd, '1001', guard) };
+  }
+  // Inspect the exact container used to verify the file. Never resolve a fresh kill target by name.
+  async function inspect({ id, container: expected }, guard) {
+    guard.throwIfAborted();
+    check(DOCKER_ID.test(expected) && expected !== platform.Id, 'container-mismatch');
+    const info = await docker('/containers/' + expected + '/json');
+    check(
+      info.Id === expected &&
+        info.Name === '/dsh-team-u-' + id &&
+        info.Config.Labels['dsh-team.user'] === id,
+      'container-mismatch',
+    );
+    return info.State;
+  }
+  const confirmPlatform = async () =>
+    check((await container('dsh-team-platform')).Id === platform.Id, 'deployment-changed');
+  const kill = (id) => docker('/containers/' + id + '/kill?signal=KILL', {}, 204);
+  const remove = async (email) => {
+    check(
+      (await execute(platform.Id, ['node', 'platform/dist/cli.js', 'admin', 'delete', email])) ===
+        'Account deleted',
+      'delete-failed',
+    );
+  };
+  const noContainer = (id) => docker('/containers/dsh-team-u-' + id + '/json', undefined, 404);
+  const absent = async (id) => {
+    await noContainer(id);
+    for (const path of [
+      '/volumes/dsh-team-home-' + id,
+      '/volumes/dsh-team-work-' + id,
+      '/networks/dsh-team-net-' + id,
+    ])
+      await docker(path, undefined, 404);
+  };
+  return {
+    deployment: platform.Id,
+    call,
+    remove,
+    absent,
+    employee,
+    noContainer,
+    inspect,
+    confirmPlatform,
+    kill,
+  };
+}
+
+async function login(call, credentials, role, id, signal) {
+  signal?.throwIfAborted();
+  const response = await call(API + '/login', 'POST', JSON.stringify(credentials), JSON_TYPE);
+  check(response.status === 200, 'login-rejected');
+  const account = JSON.parse(response.body);
+  check(
+    account.role === role &&
+      account.email === credentials.email &&
+      USER_ID.test(account.id) &&
+      (!id || account.id === id),
+    'identity-mismatch',
+  );
+  const cookie = response.headers['set-cookie'][0].split(';')[0];
+  check(/^platform_session=[a-f0-9]{64}$/.test(cookie));
+  async function json(path, body, method = body ? 'POST' : 'GET', expected = 200) {
+    signal?.throwIfAborted();
+    const res = await call(
+      path,
+      method,
+      JSON.stringify(body),
+      body ? { cookie, ...JSON_TYPE } : { cookie },
+    );
+    check(res.status === expected, 'platform-request-failed');
+    if (expected !== 204) return JSON.parse(res.body);
+  }
+  async function poll(path, body, signal) {
+    const res = await call(
+      path,
+      body ? 'POST' : 'GET',
+      body,
+      { cookie, 'content-type': 'text/plain;charset=UTF-8' },
+      signal,
+    );
+    check(res.status === 200, 'collaboration-transport');
+    return res.body;
+  }
+  return { json, poll, api: (path, ...args) => json(API + path, ...args) };
+}
+
+function connectPacket({ document, editorConfig, token }) {
+  const { key: id, url, title, permissions, fileType: format } = document;
+  const { user, callbackUrl: documentCallbackUrl, mode } = editorConfig;
+  check(
+    /^[a-zA-Z0-9._=-]{1,128}$/.test(id) &&
+      typeof token === 'string' &&
+      token.length > 0 &&
+      permissions.edit === true &&
+      mode === 'edit' &&
+      format === 'docx',
+  );
+  const openCmd = {
+    c: 'open',
+    id,
+    userid: user.id,
+    format,
+    url,
+    title,
+    nobase64: true,
+    outputformat: 8193,
+  };
+  const data = {
+    type: 'auth',
+    docid: id,
+    documentCallbackUrl,
+    user: { id: user.id, username: user.name },
+    editorType: 0,
+    documentFormatSave: 65,
+    // A resumed editor can authenticate without opening the initial document.
+    sessionId: null,
+    sessionTimeConnect: null,
+    sessionTimeIdle: 0,
+    lastOtherSaveTime: -1,
+    isCloseCoAuthoring: false,
+    block: [],
+    mode,
+    permissions,
+    token,
+    jwtOpen: token,
+    openCmd,
+  };
+  return { token, data };
+}
+
+function socketEvent(state, packet, auth, send) {
+  check(!/^(1|41|44)/.test(packet), 'disconnected');
+  if (packet.startsWith('40')) state.connected = true;
+  if (!packet.startsWith('42')) return;
+  const [event, msg] = JSON.parse(packet.slice(2));
+  if (event !== 'message') return;
+  check(!['error', 'disconnectReason', 'drop'].includes(msg.type));
+  // Document Server 9.4.0 issues the license after Socket.IO CONNECT. CONNECT
+  // alone does not authorize the document. Send the signed auth event exactly once.
+  if (msg.type === 'license') {
+    check(state.connected && msg.result !== false, 'license-rejected');
+    if (state.sent) return;
+    state.sent = true;
+    return send('42' + JSON.stringify(['message', auth.data]));
+  }
+  participant(state, msg);
+}
+
+function participant(state, msg) {
+  if (msg.type === 'auth') {
+    check(state.sent && msg.result === 1 && positive(msg.indexUser));
+    state.id = state.user + msg.indexUser;
+  }
+  if (state.id && ['auth', 'connectState'].includes(msg.type)) {
+    check(
+      msg.participants.some(
+        (p) => p.id === state.id && p.idOriginal === state.user && p.view === false,
+      ),
+      'editor-absent',
+    );
+  }
+  if (msg.type === 'documentOpen') {
+    const { type, status, data } = msg.data;
+    check(state.sent && type === 'open' && status === 'ok' && data?.['Editor.bin'], 'open-failed');
+    state.open = true;
+  }
+}
+
+// Socket.IO over Engine.IO polling via the employee's same-origin ONLYOFFICE proxy.
+// Readiness is revocable. Keep consuming heartbeats and disconnects until the shared sample.
+async function openCollaboration(config, poll, signal = AbortSignal.timeout(120000)) {
+  signal.throwIfAborted();
+  const auth = connectPacket(config);
+  const base = '/sidebar/onlyoffice/ds/doc/' + config.document.key + '/c/?EIO=4&transport=polling';
+  const hello = await poll(base, undefined, signal);
+  check(hello.startsWith('0'));
+  const { sid, pingInterval, pingTimeout } = JSON.parse(hello.slice(1));
+  check(sid && positive(pingInterval) && positive(pingTimeout));
+  const path = base + '&sid=' + encodeURIComponent(sid);
+  const state = { user: config.editorConfig.user.id };
+  const stop = new AbortController();
+  let closing = false;
+  const ready = Promise.withResolvers();
+  const send = async (body) => check((await poll(path, body)) === 'ok');
+  const loop = async () => {
+    signal.throwIfAborted();
+    await send('40' + JSON.stringify(auth));
+    while (!closing) {
+      signal.throwIfAborted();
+      const deadline = AbortSignal.timeout(pingInterval + pingTimeout);
+      const read = AbortSignal.any([signal, stop.signal, deadline]);
+      const payload = await poll(path, undefined, read);
+      if (closing) return;
+      for (const packet of payload.split('\x1e')) {
+        signal.throwIfAborted();
+        if (packet === '2') await send('3');
+        else await socketEvent(state, packet, auth, send);
+      }
+      if (state.id && state.open) ready.resolve();
+    }
+  };
+  const finished = loop().catch(() => {
+    stop.abort();
+    ready.resolve();
+  });
+  await ready.promise;
+  return {
+    online: () => !stop.signal.aborted,
+    async close() {
+      closing = true;
+      try {
+        // Aborting the outstanding GET first can make Engine.IO discard the SID.
+        await send('41\x1e1');
+      } finally {
+        stop.abort();
+        await finished;
+      }
+    },
+  };
+}
+
+export {
+  API,
+  JSON_TYPE,
+  Refusal,
+  USER_ID,
+  check,
+  exchange,
+  localDeployment,
+  login,
+  openCollaboration,
+  positive,
+  readCredentials,
+};

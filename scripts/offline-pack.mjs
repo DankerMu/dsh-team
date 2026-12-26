@@ -6,7 +6,9 @@ import {
   chmodSync,
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
+  readFileSync,
   readdirSync,
   renameSync,
   rmSync,
@@ -20,6 +22,8 @@ import { DOCUMENT_SERVER_IMAGE, probeFonts } from './test-stack-prerequisites.mj
 
 // The package's source files, taken from `git archive <sha>`, in byte order. A group that adds a
 // package file adds it here, to the tree in offline-pack.integration.test.ts and to the fixture.
+const CAPACITY = 'scripts/capacity.mjs';
+const INTERFACE = 'scripts/capacity-interface.mjs';
 const FILES = [
   '.env.example',
   'deploy/backup.sh',
@@ -32,7 +36,7 @@ const FILES = [
   'deploy/upgrade.sh',
   'docs/DEPLOY.md',
   'docs/INSTALL.md',
-  'scripts/capacity.mjs',
+  CAPACITY,
 ];
 // The OCI index digest of onlyoffice/documentserver:9.4.0 on Docker Hub (baseline §4).
 const PIN = 'sha256:e3da62a847b9a5d51a11f73cfea1d9c13c3be3809614490d4edddcf01dcf919b';
@@ -129,13 +133,67 @@ function readArchive(stage, role, tag) {
   return { manifest: images[0].digest, config: `sha256:${config.slice('blobs/sha256/'.length)}` };
 }
 
+// Node exposes the ES module parser behind a process flag. Parse only, never evaluate an
+// archived script during packaging. Keep diagnostics independent of script contents.
+function validateCapacity(sources) {
+  const parser = `
+    import { readFileSync } from 'node:fs';
+    import { isBuiltin } from 'node:module';
+    import { SourceTextModule } from 'node:vm';
+    for (const source of JSON.parse(readFileSync(0, 'utf8'))) {
+      const { moduleRequests } = new SourceTextModule(source);
+      if (moduleRequests.some(({specifier}) => !isBuiltin(specifier))) process.exitCode = 1;
+    }
+  `;
+  const result = spawnSync(
+    process.execPath,
+    ['--experimental-vm-modules', '--input-type=module', '-e', parser],
+    {
+      input: JSON.stringify(sources),
+      env: {},
+      stdio: ['pipe', 'ignore', 'ignore'],
+    },
+  );
+  if (result.status !== 0) throw new LaneRefusal('invalid capacity module');
+}
+
+// One static named import, matched by the interface's final export. No resolution of paths
+// from source text. The two modules share no private names and need only Node built-ins.
+function assembleCapacity(stage, split) {
+  const source = (path) => {
+    const file = join(stage, path);
+    if (!lstatSync(file).isFile()) throw new LaneRefusal('invalid capacity file');
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(file));
+  };
+  const entry = source(CAPACITY);
+  if (!split) return validateCapacity([entry]);
+  const helper = source(INTERFACE);
+  const seam = /^import (\{[\w,\s]+\}) from '\.\/capacity-interface\.mjs';\n/m.exec(entry);
+  const end = 'export ' + seam?.[1] + ';\n';
+  if (!seam || !helper.endsWith(end)) throw new LaneRefusal('invalid capacity interface');
+  const combined = entry.replace(seam[0], () => helper.slice(0, -end.length));
+  validateCapacity([helper, combined]);
+  writeFileSync(join(stage, CAPACITY), combined);
+  rmSync(join(stage, INTERFACE));
+}
+
 /** Steps 1-8 into `stage`; any failure propagates to the caller's cleanup. */
 async function assemble({ root, sha, fonts, tags }, work, stage) {
   mkdirSync(join(stage, 'images'), { recursive: true });
-  capture('git', ['archive', '--format=tar', '-o', join(work, 'files.tar'), sha, '--', ...FILES], {
-    cwd: root,
-  });
+  // Earlier commits already have a standalone entry. Do not borrow modules from the checkout.
+  const split =
+    capture('git', ['ls-tree', '--name-only', sha, '--', INTERFACE], { cwd: root }).trim() ===
+    INTERFACE;
+  const filesToExtract = split ? [...FILES, INTERFACE] : FILES;
+  capture(
+    'git',
+    ['archive', '--format=tar', '-o', join(work, 'files.tar'), sha, '--', ...filesToExtract],
+    {
+      cwd: root,
+    },
+  );
   capture('tar', ['-xf', join(work, 'files.tar')], { cwd: stage });
+  assembleCapacity(stage, split);
 
   log(`pull ${PINNED}`);
   capture('docker', ['pull', '--platform', 'linux/amd64', PINNED]);

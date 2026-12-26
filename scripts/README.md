@@ -169,6 +169,7 @@ Prerequisites: local Docker Buildx for linux/amd64, network access to pull the D
 
 - Before any write, pull or build it refuses: other than one argument, or anything but a 40-character lowercase sha; a sha that is no commit; `assets/fonts/` without a font file (the `pnpm test:stack` check) or with an entry that is neither a directory nor a regular file; an existing package or `.work` directory; an existing local `dsh-team-platform:<sha12>` or `dsh-team-user:<sha12>`; a missing local `onlyoffice/documentserver:9.4.0`, or one without `PIN`.
 - The source files listed in its `FILES` come from `git archive <sha>`, never the working tree; the fonts come from the running checkout. The script and `FILES` are those of the running checkout, so `<sha>` must contain every listed file.
+- For capacity measurement the packer takes both `scripts/capacity.mjs` and its interface module from that commit. It substitutes the interface source at the single matching named import, checks module syntax and static dependencies without executing the capacity code, and ships only `scripts/capacity.mjs`. Its manifest entry covers the combined bytes. Older commits with an already standalone script retain their original bytes.
 - It pulls `onlyoffice/documentserver@<PIN>` for linux/amd64 and saves the local tag, then builds the platform and user images tagged `dsh-team-platform:<sha12>` and `dsh-team-user:<sha12>` with the shared lane build. Each archive must hold one image manifest (attestations aside), tagged exactly as `images.json` records, for linux/amd64.
 - It writes `images.json` and `manifest.sha256` from the archives and files, sets the modes (directories and `deploy/*.sh` 0755, the rest 0644) and runs the package's own `deploy/import.sh --verify-only` before moving it into place.
 - The only local tags it removes are its own two package tags; it never creates, removes or retags a Document Server tag. Any failure after the claim removes the `.work` directory, and no package directory appears.
@@ -216,6 +217,22 @@ CPU utilization averages busy time across the host over each level. Memory and d
 - Disk figures describe the filesystem **holding the record**, using total minus free blocks. Place the directory on the Docker data filesystem to measure that disk.
 
 The first incomplete level stops escalation. `firstFull` identifies a full response and `recommendedLimit` is the largest fully verified level, or null with a reason if none passed. An interruption, incomplete measurement or cleanup failure exits nonzero with `complete: false`. SIGINT and SIGTERM let in-flight work settle before cleanup. After each level or during recovery, the script checks recorded identities, disables matching employees and verifies a terminal state. An instance in `error` also requires Docker to confirm that its exact container is absent. The script rechecks the disabled ID and email, runs the platform's `admin delete` with its own ownership and lifecycle checks, and verifies account and resource removal. Use `cleanup` after abrupt termination or a failed cleanup. Resolve `cleanup.pending` against the record by zero-based user index. Missing registration IDs, changed ownership or conflicting limits need operator investigation. Never delete by prefix or edit the record to force recovery.
+
+### Single-instance crash drill
+
+Use a separate run during an authorized maintenance window on an isolated deployment with room for three employees. This deliberately **kills one test container**. From the checkout use the following command, or pass the same arguments with `--record /records/drill.json` to the offline `run_capacity` function above.
+
+```sh
+pnpm --silent capacity --levels 3 --record "$PWD/.run/capacity/drill.json" --crash
+```
+
+Only this explicit single level of three accepts `--crash`. It cannot be combined with `--limit` or `cleanup`. After successful measurement and document closure, the drill checks the private record, the deployment, the three active employee identities and their original running containers. It sends KILL once to the full container ID of the first registered employee. The other two employees concurrently read their own completed Sessions through the gateway while that container is down. After confirming the same exit and employee again, the administrator explicitly restarts only that instance. The drill checks the replacement container, original file digest and original completed Session without another prompt. Ordinary measurements and recovery never perform this drill.
+
+The JSON `crash` object records the following observations. A null field means no confirmed result. Check the top-level `complete` and `cleanup` even when the recovery probes succeed.
+
+- `dockerBefore` and `dockerAfter` record the confirmed transition from `running` to `exited`. `platformAfter` records the employee API response independently. The platform can still report `running` until the explicit restart.
+- `peers` gives a boolean result for each other employee in registration order. A failed peer request makes the drill incomplete even if the affected employee recovers.
+- `restart` is the admission response for the single administrator restart. `ready` requires a running replacement with the correct ownership. `fileRestored` and `sessionRestored` independently verify the original bytes and completed turn. Failed or interrupted drills retain partial observations and use the same precise cleanup and recovery procedure as ordinary measurements.
 
 ## DSH browser runtime, images and verification-host prerequisites
 
