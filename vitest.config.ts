@@ -18,6 +18,8 @@ export default defineConfig({
             'plugins/**/*.test.js',
             'images/dsh-user/*.test.mjs',
             'scripts/capacity*.test.mjs',
+            // The release tree oracle needs only an owned temporary directory, no Docker.
+            'platform/test/offline-package-tree.test.ts',
           ],
         },
       },

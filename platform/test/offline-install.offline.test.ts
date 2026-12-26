@@ -81,6 +81,7 @@ import {
   upstreamEntries,
 } from './offline-install-evidence.ts';
 import type { EventStream } from './offline-install-evidence.ts';
+import { assertPackageTree } from './offline-package-tree.ts';
 import { mappedSessionRpc, sessionEvents, startOwnedTurn } from './owned-completion-fixture.ts';
 import type { SessionRpc } from './owned-completion-fixture.ts';
 import {
@@ -254,6 +255,9 @@ beforeAll(async () => {
     });
     const host = state.host;
     if (host === undefined) return;
+    await step('package-tree', async () => {
+      log('package-tree', await assertPackageTree(host.packages.new));
+    });
     await step('events', () => {
       const since = Date.now() / 1000;
       state.events = openEventStream(spawnDocker(host, imageEventArgs(since)));

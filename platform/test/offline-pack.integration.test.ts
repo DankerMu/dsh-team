@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, expect, it } from 'vitest';
 import { FONT, imagesJson } from './deploy-package-fixture.ts';
+import { assertPackageTree, FIXED_PACKAGE_FILES } from './offline-package-tree.ts';
 import {
   DOCUMENT_SERVER as DS,
   LANE_MS,
@@ -23,30 +24,7 @@ const REPOSITORY = fileURLToPath(new URL('../../', import.meta.url));
 const SUBFONT = 'assets/fonts/sub/b.otf';
 const ENTRY = 'scripts/capacity.mjs';
 const SUPPORT = 'scripts/capacity-interface.mjs';
-// Design decision 16's tree through 41.1, with the fixture's two synthetic fonts.
-const TREE = [
-  '.env.example',
-  FONT,
-  SUBFONT,
-  'deploy/backup.sh',
-  'deploy/compose.yml',
-  'deploy/document-server-command.conf',
-  'deploy/import.sh',
-  'deploy/install.sh',
-  'deploy/restore.sh',
-  'deploy/rollback.sh',
-  'deploy/upgrade.sh',
-  'docs/CAPACITY_REPORT.md',
-  'docs/DEPLOY.md',
-  'docs/INSTALL.md',
-  'docs/INTRANET_CHECKLIST.md',
-  'images.json',
-  'images/documentserver.tar',
-  'images/platform.tar',
-  'images/user.tar',
-  'manifest.sha256',
-  ENTRY,
-];
+const TREE = [...FIXED_PACKAGE_FILES, FONT, SUBFONT];
 // The package's source files, committed into the fixture repository with their real bytes.
 const FILES = TREE.filter((path) => !/^(assets\/|images|manifest\.sha256$)/.test(path));
 const PACKAGE_FILES = Object.fromEntries(
@@ -162,6 +140,7 @@ it(
         `offline-pack: build images from ${lane.sha}\noffline-pack: wrote ${pkg}\n`,
     });
     expect(readdirSync(world.out)).toEqual([`dsh-team-${world.sha12}`]);
+    expect(await assertPackageTree(pkg)).toEqual({ files: 21, directories: 7, fontFiles: 2 });
     expect(tree(pkg)).toEqual([...DIRECTORIES.slice(1), ...TREE].sort());
     for (const path of FILES) {
       const actual = readFileSync(join(pkg, path));
