@@ -34,6 +34,7 @@ const FILES = [
   'deploy/restore.sh',
   'deploy/rollback.sh',
   'deploy/upgrade.sh',
+  'docs/CAPACITY_REPORT.md',
   'docs/DEPLOY.md',
   'docs/INSTALL.md',
   CAPACITY,
