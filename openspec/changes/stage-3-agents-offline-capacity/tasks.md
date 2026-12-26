@@ -5688,6 +5688,16 @@ Review focus (40.1): 替身收到的序列是否逐项相等，而不只是「�
 Suggested fixture level: compact - 文档加上 `scripts/offline-pack.mjs` 包内清单的一行改动和它的断言
 Minimal mergeable slice: atomic - 一份清单
 
+Fixture (41.1, #847): compact，采用建议级别。一个现场清单加入已有文件清单，不改变打包、安装、服务和授权机制。范围仅清单、scripts/offline-pack.mjs 的文件列表及 platform/test/offline-pack.integration.test.ts 对应目录树和交付断言。
+
+Risk packs and evidence (41.1):
+
+1. Documentation / Compatibility。对照 intranet-acceptance、决定 6、19 和现有员工界面。项目方在 Linux amd64 实际部署操作，每步有操作、预期结果、证据填写处。三种独立测试文件分别记录原字节摘要、从文件区打开、手工输入不同随机标记、保存关闭、写回后摘要变化，最后让 Agent 独立读回同一文件中的标记，不能在提问中透露标记。覆盖未就绪、错误、未写回、日志位置与脱敏。末项对照验收 6–11 中的 Office 要求，未测内容明确另需证据。
+2. Auth / Ordering / Error handling。只读使用已授权的内网知识库，选择一库并向「制度与知识检索」提一个可据已有资料回答的问题。记录库范围、本轮提问和实际检索片段来源、每条引用文件名与对应截图，逐项匹配，不能拿库目录或其他回合作证明。空结果、超时、检索失败、来源不符不得记通过。保护资料、身份、回调和登录信息，原始证据仅限现场，不要求改写知识库。逐步复核命令、界面、证据栏和例外处理。
+3. File IO / Release。打包清单按字节序加入 `docs/INTRANET_CHECKLIST.md`，通过临时仓库验证提交原文、工作区污染、0644、清单、verify-only 和缺失拒绝。保留其他文件与目录断言，确认安装和升级已有 docs/ 复制支持。先看到缺项失败，再运行打包集成、`pnpm fmt:check`、`pnpm check`、PR 范围检查、严格 OpenSpec 校验和常规受信证据。
+
+Non-goals (41.1): 不新增 CLI、配置、字段、迁移、依赖或运行时资源管理。无内网访问、RAGFlow 写入、实际模型调用或容量演练。现场执行归 #852，最终包证明归 #850。
+
 ## 42. 文档更新：生产模型与账号删除（`docs/`）
 
 - [ ] 42.1 生产模型（`production-model`）：`docs/REQUIREMENTS_BASELINE.md` §4 模型一行、§7 验收 3 的调整、§8 `qwen3.6` 可靠性一项；`docs/IMPLEMENTATION_PLAN.md` 第 2 节假设、阶段 1 风险与退路中 Auto review 一行、阶段 3 任务包 3.5；`docs/DSH_Enterprise_Architecture_Analysis.md` §7.5 内网模型一行，均改为开发与生产同一 `deepseek-v4.1-flash`、经公网；`docs/STAGE_1_ACCEPTANCE.md` 第 63 行和分析第 326 行是历史记录，不改；验证：`grep -rn qwen3.6 docs/` 只剩这两处历史记录，`pnpm fmt:check` 通过

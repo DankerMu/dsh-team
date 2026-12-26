@@ -23,7 +23,7 @@ const REPOSITORY = fileURLToPath(new URL('../../', import.meta.url));
 const SUBFONT = 'assets/fonts/sub/b.otf';
 const ENTRY = 'scripts/capacity.mjs';
 const SUPPORT = 'scripts/capacity-interface.mjs';
-// Design decision 16's tree through 38.4, with the fixture's two synthetic fonts.
+// Design decision 16's tree through 41.1, with the fixture's two synthetic fonts.
 const TREE = [
   '.env.example',
   FONT,
@@ -39,6 +39,7 @@ const TREE = [
   'docs/CAPACITY_REPORT.md',
   'docs/DEPLOY.md',
   'docs/INSTALL.md',
+  'docs/INTRANET_CHECKLIST.md',
   'images.json',
   'images/documentserver.tar',
   'images/platform.tar',
@@ -146,6 +147,7 @@ it(
     await writeFile(join(lane.repo, 'deploy/compose.yml'), 'services: {}\n');
     await writeFile(join(lane.repo, 'deploy/import.sh'), 'exit 1\n');
     await writeFile(join(lane.repo, 'docs/CAPACITY_REPORT.md'), 'local measurements\n');
+    await writeFile(join(lane.repo, 'docs/INTRANET_CHECKLIST.md'), 'local acceptance notes\n');
     await writeFile(join(lane.repo, ENTRY), 'modified entry');
     await writeFile(join(lane.repo, SUPPORT), 'modified interface');
     const before = records(lane);
@@ -195,7 +197,7 @@ it(
     const modes = (paths: string[]) => paths.map((path) => statSync(join(pkg, path)).mode & 0o777);
     expect(modes([...DIRECTORIES, ...EXECUTABLES])).toEqual(Array(14).fill(0o755));
     expect(modes(TREE.filter((path) => !EXECUTABLES.includes(path)))).toEqual(
-      Array(14).fill(0o644),
+      Array(15).fill(0o644),
     );
     expect(readFileSync(join(pkg, 'images.json'), 'utf8')).toBe(imagesJson(tags, world.digests));
     const listed = TREE.filter((path) => path !== 'manifest.sha256')
@@ -317,6 +319,8 @@ const withoutDeployDoc = { ...SOURCES };
 delete withoutDeployDoc['docs/DEPLOY.md'];
 const withoutReport = { ...SOURCES };
 delete withoutReport['docs/CAPACITY_REPORT.md'];
+const withoutChecklist = { ...SOURCES };
+delete withoutChecklist['docs/INTRANET_CHECKLIST.md'];
 const patched = (patch: Partial<Scenario>): Setup => ({
   change: (scenario) => Object.assign(scenario, patch),
 });
@@ -331,6 +335,12 @@ const linked = {
 };
 
 it.each<[string, Setup, RegExp, string[]]>([
+  [
+    'a commit without docs/INTRANET_CHECKLIST.md',
+    { options: { files: withoutChecklist } },
+    /^offline-pack: git archive failed: [^\n]*docs\/INTRANET_CHECKLIST\.md/,
+    ['pull --platform', ...BUILD],
+  ],
   [
     'a commit without docs/CAPACITY_REPORT.md',
     { options: { files: withoutReport } },
