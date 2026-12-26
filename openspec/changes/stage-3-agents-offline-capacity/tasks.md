@@ -5591,6 +5591,16 @@ Sibling surfaces and non-goals (38.5): 核对 29.1 的本地准入、上传、�
 Suggested fixture level: compact - 不改行为，只复核前面各组加入的包内文件
 Minimal mergeable slice: atomic - 一次复核
 
+Fixture (39.1, #850): compact，采用建议级别。只加测试与证据，不改交付行为。沿用决定 16 的文件真值和决定 17 的受信单包证明。现有打包集成测试和真实离线安装共用同一套独立于生产清单的完整目录树断言，单测通过原项目的精确新增发现项纳入 `pnpm test`。保留打包器中唯一的生产文件清单。
+
+Risk packs and required evidence (39.1):
+
+1. Release / Compatibility / Schema。测试核对全部固定路径、目录和三份归档，含六个部署脚本、配置、四份文档、单一容量脚本、镜像描述、环境示例及摘要。沿用 28.2 对目标提交字节、校验清单、文件模式和字体的要求，包含子目录和含空格中文名称。用正例和逐类缺失、额外文件、额外空目录、重复路径及文件与目录类型不符反例证明不会因自洽但不完整的清单而通过。
+2. File IO / Path safety / Error handling。精确核对包目录和清单，拒绝链接、特殊条目、不安全路径或无字体，不跟随链接。临时目录由用例自行创建和清理。单测不用真实 Docker 或授权字体，保留原打包集成断言。真实离线证明在新包安装前核对同一目录树，沿用原有导入、镜像身份、字体逐项核对、遥测、无拉取、出站审计和模型不可达证明，不能以其他用例通过替代。
+3. Config / Evidence。只增单测发现，不改门槛或已有用例范围。先红后绿，运行 `pnpm test`、相关打包集成、`pnpm check`、PR 范围检查和 OpenSpec 严格校验。受信父会话在最终审查提交执行 `pnpm lane:vps:offline <label> - <sha> <branch>`（不加容量选项），要求同提交的新包摘要两端一致、离线安装文件全部通过且无跳过、资源围栏通过，并另跑常规受信验证。保留本机最终包、核对其文件树与目标提交及本机字体，PR 记录证据。
+
+Non-goals (39.1): 无新 CLI、权限、计费模式、业务并发、恢复、迁移或部署改动。不再运行容量或双包升级演练，单包下这两类跳过不得计入安装证据。不修改原始规格或历史验收。
+
 ## 40. 内网 RAGFlow 探针（`platform/src/ragflow-proxy/`、`platform/src/cli.ts`）
 
 - [ ] 40.1 CLI `probe ragflow`：读已保存配置，复用 `ragflow-proxy` 客户端，报告三类接口、多库检索和嵌入模型一致性，模型一致时 0 退出、不一致时列出并非零退出，输出不含密钥和分块正文；集成测试对记录请求的 RAGFlow 替身证明只有读和检索请求、未配置时非零退出、标准输出和标准错误里没有保存的密钥；更新 `platform/README.md` CLI 段；验证：`pnpm test:integration`、`pnpm test:cli` 通过
