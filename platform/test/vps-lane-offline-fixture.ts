@@ -9,7 +9,8 @@ import type { Interrupt, Lane, LaneOptions } from './vps-lane-fixture.ts';
 const FAKE = new URL('./vps-lane-offline-fake.mjs', import.meta.url).href;
 export const OFFLINE_TEST = 'platform/test/install.offline.test.ts';
 export const OFFLINE_TARGET = { kind: 'container', name: 'dsh-team-offline-1' };
-export const OFFLINE_USAGE = 'usage: pnpm lane:vps:offline <label> <old-sha|-> <new-sha> <branch>';
+export const OFFLINE_USAGE =
+  'usage: pnpm lane:vps:offline <label> <old-sha|-> <new-sha> <branch> [--capacity]';
 export const MODEL_ENV = '.config/dsh-team/env';
 /** The offline step's argv after `pnpm` (tasks.md 29.1). */
 export const OFFLINE_ARGS = [

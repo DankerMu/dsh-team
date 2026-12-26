@@ -123,7 +123,7 @@ export interface OfflineHost {
     name: string,
     ownership: Readonly<Record<string, string>>,
   ) => Promise<void>;
-  readonly install: (pkg: string, mode?: 'stage2') => Promise<OfflineDeployment>;
+  readonly install: (pkg: string, mode?: 'stage2' | 'capacity') => Promise<OfflineDeployment>;
   /** Retire the test deployment, keep its lock and install the package without starting it. */
   readonly reinstall: (pkg: string) => Promise<void>;
   readonly compose: (
@@ -488,7 +488,7 @@ function environmentValues(context: InstallContext, directory: string, port: num
  */
 async function installPackage(
   context: InstallContext,
-  mode?: 'stage2',
+  mode?: 'stage2' | 'capacity',
 ): Promise<OfflineDeployment> {
   const { settings, registration, packages, pkg, documented, installed } = context;
   const project = `dsh-team-offline-${randomBytes(4).toString('hex')}`;
@@ -514,6 +514,7 @@ async function installPackage(
   writeFileSync(env, completeEnvironment(readFileSync(env, 'utf8'), values), { mode: 0o600 });
   chmodSync(env, 0o600);
   if (mode === 'stage2') prepareCheckout(context, directory);
+  if (mode === 'capacity') isolateCapacityPort(join(directory, 'deploy/compose.yml'));
   since = performance.now();
   await required(settings, documented(START_COMMAND, {}, directory), directory, COMPOSE_UP_MS);
   installed.volumes?.observe();
@@ -544,6 +545,15 @@ async function required(settings: OfflineBoundary, argv: string[], cwd: string, 
     throw new Error(
       `offline ${file === 'sh' ? 'install' : 'start'} failed (exit ${String(result.status)})`,
     );
+}
+
+/** Only the private installed copy for the longer real-key capacity window. */
+export function isolateCapacityPort(file: string) {
+  const original = readFileSync(file, 'utf8');
+  const publication = '"${PLATFORM_PORT:?}:${PLATFORM_PORT:?}"';
+  if (original.split(publication).length !== 2)
+    throw new Error('unexpected platform port publication');
+  writeFileSync(file, original.replace(publication, '"127.0.0.1:' + publication.slice(1)));
 }
 
 /** Change only the two deployment inputs that distinguish a checkout. The executable in the
@@ -704,6 +714,10 @@ export async function api(
   init: { cookie?: string; method?: string; body?: unknown },
 ) {
   return fetch(`${base}${path}`, {
+    // Credential-bearing requests stay at the operator's origin. The local lifecycle may take
+    // the full readiness window, but an unavailable process must not stall retirement.
+    redirect: 'error',
+    signal: AbortSignal.timeout(120000),
     method: init.method ?? 'GET',
     headers: {
       origin: base,

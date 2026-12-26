@@ -68,7 +68,8 @@ def drive(request):
         next_action = 0
         consumed = 0
         # A prompt that never arrives or a CLI that never exits must fail and be reaped.
-        deadline = time.monotonic() + 6
+        capacity_ms = request.get("capacityMs")
+        deadline = time.monotonic() + (6 if capacity_ms is None else capacity_ms / 1000)
         while True:
             if child.poll() is not None:
                 # Keep the slave open for post-exit termios, and drain ready bytes without sleeps.
@@ -110,6 +111,9 @@ def drive(request):
                     break
                 consumed = found + len(prompt)
                 echoes_during.append(bool(termios.tcgetattr(slave)[3] & termios.ECHO))
+                if capacity_ms is not None and echoes_during[-1]:
+                    failure = "capacity prompt has echo enabled"
+                    break
                 if action.get("signal") is not None:
                     os.kill(child.pid, getattr(signal, action["signal"]))
                 elif action.get("control") == "EOF":
@@ -120,12 +124,22 @@ def drive(request):
                 else:
                     os.write(master, (action["text"] + "\r").encode("utf-8"))
                 next_action += 1
+            if failure is not None:
+                break
             if child.poll() is not None and next_action < len(actions):
                 failure = "PTY command exited before the expected prompt"
                 break
         if child.poll() is None:
             os.killpg(child.pid, signal.SIGKILL)
         child.wait()
+        if capacity_ms is not None:
+            # No helper descendants may continue to drive Docker after this PTY closes.
+            try:
+                os.killpg(child.pid, 0)
+            except ProcessLookupError:
+                pass
+            else:
+                raise RuntimeError("capacity process group remains")
         after = termios.tcgetattr(slave)
         text = captured.decode("utf-8", errors="replace")
         visible = ANSI.sub("", text).replace("\r", "")
@@ -136,6 +150,7 @@ def drive(request):
         # Return only escape-free, redacted diagnostics; never raw exception/input-bearing output.
         return {
             "exitCode": child.returncode,
+            "capacitySettled": capacity_ms is not None,
             "echoBefore": bool(before[3] & termios.ECHO),
             "echoAfter": bool(after[3] & termios.ECHO),
             "canonicalBefore": bool(before[3] & termios.ICANON),
