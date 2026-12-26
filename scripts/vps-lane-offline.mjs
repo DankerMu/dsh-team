@@ -4,6 +4,7 @@
 // reports, the pass criteria and summary.txt. Contract: openspec/changes/
 // stage-3-agents-offline-capacity/tasks.md task 29.1. The interrupt signal comes in as an argument.
 import { spawn, spawnSync } from 'node:child_process';
+import { verifiedReceipt, CAPACITY_FILE } from '../platform/test/capacity-receipt.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -249,12 +250,41 @@ function completedRun(summary) {
   return summary?.kind === 'offline' && summary.state === 'completed';
 }
 
+function receiptFor(summary, value) {
+  try {
+    return verifiedReceipt(value, {
+      head: summary.head,
+      label: summary.label,
+      manifestSha256: summary.packages.new.manifestSha256,
+    });
+  } catch {
+    // Never persist malformed or unprojected data from the host.
+    return null;
+  }
+}
+
+export async function fetchCapacityReceipt(summary, read) {
+  if (summary.capacity !== true) return undefined;
+  const text = await read(CAPACITY_FILE);
+  if (!text || text.length > 65536) return null;
+  try {
+    const value = JSON.parse(text);
+    return JSON.stringify(value) === text ? receiptFor(summary, value) : null;
+  } catch {
+    return null;
+  }
+}
+
 // One test owns the whole paid sequence. Other files cannot supply its missing evidence.
 function capacityVerified(summary, counts) {
   const rows = (counts ?? []).filter((row) => row.file === CAPACITY_TEST);
   const selected = summary?.capacity;
   if (selected !== summary?.prepare?.capacity) return false;
   if (selected !== true && selected !== undefined) return false;
+  if (selected === true && !receiptFor(summary, summary.offline?.receipt)) return false;
+  return capacityCounts(rows, selected);
+}
+function capacityCounts(rows, selected) {
   if (rows.length === 0) return selected === undefined;
   return (
     rows.length === 1 &&
@@ -303,7 +333,14 @@ export function offlineSummaryText(summary) {
   return [
     ...runLines(summary),
     `offline run: old ${summary.old ?? '-'} new ${summary.head}`,
-    ...(summary.capacity ? ['capacity selected'] : []),
+    ...(summary.capacity
+      ? [
+          'capacity selected',
+          offline?.receipt
+            ? 'capacity proof: levels, crash, shared verified'
+            : 'capacity proof: missing or invalid',
+        ]
+      : []),
     packageLine(summary, 'new'),
     packageLine(summary, 'old'),
     prepare ? `prepare ${prepare.verified ? 'verified' : 'not verified'}` : 'prepare not recorded',

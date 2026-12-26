@@ -31,6 +31,7 @@ import {
   admitOffline,
   offlineArguments,
   offlineCounts,
+  fetchCapacityReceipt,
   offlineFailures,
   offlineSummaryText,
   packageNames,
@@ -713,6 +714,7 @@ async function offlineAndFence(lane) {
     signal: row?.signal ?? null,
     reason: reason ?? row?.reason ?? null,
     counts: counts === undefined ? null : offlineCounts(counts),
+    receipt: await fetchCapacityReceipt(lane.summary, (name) => fetchText(lane, name)),
   };
   if (unknown) {
     // The offline tests may still be running: an after snapshot now would observe nothing settled.

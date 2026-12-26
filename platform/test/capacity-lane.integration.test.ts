@@ -1,8 +1,10 @@
 import { expect, it } from 'vitest';
+import { samples } from './capacity-sample-fixture.ts';
 import { existsSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   offlineArguments,
+  fetchCapacityReceipt,
   offlineFailures,
   preparedPackages,
 } from '../../scripts/vps-lane-offline.mjs';
@@ -56,6 +58,7 @@ it.each([true, false])(
   async (enabled) => {
     const lane = await fixture({ files: { [file]: 'export {};' } });
     await lane.scenario((s) => {
+      if (enabled) s.capacitySamples = samples();
       s.offlineReport = [
         { file: OFFLINE_TEST, statuses: ['passed'] },
         { file, statuses: [enabled ? 'passed' : 'skipped'] },
@@ -76,7 +79,46 @@ it.each([true, false])(
     expect(() => capacitySelected(root, '5'.repeat(40))).toThrow();
     expect(tools(lane, 'offline-pack')).toHaveLength(1);
     if (enabled) {
-      expect(summary).toMatchObject({ capacity: true, prepare: { capacity: true } });
+      expect(summary).toMatchObject({
+        capacity: true,
+        prepare: { capacity: true },
+        offline: { receipt: { head: lane.sha, label: 'sample', samples: samples() } },
+      });
+      const good = {
+        head: lane.sha,
+        label: 'sample',
+        manifestSha256: summary.packages.new?.manifestSha256,
+        samples: samples(),
+      };
+      for (const receipt of [
+        null,
+        undefined,
+        { ...good, label: 'other' },
+        { ...good, head: 'e'.repeat(40) },
+        { ...good, manifestSha256: '2'.repeat(64) },
+        { ...good, samples: good.samples.slice(1) },
+        { ...good, samples: good.samples.concat(good.samples) },
+        { ...good, samples: [good.samples[0], good.samples[1], good.samples[1]] },
+        {
+          ...good,
+          samples: [
+            { ...good.samples[0], verified: { limitRestored: false } },
+            ...good.samples.slice(1),
+          ],
+        },
+        { ...good, samples: [{ ...good.samples[0], raw: 'private' }, ...good.samples.slice(1)] },
+        {
+          ...good,
+          samples: [
+            { ...good.samples[0], result: { ...good.samples[0]?.result, complete: false } },
+            ...good.samples.slice(1),
+          ],
+        },
+      ]) {
+        expect(offlineFailures({ ...summary, offline: { ...summary.offline, receipt } })).toContain(
+          'offline-capacity',
+        );
+      }
       expect(summaryText(lane, 'sample')).toContain('capacity selected');
       const counts = join(root, 'test-offline-counts.json');
       writeFileSync(
@@ -143,4 +185,51 @@ it.each([
   );
   expect(result.record.verified).toBe(false);
   expect(result.reason).toContain('capacity');
+});
+
+it(
+  'rejects a missing capacity receipt despite successfully reported tests',
+  async () => {
+    const lane = await fixture({ files: { [file]: 'export {};' } });
+    await lane.scenario((s) => {
+      s.offlineReport = [
+        { file: OFFLINE_TEST, statuses: ['passed'] },
+        { file, statuses: ['passed'] },
+      ];
+    });
+    const result = await lane.lane('lane:vps:offline', [
+      'missing',
+      '-',
+      lane.sha,
+      'main',
+      '--capacity',
+    ]);
+    expect(result.status).toBe(1);
+    expect(offlineSummary(lane, 'missing').failed).toContain('offline-capacity');
+  },
+  CASE_MS,
+);
+
+it('accepts a single whole receipt only and never fetches a receipt without selection', async () => {
+  const head = 'a'.repeat(40),
+    label = 'sample',
+    manifestSha256 = '1'.repeat(64);
+  const summary = { capacity: true, head, label, packages: { new: { manifestSha256 } } };
+  const data = { head, label, manifestSha256, samples: samples() };
+  const raw = JSON.stringify(data);
+  for (const text of [
+    undefined,
+    raw.slice(0, -1),
+    raw + raw,
+    '{"label":"sample",' + raw.slice(1),
+    ' '.repeat(65537),
+  ]) {
+    expect(await fetchCapacityReceipt(summary, () => Promise.resolve(text))).toBeNull();
+  }
+  expect(await fetchCapacityReceipt(summary, () => Promise.resolve(raw))).toEqual(data);
+  expect(
+    await fetchCapacityReceipt({ ...summary, capacity: undefined }, () => {
+      throw Error('unselected');
+    }),
+  ).toBeUndefined();
 });

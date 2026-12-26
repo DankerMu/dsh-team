@@ -3,7 +3,7 @@
 // <root>/source, DSH_TEAM_OFFLINE_PACKAGES names <root>/packages.json and the resource journal
 // lies beside it. Contract: openspec/changes/stage-3-agents-offline-capacity/tasks.md 30.2.
 import { spawnSync } from 'node:child_process';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
   chmodSync,
   mkdirSync,
@@ -117,7 +117,10 @@ export interface OfflineHost {
   /** The Docker CLI environment for the caller's own (streaming) docker processes. */
   readonly environment: Readonly<Record<string, string>>;
   readonly executed: readonly ExecutedCommand[];
-  readonly registerPackageImages: (pkg: string) => Promise<readonly PackageImage[]>;
+  readonly registerPackageImages: (
+    pkg: string,
+    reviewed?: string,
+  ) => Promise<readonly PackageImage[]>;
   readonly registerResourceAsync: (
     kind: CleanupTarget['kind'],
     name: string,
@@ -380,10 +383,10 @@ function openHost(state: HostState): OfflineHost {
     environment: state.environment,
     executed,
     registerResourceAsync: registration.registerResourceAsync,
-    registerPackageImages: async (pkg) => {
+    registerPackageImages: async (pkg, reviewed) => {
       const images = readPackageImages(pkg);
       for (const image of images.filter(({ role }) => role !== 'documentserver')) {
-        const sha = sourceSha(settings.run, pkg, image);
+        const sha = sourceSha(settings.run, pkg, image, reviewed);
         await registration.registerResourceAsync('image', image.tag, { [SOURCE_LABEL]: sha });
       }
       registered.set(pkg, images);
@@ -439,7 +442,7 @@ function openHost(state: HostState): OfflineHost {
 }
 
 /** The label offline-pack put on the image, read from the archive's config blob before loading. */
-function sourceSha(run: ProcessRun, pkg: string, image: PackageImage): string {
+function sourceSha(run: ProcessRun, pkg: string, image: PackageImage, reviewed?: string): string {
   const member = `blobs/sha256/${image.config.slice('sha256:'.length)}`;
   const args = ['-xOf', join(pkg, image.archive), member];
   const read = run('tar', args, { cwd: pkg, timeout: 300_000 });
@@ -448,6 +451,12 @@ function sourceSha(run: ProcessRun, pkg: string, image: PackageImage): string {
     config?: { Labels?: Record<string, unknown> };
   };
   const sha = config.config?.Labels?.[SOURCE_LABEL];
+  if (
+    reviewed !== undefined &&
+    (sha !== reviewed ||
+      image.config !== 'sha256:' + createHash('sha256').update(read.stdout).digest('hex'))
+  )
+    throw new Error('capacity image source mismatch');
   const matches = typeof sha === 'string' && /^[0-9a-f]{40}$/.test(sha);
   if (!matches || !image.tag.endsWith(`:${sha.slice(0, 12)}`))
     throw new Error(`${image.archive} does not carry the ${SOURCE_LABEL} of ${image.tag}`);

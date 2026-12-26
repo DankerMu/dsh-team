@@ -3,16 +3,20 @@ import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import {
-  CapacityFailure,
-  requireProof,
   platformIdentity,
   assertEmptyDeployment,
   capacityReport,
   capacityEvidence,
   readCapacityRecord,
+  recoveryWitness,
   verifyAbsences,
-  type CapacityCase,
 } from './capacity-evidence.ts';
+import {
+  CAPACITY_MODES,
+  CapacityFailure,
+  requireProof,
+  type CapacityCase,
+} from './capacity-receipt.ts';
 import { SettledPtyFailure, type runPty, type PtyResult } from './cli-process-fixture.ts';
 import { record, OWNER_LABEL } from './docker-cleanup.ts';
 import { isAbsentResource, type DockerCommand } from './docker-command.ts';
@@ -36,6 +40,7 @@ const STEPS = {
 const BOUNDS = { levels: 900_000, crash: 480_000, shared: 360_000, cleanup: 180_000 };
 interface Settlement {
   settled: boolean;
+  employeesSettled: boolean;
 }
 interface Inputs {
   host: Pick<OfflineHost, 'command' | 'environment' | 'registerResourceAsync'>;
@@ -68,6 +73,8 @@ export async function capacityCleanup(
     failures.push(...safeCauses(error));
   }
   if (!state.settled) failures.push('unsettled-driver');
+  else if (!state.employeesSettled)
+    failures.push('unsettled-employees: retain-deployment, lock and records for operator recovery');
   else {
     try {
       await cleanup();
@@ -171,6 +178,7 @@ async function invoke(
   const { dataDir, directory } = deployment;
   const file = '/records/' + mode + '.json';
   state.settled = false;
+  state.employeesSettled = false;
   let receipt: PtyResult | undefined;
   let processSettled: boolean;
   const errors: unknown[] = [];
@@ -230,9 +238,15 @@ interface Context {
   seen: Set<string>;
 }
 
-async function checkRecords(c: Context) {
+async function checkRecords(c: Context, witness?: string) {
   const { input, platform, mode, file, runtime, adminId, seen } = c;
-  const ids = readCapacityRecord(file, mode, platform.id, Number(runtime.maxRunningInstances));
+  const ids = readCapacityRecord(
+    file,
+    mode,
+    platform.id,
+    Number(runtime.maxRunningInstances),
+    witness,
+  );
   requireProof(
     ids.every((id) => id !== adminId && !seen.has(id)),
     'reused-identity',
@@ -250,17 +264,30 @@ async function checkRecords(c: Context) {
 }
 
 async function recover(c: Context) {
-  if (!c.input.state.settled || !existsSync(c.file)) return;
+  if (!c.input.state.settled || c.input.state.employeesSettled) return;
   // Only the installed script may use its signed private journal to select failed employees.
   // A successful rescue never turns the original invocation into acceptance evidence.
   try {
+    requireProof(existsSync(c.file), 'missing-recovery-record');
+    const witness = recoveryWitness(
+      c.file,
+      c.mode,
+      c.platform.id,
+      Number(c.runtime.maxRunningInstances),
+    );
     const terminal = await invoke(c.input, c.platform, c.mode, c.records, true);
     const report = capacityReport(terminal);
     requireProof(terminal.exitCode === 0 && report.complete === true, 'recovery-failed');
+    const verified = await checkRecords(c, witness);
     requireProof(
-      (await empty(c.input, c.platform, c.runtime)) === c.adminId,
-      'administrator-changed',
+      isDeepStrictEqual(report.cleanup, {
+        pending: [],
+        removed: verified.accountsAbsent,
+        limitRestored: true,
+      }),
+      'recovery-report',
     );
+    c.input.state.employeesSettled = true;
   } catch (cause) {
     throw new CapacityFailure('recovery-failed', { cause });
   }
@@ -280,6 +307,7 @@ async function scenario(c: Context) {
     else {
       try {
         observed = await checkRecords(c);
+        input.state.employeesSettled = true;
       } catch (error) {
         try {
           await recover(c);
@@ -293,7 +321,17 @@ async function scenario(c: Context) {
     }
   };
   if (mode === 'shared') {
-    await capacityCleanup(input.state, run, retire);
+    // Recovery is part of the proof, not teardown: a failed shared invocation
+    // still needs the original deployment to verify its signed ledger.
+    const errors: unknown[] = [];
+    for (const step of [run, retire]) {
+      try {
+        await step();
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    if (errors.length) throw new AggregateError(errors, 'shared admission failed');
   } else {
     // Each capacity employee must have been deleted, so even on a successful key
     // restoration we require complete retirement rather than restarting an employee.
@@ -350,7 +388,7 @@ export async function runCapacityCases(input: Inputs) {
   );
   const adminId = await empty(input, platform, runtime);
   const seen = new Set<string>();
-  for (const mode of ['levels', 'crash', 'shared'] as const) {
+  for (const mode of CAPACITY_MODES) {
     const records = join(input.deployment.directory, 'capacity-' + mode);
     mkdirSync(records, { mode: 0o700 });
     const file = join(records, mode + '.json');

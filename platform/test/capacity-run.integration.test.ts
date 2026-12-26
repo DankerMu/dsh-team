@@ -1,5 +1,6 @@
+import { result } from './capacity-sample-fixture.ts';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -27,69 +28,13 @@ const runtime = {
   defaultPermissionTier: 'yolo',
 };
 const first = { id: 'adminuser123', email: admin, role: 'admin', status: 'active' };
-function result(args: readonly string[]) {
-  const crash = args.includes('--crash');
-  const shared = args.includes('--admission');
-  const row = (target: number) => ({
-    target,
-    full: 0,
-    running: target,
-    peakTasks: target,
-    completedTasks: target,
-    onlineDocuments: target,
-    limits: { maxRunningInstances: 60, memoryMiB: 4096, cpuCores: 2 },
-    readyMs: { min: 1, median: 1, max: 1 },
-    resources: {
-      cpuPercent: 25,
-      memoryBytes: 6000,
-      memoryUsedBytes: 4000,
-      diskBytes: 30000,
-      diskUsedBytes: 12000,
-    },
-  });
-  return {
-    complete: true,
-    firstFull: shared ? 3 : null,
-    recommendedLimit: shared ? null : 3,
-    levels: shared ? [] : crash ? [row(3)] : [row(1), row(2), row(3)],
-    cleanup: { pending: [], removed: crash || shared ? 3 : 6, limitRestored: true },
-    ...(crash
-      ? {
-          crash: {
-            dockerBefore: 'running',
-            dockerAfter: 'exited',
-            platformAfter: 'running',
-            peers: [true, true],
-            restart: 'starting',
-            ready: true,
-            fileRestored: true,
-            sessionRestored: true,
-          },
-        }
-      : {}),
-    ...(shared
-      ? {
-          admission: {
-            mode: 'shared',
-            originalLimit: 60,
-            limit: 2,
-            appliedLimit: 2,
-            attempt: 3,
-            status: 'full',
-            httpStatus: null,
-            outcome: 'full',
-            message: '当前使用人数已满，请稍后再试',
-            messageSource: 'wait-bundle',
-            incumbents: [true, true],
-            keepalive: { rounds: 0, failedIndex: null },
-          },
-        }
-      : {}),
-  };
-}
 interface Faults {
   changedPlatform?: boolean;
   missingProcessReceipt?: boolean;
+  crashFailed?: boolean;
+  partial?: boolean;
+  changedRecovery?: boolean;
+  conflictingLimit?: boolean;
   sharedFailed?: boolean;
   publicPort?: boolean;
   refuseReal?: boolean;
@@ -166,7 +111,12 @@ function world(f: Faults = {}) {
   } as const;
   vi.stubGlobal('fetch', (url: string, options: RequestInit) => {
     if (options.redirect !== 'error' || !options.signal) throw Error('unsafe request');
-    if (url.endsWith('/runtime-config')) return Response.json(runtime);
+    if (url.endsWith('/runtime-config'))
+      return Response.json(
+        f.conflictingLimit && events.includes('cleanup')
+          ? { ...runtime, maxRunningInstances: 5 }
+          : runtime,
+      );
     if (url.includes('/users')) return Response.json({ items: [first], total: 1 });
     if (url.endsWith('/instances'))
       return Response.json({ items: [{ userId: first.id, email: admin, status: 'not-created' }] });
@@ -180,6 +130,7 @@ function world(f: Faults = {}) {
     return Response.json({ baseURL: MODEL.baseURL, apiKeyConfigured: true });
   });
   let serial = 0;
+  let afterRescue: (() => void) | undefined;
   function checkRequest(options: Parameters<typeof runPty>[1]) {
     const argv = [...(options?.command ?? []), ...(options?.args ?? [])];
     const name = argv[argv.indexOf('--name') + 1];
@@ -201,10 +152,10 @@ function world(f: Faults = {}) {
   function storeRecord(argv: string[], shared: boolean, crash: boolean) {
     const records = argv.find((value) => value.endsWith(':/records'))?.slice(0, -9) ?? '';
     const file = argv.find((value) => value.startsWith('/records/'))?.slice(9) ?? '';
-    const users = Array.from({ length: shared || crash ? 3 : 6 }, () => ({
+    const users = Array.from({ length: f.partial ? 1 : shared || crash ? 3 : 6 }, () => ({
       id: String(++serial).padStart(12, '0'),
       email: 'capacity-' + String(serial).padStart(40, '0') + '@example.invalid',
-      removed: true,
+      removed: !f.partial,
     }));
     const data = {
       deployment: platform,
@@ -214,13 +165,32 @@ function world(f: Faults = {}) {
       restored: true,
       users,
     };
-    const signature = createHmac('sha256', owner).update(JSON.stringify(data)).digest('hex');
     writeFileSync(join(records, '.capacity-owner'), owner, { mode: 0o600 });
-    writeFileSync(
-      join(records, file),
-      JSON.stringify({ data, signature: f.corrupt ? 'invalid' : signature }),
-      { mode: 0o600 },
-    );
+    const save = () => {
+      const signature = createHmac('sha256', owner).update(JSON.stringify(data)).digest('hex');
+      writeFileSync(
+        join(records, file),
+        JSON.stringify({ data, signature: f.corrupt ? 'invalid' : signature }),
+        { mode: 0o600 },
+      );
+    };
+    save();
+    afterRescue = () => {
+      for (const user of data.users) {
+        user.removed = true;
+        if (f.changedRecovery) user.id = 'a'.repeat(12);
+      }
+      save();
+    };
+  }
+  function exitCode(cleanup: boolean, shared: boolean, crash: boolean) {
+    return (
+      cleanup
+        ? f.recoveryFailed
+        : f.failed || (f.sharedFailed && shared) || (f.crashFailed && crash)
+    )
+      ? 1
+      : 0;
   }
   const terminal: typeof runPty = (_, options) => {
     const argv = checkRequest(options);
@@ -231,12 +201,20 @@ function world(f: Faults = {}) {
     const crash = argv.includes('--crash');
     events.push(cleanup ? 'cleanup' : crash ? 'crash' : shared ? 'shared' : 'levels');
     if (!cleanup && !f.missing) storeRecord(argv, shared, crash);
+    if (cleanup) afterRescue?.();
     driver.active = Boolean(f.lingering && !cleanup);
     const output = cleanup
-      ? { complete: true, cleanup: { pending: [], removed: 6, limitRestored: true } }
+      ? {
+          complete: true,
+          cleanup: {
+            pending: [],
+            removed: f.partial ? 1 : argv.includes('/records/levels.json') ? 6 : 3,
+            limitRestored: true,
+          },
+        }
       : result(argv);
     return {
-      exitCode: (cleanup ? f.recoveryFailed : f.failed || (f.sharedFailed && shared)) ? 1 : 0,
+      exitCode: exitCode(cleanup, shared, crash),
       leakedInput: Boolean(f.leak),
       canonicalBefore: true,
       canonicalAfter: true,
@@ -251,7 +229,7 @@ function world(f: Faults = {}) {
         '\n',
     };
   };
-  const state = { settled: true };
+  const state = { settled: true, employeesSettled: true };
   const run = () =>
     runCapacityCases({
       host,
@@ -263,7 +241,7 @@ function world(f: Faults = {}) {
       socketGroup: 42,
       report: (data: unknown) => reported.push(data),
     });
-  return { run, calls, events, targets, secret, reported, state };
+  return { dir, run, calls, events, targets, secret, reported, state };
 }
 it('drives three distinct shipped scripts once, scopes the key and independently checks all twelve records', async () => {
   const w = world();
@@ -378,7 +356,8 @@ it('keeps both the original and cleanup failures with no untrusted details', asy
   );
   expect(message).toContain('command-failed');
   expect(message).toContain('recovery');
-  expect(message).toContain('teardown');
+  expect(message).toContain('retain-deployment');
+  expect(message).not.toContain('teardown');
   expect(message).not.toContain(w.secret);
 });
 
@@ -386,4 +365,51 @@ it('keeps the original platform pin when starting the first scenario', async () 
   const w = world({ changedPlatform: true });
   await expect(w.run()).rejects.toThrow('platform-changed');
   expect(w.events).toEqual([]);
+});
+
+it.each([
+  ['levels', { failed: true, recoveryFailed: true }],
+  ['crash', { crashFailed: true, recoveryFailed: true }],
+  ['shared', { sharedFailed: true, recoveryFailed: true }],
+  ['levels', { failed: true, conflictingLimit: true }],
+  ['levels', { failed: true, partial: true, changedRecovery: true }],
+  ['levels', { failed: true, residual: true }],
+  ['levels', { corrupt: true }],
+  ['levels', { missing: true }],
+] as const)(
+  'retains original deployment and recovery files on unsettled %s %#',
+  async (mode, fault) => {
+    const w = world(fault);
+    const file = join(w.dir, 'capacity-' + mode, mode + '.json');
+    const retire = () => {
+      rmSync(w.dir, { recursive: true });
+      return Promise.resolve();
+    };
+    await expect(capacityCleanup(w.state, w.run, retire)).rejects.toThrow('retain-deployment');
+    expect(w.state).toMatchObject({ settled: true, employeesSettled: false });
+    expect(existsSync(w.dir)).toBe(true);
+    if (!('missing' in fault)) expect(existsSync(file)).toBe(true);
+    expect(w.events.filter((event) => event === 'placeholder').length).toBeGreaterThanOrEqual(1);
+    expect(w.events.filter((event) => event === mode)).toHaveLength(1);
+  },
+);
+it('rechecks every recorded resource after a partial registration rescue before allowing teardown', async () => {
+  const w = world({ failed: true, partial: true });
+  const retire = () => {
+    w.events.push('retire');
+    return Promise.resolve();
+  };
+  await expect(capacityCleanup(w.state, w.run, retire)).rejects.toThrow('command-failed');
+  expect(w.events).toEqual(['real', 'levels', 'placeholder', 'cleanup', 'network', 'retire']);
+  expect(w.state.employeesSettled).toBe(true);
+});
+it('retains original command and teardown failures when successful rescue allows teardown', async () => {
+  const w = world({ failed: true });
+  const message = await capacityCleanup(w.state, w.run, () => Promise.reject(Error(w.secret))).then(
+    () => '',
+    (e: unknown) => (e instanceof Error ? e.message : ''),
+  );
+  expect(message).toContain('command-failed');
+  expect(message).toContain('teardown');
+  expect(message).not.toContain(w.secret);
 });

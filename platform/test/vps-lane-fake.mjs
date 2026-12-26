@@ -197,6 +197,22 @@ function offlineStep() {
   const { DSH_TEAM_OFFLINE_PACKAGES: packages, DMXAPI_KEY: key } = process.env;
   save('offline-run.json', { args, packages, cwd: process.cwd() });
   out(`model key ${String(key)}\n`);
+  if (scenario.capacitySamples) {
+    const lane = JSON.parse(readFileSync('../lane.json', 'utf8'));
+    const pkg = JSON.parse(readFileSync(packages, 'utf8')).new;
+    const manifestSha256 = createHash('sha256')
+      .update(readFileSync(join(pkg, 'manifest.sha256')))
+      .digest('hex');
+    writeFileSync(
+      '../test-offline-capacity.json',
+      JSON.stringify({
+        head: lane.head,
+        label: lane.label,
+        manifestSha256,
+        samples: scenario.capacitySamples,
+      }),
+    );
+  }
   const report = scenario.offlineReport;
   const output = args.find((value) => value.startsWith('--outputFile.json='))?.slice(18);
   if (report === undefined || output === undefined) return;

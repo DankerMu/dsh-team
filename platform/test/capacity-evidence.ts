@@ -8,13 +8,14 @@ import { record } from './docker-cleanup.ts';
 import { isAbsentResource, type DockerCommand } from './docker-command.ts';
 import { imageIdMatches } from './offline-install-evidence.ts';
 import { role, type OfflineDeployment } from './offline-deployment-fixture.ts';
+import {
+  capacityCount,
+  capacityResult,
+  CapacityFailure,
+  requireProof,
+  type CapacityCase,
+} from './capacity-receipt.ts';
 import type { PtyResult } from './cli-process-fixture.ts';
-
-export type CapacityCase = 'levels' | 'crash' | 'shared';
-export class CapacityFailure extends Error {}
-export function requireProof(condition: unknown, code: string): asserts condition {
-  if (!condition) throw new CapacityFailure(code);
-}
 
 export function platformIdentity(
   value: unknown,
@@ -95,13 +96,7 @@ function privateBytes(path: string) {
   }
 }
 
-const count = (mode: CapacityCase) => (mode === 'levels' ? 6 : 3);
-export function readCapacityRecord(
-  file: string,
-  mode: CapacityCase,
-  platform: string,
-  original: number,
-) {
+function signedLedger(file: string, mode: CapacityCase, platform: string, original: number) {
   const key = privateBytes(join(dirname(file), '.capacity-owner'));
   const saved = record(JSON.parse(privateBytes(file).toString('utf8')));
   const data = record(saved.data);
@@ -113,14 +108,48 @@ export function readCapacityRecord(
   requireProof(
     data.deployment === platform &&
       data.original === original &&
-      data.restored === true &&
+      typeof data.restored === 'boolean' &&
       data.admission === (mode === 'shared' ? 'shared' : undefined) &&
       data.requested === (mode === 'shared' ? 2 : original),
     'record-context',
   );
   const { users } = data;
-  requireProof(Array.isArray(users) && users.length === count(mode), 'record-count');
-  return recordedIds(users);
+  requireProof(Array.isArray(users) && users.length <= capacityCount(mode), 'record-count');
+  // Bind even an incomplete cohort to the same operator and exact ordered identities
+  // across the recovery command. Only removed / restored may change.
+  const members = users.map((user: unknown) => {
+    const { id, email } = record(user);
+    return { id, email };
+  });
+  const witness = createHmac('sha256', key).update(JSON.stringify(members)).digest('hex');
+  return { users, restored: data.restored, witness };
+}
+
+export function recoveryWitness(
+  file: string,
+  mode: CapacityCase,
+  platform: string,
+  original: number,
+) {
+  return signedLedger(file, mode, platform, original).witness;
+}
+
+export function readCapacityRecord(
+  file: string,
+  mode: CapacityCase,
+  platform: string,
+  original: number,
+  witness?: string,
+) {
+  const ledger = signedLedger(file, mode, platform, original);
+  requireProof(
+    ledger.restored &&
+      (witness === undefined
+        ? ledger.users.length === capacityCount(mode)
+        : ledger.witness === witness),
+    'record-incomplete',
+  );
+  return recordedIds(ledger.users);
 }
 function recordedIds(users: readonly unknown[]) {
   const emails = new Set<string>();
@@ -158,114 +187,6 @@ export function verifyAbsences(command: DockerCommand, ids: readonly string[]) {
       );
     }
   }
-}
-
-function finite(value: unknown, minimum = 0, maximum = Number.MAX_SAFE_INTEGER) {
-  requireProof(typeof value === 'number' && value >= minimum && value <= maximum, 'invalid-metric');
-  return value;
-}
-function integer(value: unknown, minimum = 0, maximum = Number.MAX_SAFE_INTEGER) {
-  requireProof(Number.isSafeInteger(value), 'invalid-integer');
-  return finite(value, minimum, maximum);
-}
-function resources(value: unknown) {
-  const r = record(value);
-  const memoryBytes = integer(r.memoryBytes, 1);
-  const diskBytes = integer(r.diskBytes, 1);
-  return {
-    cpuPercent: finite(r.cpuPercent, 0, 100),
-    memoryBytes,
-    memoryUsedBytes: integer(r.memoryUsedBytes, 0, memoryBytes),
-    diskBytes,
-    diskUsedBytes: integer(r.diskUsedBytes, 0, diskBytes),
-  };
-}
-
-function measured(value: unknown, target: number, runtime: Record<string, unknown>) {
-  const row = record(value);
-  requireProof(
-    row.error === undefined &&
-      row.full === 0 &&
-      [row.target, row.running, row.peakTasks, row.completedTasks, row.onlineDocuments].every(
-        (n) => n === target,
-      ),
-    'incomplete-level',
-  );
-  const { maxRunningInstances, cpuCores, memoryMiB } = runtime;
-  const limits = {
-    maxRunningInstances: integer(maxRunningInstances, 3),
-    cpuCores: finite(cpuCores, Number.MIN_VALUE),
-    memoryMiB: integer(memoryMiB, 1),
-  };
-  requireProof(isDeepStrictEqual(row.limits, limits), 'level-limits');
-  const timing = record(row.readyMs);
-  const min = integer(timing.min);
-  const max = integer(timing.max, min);
-  const median = finite(timing.median, min, max);
-  return {
-    target,
-    running: target,
-    peakTasks: target,
-    completedTasks: target,
-    onlineDocuments: target,
-    full: 0,
-    limits,
-    readyMs: { min, median, max },
-    resources: resources(row.resources),
-  };
-}
-function recovery(value: unknown) {
-  const {
-    dockerBefore,
-    dockerAfter,
-    platformAfter,
-    peers,
-    restart,
-    ready,
-    fileRestored,
-    sessionRestored,
-  } = record(value);
-  requireProof(
-    dockerBefore === 'running' &&
-      dockerAfter === 'exited' &&
-      (platformAfter === 'running' || platformAfter === 'error' || platformAfter === 'stopped') &&
-      isDeepStrictEqual(peers, [true, true]) &&
-      (restart === 'starting' || restart === 'running') &&
-      ready === true &&
-      fileRestored === true &&
-      sessionRestored === true,
-    'incomplete-crash',
-  );
-  return {
-    dockerBefore,
-    dockerAfter,
-    platformAfter,
-    peers,
-    restart,
-    ready,
-    fileRestored,
-    sessionRestored,
-  };
-}
-function shared(value: unknown, original: unknown) {
-  const data = record(value);
-  const { rounds, failedIndex } = record(data.keepalive);
-  const expected = {
-    mode: 'shared',
-    originalLimit: integer(original, 3),
-    limit: 2,
-    appliedLimit: 2,
-    attempt: 3,
-    status: 'full',
-    httpStatus: null,
-    outcome: 'full',
-    message: '当前使用人数已满，请稍后再试',
-    messageSource: 'wait-bundle',
-    incumbents: [true, true],
-    keepalive: { rounds: integer(rounds), failedIndex: null },
-  };
-  requireProof(failedIndex === null && isDeepStrictEqual(data, expected), 'incomplete-admission');
-  return expected;
 }
 
 export function capacityReport(terminal: PtyResult) {
@@ -334,32 +255,12 @@ export function capacityEvidence(
   runtime: Record<string, unknown>,
 ) {
   const report = capacityReport(terminal);
-  const { complete, reason, levels, firstFull, recommendedLimit } = report;
+  const { complete, reason } = report;
   requireProof(
     terminal.exitCode === 0 && complete === true && reason === undefined,
     typeof reason === 'string' && SAFE_FAILURES.has(reason)
       ? 'command-failed: ' + reason
       : 'command-failed',
   );
-  const cleanup = { removed: count(mode), pending: [], limitRestored: true };
-  requireProof(isDeepStrictEqual(report.cleanup, cleanup), 'incomplete-cleanup');
-  const targets = mode === 'levels' ? [1, 2, 3] : mode === 'crash' ? [3] : [];
-  requireProof(
-    Array.isArray(levels) &&
-      levels.length === targets.length &&
-      firstFull === (mode === 'shared' ? 3 : null) &&
-      recommendedLimit === (mode === 'shared' ? null : 3),
-    'level-summary',
-  );
-  return {
-    complete,
-    levels: targets.map((n, i) => measured(levels[i], n, runtime)),
-    firstFull,
-    recommendedLimit,
-    cleanup,
-    ...(mode === 'crash' ? { crash: recovery(report.crash) } : {}),
-    ...(mode === 'shared'
-      ? { admission: shared(report.admission, runtime.maxRunningInstances) }
-      : {}),
-  };
+  return capacityResult(mode, report, runtime);
 }
