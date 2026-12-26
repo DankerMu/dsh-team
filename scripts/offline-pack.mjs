@@ -36,6 +36,7 @@ const FILES = [
   'docs/CAPACITY_REPORT.md',
   'docs/DEPLOY.md',
   'docs/INSTALL.md',
+  'docs/INTRANET_CHECKLIST.md',
   CAPACITY,
 ];
 // The OCI index digest of onlyoffice/documentserver:9.4.0 on Docker Hub (baseline §4).
