@@ -4457,7 +4457,7 @@ Non-goals (28.1): `scripts/offline-pack.mjs`、`offline:pack` 及其 README 条�
 Review focus (28.1): 车道传入的 `tags`、`labels` 是否与改动前的参数逐项相同（含顺序）；函数里是否还剩车道专用的命名或 label；是否只加了 `tags`、`labels` 两个参数，没有提前加角色选择；`finally` 是否恰好删除 `tags` 的值；特征用例的期望值是否独立算出，而不是抄替身的输出；三次 buildx 的比较是否不依赖并发顺序；父会话的车道是否从冻结 head 的检出运行。
 
 Risk packs (28.2): fixture level expanded（与 issue 建议一致）。selected - Release / packaging（包是离线部署唯一的交付物：目录树、`images.json` 和 `manifest.sha256` 必须被 `deploy/import.sh` 原样接受；`images.json` 的两个标签经 `deploy/install.sh:58-59,87-89` 写进 `.env` 的 `PLATFORM_IMAGE`、`PLATFORM_USER_IMAGE`，再经 `deploy/compose.yml:3,59`（`PLATFORM_IMAGE`）和 `:15`（`PLATFORM_USER_IMAGE`）生效）、Supply chain（Document Server 按固定 index 摘要取得；包内源文件只来自 `git archive <sha>`）、共享验证入口（`buildImages` 加角色选择，车道仍构建三个角色）、本机 Docker 状态（打包在开发机的 Docker 上运行：只删自己刚建的两个包标签，不改指向、不删任何已有标签，尤其是 `pnpm test:stack` 用的 `onlyoffice/documentserver:9.4.0`，`docs/LOCAL_STACK.md:21`）、Licensing（`assets/fonts/` 的授权字体不入库，`.gitignore:4`，只进包，不进日志和测试夹具）、File IO（工作目录认领、失败清理、原子落位、确定的文件模式）、Error handling。not selected - Auth、Schema、Config（`.env.example` 不改）、运行时平台代码（`platform/src/` 不改）、关键路径（不碰 `images/`、`platform/src/orchestrator/`）、远端步骤（上传和 giap-vps 上的导入属 29.1、30.2）。
-Governing invariant (28.2): `pnpm offline:pack <sha>` 以 0 退出，当且仅当 `<root>/.run/offline-pack/dsh-team-<sha12>/` 出现且满足：除 `assets/fonts/` 取自运行检出外，每个源文件都逐字节等于提交 `<sha>` 里的内容；三个归档都是 linux/amd64，各自恰带 `images.json` 为它记录的标签；`images.json` 和 `manifest.sha256` 的值读自归档和文件本身；包内的 `deploy/import.sh --verify-only` 已接受这个目录。参数、提交、字体、已有目录和已有标签的拒绝都发生在第一次写入和第一次 `pull`、`buildx` 之前；认领之后的任何失败都不留下包目录和工作目录。打包从不删除、不改指向调用前已存在的本地镜像标签：它删除的只有 `buildImages` 的 `finally` 删掉的两个包标签（`scripts/vps-lane-build.mjs:180-182`），而这两个标签在调用前必须不存在。
+Governing invariant (28.2): `pnpm offline:pack <sha>` 以 0 退出，当且仅当 `<root>/.run/offline-pack/dsh-team-<sha12>/` 出现且满足：除 `assets/fonts/` 取自运行检出外，普通源文件都逐字节等于提交 `<sha>` 里的内容，38.2 起容量脚本逐字节等于仅从同一提交的源码确定性合成的单文件；三个归档都是 linux/amd64，各自恰带 `images.json` 为它记录的标签；`images.json` 和 `manifest.sha256` 的值读自归档和文件本身；包内的 `deploy/import.sh --verify-only` 已接受这个目录。参数、提交、字体、已有目录和已有标签的拒绝都发生在第一次写入和第一次 `pull`、`buildx` 之前；认领之后的任何失败都不留下包目录和工作目录。打包从不删除、不改指向调用前已存在的本地镜像标签：它删除的只有 `buildImages` 的 `finally` 删掉的两个包标签（`scripts/vps-lane-build.mjs:180-182`），而这两个标签在调用前必须不存在。
 Build shape (28.2):
 
 - 现状（434a4fac）：
@@ -5501,7 +5501,7 @@ Review focus (24.1 余下部分与 37.1): 删除只在邮箱相符时可提交�
 依赖：第 28、29、36 组（38.5 经第 29 组的 `pnpm lane:vps:offline` 运行）。
 
 - [ ] 38.1 `scripts/capacity.mjs`（只用 Node 内置模块）和根脚本 `capacity` 的逐级加压：管理员邮箱和密码只从终端交互读取、不回显，登录一次、会话只在内存；注册前写入本次唯一邮箱、创建意图和原始运行上限，公开接口注册后立即写入服务端用户标识，再启动实例；只清理能证明归属的账号，归属不明则保留并报告；经网关建立真实 DOCX 协作会话，以 Document Server 确认的同时在线数计量；指标采集与汇总；结束、中断信号或 `pnpm capacity cleanup <记录文件>` 时按记录禁用并经平台容器内的 `admin delete` 删除这些账号、恢复改过的运行上限；单元测试覆盖参数校验、指标汇总和清理只选记录里的用户；`scripts/README.md` 写入命令（用户决定 2026-11-29：不写入 `AGENTS.md`）；验证：`pnpm test`、`pnpm lint:agents` 通过
-- [ ] 38.2 单实例崩溃演练：对一个合成员工的实例容器发 `kill`，记录状态变化、其他实例继续服务、显式启动后文件和 Session 恢复；单元测试覆盖记录格式；验证：`pnpm test`
+- [ ] 38.2 单实例崩溃演练：对一个合成员工的实例容器发 `kill`，分别记录容器与平台状态、其他实例继续服务、管理员显式重启该员工实例后文件和 Session 恢复；单元测试覆盖记录格式；验证：`pnpm test`
 - [ ] 38.3 准入与资源耗尽演练：调整运行上限后加压，记录准入拒绝与「当前使用人数已满」提示，结束恢复原值；共享主机模式只把上限设为当前合成实例数；验证：`pnpm test`
 - [ ] 38.4 `docs/CAPACITY_REPORT.md` 报告模板：每项指标的取数方法、生效的上限（默认 60 个实例、每实例 2 核 4G）与建议上限栏、目标机上用 `docker run` 平台镜像运行的命令、shell 沙箱检查（design 决定 19）；验证：模板每个字段都对应脚本输出字段
 - [ ] 38.5 giap-vps 小规模运行：1、2、3 人三级加压、单实例崩溃演练、准入上限演练，至少一次经 `docker run` 平台镜像运行脚本；车道步骤先以 pty 驱动 `admin create` 建一个自有管理员（与现有部署用例相同的做法），再以 pty 把它的凭据输入容量脚本；把输出作为样例填入模板；验证：受信父会话经 `pnpm lane:vps:offline` 运行，证据显示本次记录里的账号、卷、网络都已删除、运行上限已恢复
@@ -5524,9 +5524,22 @@ Risk packs and required evidence (38.1): 以下各项选用。测试通过公开
 3. Resource limits / Ordering。每一级 N 为该级目标总人数。每名员工公开注册和登录、并发启动，计时至真正就绪；处理 `full`、失败、超时和部分成功。各自经网关创建 Session，投递一轮真实模型任务，完成事件与非空的小文件预期字节均通过才计成功。用实际请求重叠计算任务并发及完成数。每人经网关取得工作区真实 DOCX 的编辑配置并建立协作会话，保持至共同采样点，只统计 Document Server 明确确认的在线编辑者。不得用配置请求、连接建立、文件数或浏览器界面替代。测试错误字节、失败回合、断开、无在线确认以及并发成功和超额准入。
 4. Schema / Resource limits。逐级输出结构化结果，包括目标人数、同时运行数、就绪耗时最小值/中位数/最大值（毫秒）、任务并发与完成数、同时在线文档会话数、宿主 CPU 使用率、内存及磁盘用量和容量（字节）、首次满员级别、生效的并发与每实例 CPU/内存上限。给出完全通过的实测级别所支持的建议上限，不外推，证据不足时说明。测试空样本、奇偶中位数、满员、资源采集失败和不完整结果。平台镜像运行时使用只读宿主 proc、Docker socket 和持久的记录目录；文档明确磁盘取样文件系统和运行前提。
 5. Error handling / rollback / Auth。正常、失败、SIGINT/SIGTERM 与显式补清理均等待在途操作，关闭会话、按精确 ID 和邮箱核对当前员工身份，禁用并确认实例已停，再经 Docker API 在本机平台容器执行 `admin delete <email>`，核实账号及自有卷、网络消失。未完成登记、重注册、角色变化、同前缀的他人账号不得据邮箱匹配删除。无法确认则保留并报告，继续处理其余记录。限额只恢复本次修改过的字段，不覆盖后续不同修改或其他参数。清理可重试，失败退出非零、保留记录；中断也输出已完成级别及未完成标志。禁止按名字前缀批量清理。测试以上分支及删除命令异常、账号已删除、清理中断、限额恢复。
-6. Release / Documentation / Legacy compatibility。只用 Node 内置模块，单文件随 `scripts/offline-pack.mjs` 原样分发，打包目录树、模式和字节断言同步。沿用安装和升级对 `scripts/capacity.mjs` 的处理；入口及运行说明写入根 `package.json`、`scripts/README.md`。单测纳入 `pnpm test`，只增测试发现项，不削弱已有检查。核对 `pnpm lint:agents`、相关集成、`pnpm check`、`pnpm lint:pr origin/main HEAD`、OpenSpec 严格校验和受信 Docker 证据。
+6. Release / Documentation / Legacy compatibility。只用 Node 内置模块，单文件随 `scripts/offline-pack.mjs` 分发（38.2 起从目标提交合成），打包目录树、模式和字节断言同步。沿用安装和升级对 `scripts/capacity.mjs` 的处理；入口及运行说明写入根 `package.json`、`scripts/README.md`。单测纳入 `pnpm test`，只增测试发现项，不削弱已有检查。核对 `pnpm lint:agents`、相关集成、`pnpm check`、`pnpm lint:pr origin/main HEAD`、OpenSpec 严格校验和受信 Docker 证据。
 
 Sibling surfaces and non-goals (38.1): 审查公开注册、员工和管理员入口、账号删除 CLI、运行配置、网关、DSH Session、ONLYOFFICE 代理和离线分发。保持平台 API、DSH、镜像和权限不变。故障演练、报告和真实主机加压分别归 #842–#845。本任务只验证脚本逻辑、边界契约和交付，不能据此宣称测出了主机容量。
+
+Fixture (38.2, #842): expanded，采用建议级别。维护者确认管理员单实例重启、容量源码拆分与打包时合成，见决定 16、18。既有 38.1 的凭据、归属、采样、限额和恢复契约继续有效。
+
+Governing invariant (38.2): 故障注入只针对本次已登记且仍能证明身份的一个实例，恢复证据绑定同一员工、同一文件和同一回合。打包与仓库使用同一份逻辑，目标机只需原镜像和单文件。
+
+Risk packs and evidence (38.2)，以下选用：
+
+1. CLI / Schema / Compatibility。显式入口 `pnpm --silent capacity --levels 3 --record <文件> --crash`，只允许一个级别、人数为 3 的单次演练，不与临时限额或 cleanup 组合。普通测量及补清理不触发故障。测试非法参数、重复参数、普通命令无故障、完整和部分报告。报告须区分 Docker 退出、实际平台状态、两名同伴各自的请求结果、显式重启、就绪、文件与 Session 恢复。未观察的步骤不得记为成功。
+2. Auth / Concurrency / Ordering。复用本轮三人的登记和已通过的测量，结束该级文档会话后、清理前执行一次。核实三名不同员工均活跃且实例运行，绑定本次记录中的 ID、邮箱、角色及对应容器的精确名称、用户标签和独立完整 ID。只向确认过的目标 ID 提交一次 KILL。测试归属不符、替换、非运行、不足三人、失败和取消时不越权或重发。确认原容器退出后记录平台实况，不把延迟的 running 记为已停。故障期间并发读取同伴各自的原 Session，分别证明服务可用，不以状态字段替代。
+3. File IO / Error handling / Resource limits。复核目标员工和故障对象身份，只调该用户的管理员 restart，验证回执身份并等到真正 running，核实新容器归属，读取原路径的预期字节及原 Session 与原请求匹配的完成回合，禁止重写或重投。测试状态滞后、失败/超时、错误回执、同伴失败、错文件、错回合、部分结果、中断和清理失败。所有等待有界，在途操作结清后复用精确清理和限额恢复，失败非零。报告、记录与错误均不泄露凭据、会话、对话或文件内容。
+4. Release / Packaging / Documentation。只从目标提交取容量源码，确定性合成单文件，绝不执行待打包代码。覆盖工作区污染、缺失或非法输入、合成失败无发布、包内仅一个容量入口、字节、权限、清单及脱离仓库独立运行。普通文件和现有安装升级契约保持，原单文件提交仍能打包。更新命令说明。运行 `pnpm test`、相关打包集成、`pnpm check`、`pnpm lint:pr origin/main HEAD`、OpenSpec 严格校验和受信 Docker 常规验证。
+
+Sibling surfaces and non-goals (38.2): 逐一核对 38.1 的登录、启动、员工网关、历史、文档关闭、清理和输出，管理员单实例重启、Docker API、打包、安装与升级。Config / project setup 不选，现有配置和测试发现足够。不改平台、镜像、DSH、权限或门禁，不执行共享主机容量演练。准入、报告模板、真实三人运行归 #843–#845。
 
 ## 39. 离线包完整性复核（`scripts/offline-pack.mjs`、`platform/test/`）
 

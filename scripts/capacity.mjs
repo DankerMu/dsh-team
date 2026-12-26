@@ -1,24 +1,28 @@
-// Also shipped unchanged in the offline package. Use the platform image's Node runtime.
+// The offline packer inlines the matching interface module from the same commit.
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
-import { request as httpRequest } from 'node:http';
 import os from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { createInterface } from 'node:readline/promises';
-import { Writable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 
-const USER_ID = /^[a-z0-9]{12}$/;
-const DOCKER_ID = /^[a-f0-9]{64}$/;
+import {
+  API,
+  JSON_TYPE,
+  Refusal,
+  USER_ID,
+  check,
+  exchange,
+  localDeployment,
+  login,
+  openCollaboration,
+  positive,
+  readCredentials,
+} from './capacity-interface.mjs';
+export { exchange, openCollaboration, readCredentials };
+
 const RUNTIME = '/admin/runtime-config';
 const WORK = '/data/work';
-const API = '/_platform/api';
-const JSON_TYPE = { 'content-type': 'application/json' };
-class Refusal extends Error {}
-function check(ok, reason = 'invalid-response') {
-  if (!ok) throw new Refusal(reason);
-}
-const positive = (n) => Number.isSafeInteger(n) && n > 0;
+
 // Every ready employee issues a real model request and holds an editor at once.
 const MAX_LEVEL = 128;
 function reachable(levels, limit) {
@@ -43,6 +47,10 @@ export function parseCapacity(argv) {
     levels.join(',') === values && levels.every((n, i) => positive(n) && n > (levels[i - 1] ?? 0)),
     'invalid-levels',
   );
+  if (optional === '--crash') {
+    check(argv.length === 5 && values === '3', 'invalid-crash');
+    return { file, levels, crash: true };
+  }
   if (argv.length === 6) {
     check(
       optional === '--limit' && positive(Number(limit)) && String(Number(limit)) === limit,
@@ -50,40 +58,6 @@ export function parseCapacity(argv) {
     );
   } else check(argv.length === 4, 'usage');
   return { file, levels, limit: limit ? Number(limit) : null };
-}
-
-export async function readCredentials(input, output, signal) {
-  check(input.isTTY && output.isTTY && !input.isRaw, 'interactive-terminal-required');
-  const terminal = createInterface({
-    input,
-    output: new Writable({
-      write(_data, _encoding, done) {
-        done();
-      },
-    }),
-    terminal: true,
-    historySize: 0,
-  });
-  const stop = () => terminal.close();
-  terminal.once('SIGINT', stop).once('error', stop);
-  output.once('error', stop);
-  signal.addEventListener('abort', stop, { once: true });
-  const lines = terminal[Symbol.asyncIterator]();
-  async function ask(label) {
-    signal.throwIfAborted();
-    output.write('Administrator ' + label + ': ');
-    const { value: answer } = await lines.next();
-    output.write('\n');
-    check(answer?.length, 'missing-input');
-    return answer;
-  }
-  try {
-    return { email: (await ask('email')).trim().toLowerCase(), password: await ask('password') };
-  } finally {
-    signal.removeEventListener('abort', stop);
-    output.off('error', stop);
-    terminal.close();
-  }
 }
 
 // Synchronous commits serialize concurrent registration replies. Rename only fully synced
@@ -165,288 +139,15 @@ function journal({ file, cleanup }, deployment, original, requested) {
       );
     }
   } else save();
-  return { data, save };
-}
-
-export function exchange(options, body) {
-  return new Promise((accept, reject) => {
-    // Never delegate local sessions to a proxy-enabled global agent.
-    const req = httpRequest({ ...options, agent: false }, (res) => {
-      let size = 0;
-      const chunks = [];
-      res.on('data', (chunk) => {
-        size += chunk.length;
-        if (size > 8 * 1024 * 1024) res.destroy(new Refusal('oversize-response'));
-        else chunks.push(chunk);
-      });
-      res.on('error', reject);
-      res.on('end', () => {
-        const { statusCode: status, headers } = res;
-        accept({ status, headers, body: Buffer.concat(chunks).toString() });
-      });
-    });
-    req.on('error', reject);
-    req.end(body);
-  });
-}
-
-async function localDeployment(request, signal) {
-  const docker = async (path, payload, status = 200) => {
-    const response = await request(
-      {
-        socketPath: '/var/run/docker.sock',
-        path: '/v1.44' + path,
-        method: payload ? 'POST' : 'GET',
-        headers: JSON_TYPE,
-        signal: AbortSignal.timeout(120000),
-      },
-      JSON.stringify(payload),
-    );
-    check(response.status === status, 'docker-failed');
-    if (status !== 404)
-      return path.endsWith('/start') ? response.body.trim() : JSON.parse(response.body);
-  };
-  const execute = async (container, Cmd, User, guard) => {
-    guard?.throwIfAborted();
-    const { Id } = await docker(
-      '/containers/' + container + '/exec',
-      { AttachStdout: true, AttachStderr: true, Tty: true, User, Cmd },
-      201,
-    );
-    check(DOCKER_ID.test(Id));
-    guard?.throwIfAborted();
-    const output = await docker('/exec/' + Id + '/start', { Detach: false, Tty: true });
-    const state = await docker('/exec/' + Id + '/json');
+  const verify = () => {
+    check(inode === privateFile(path), 'record-changed');
+    const saved = JSON.parse(fs.readFileSync(path, 'utf8'));
     check(
-      state.ContainerID === container && state.Running === false && state.ExitCode === 0,
-      'exec-failed',
-    );
-    return output;
-  };
-  const container = async (name) => {
-    const filters = encodeURIComponent(JSON.stringify({ name: ['^/' + name + '$'] }));
-    const rows = await docker('/containers/json?filters=' + filters);
-    const row = rows.find((r) => r.Names.includes('/' + name));
-    check(row?.State === 'running' && DOCKER_ID.test(row.Id), 'container-missing');
-    return row;
-  };
-  signal.throwIfAborted();
-  const platform = await container('dsh-team-platform');
-  check(
-    platform.Labels['com.docker.compose.service'] === 'platform' &&
-      platform.Labels['com.docker.compose.project'],
-    'unexpected-platform',
-  );
-  const { PublicPort: port } = platform.Ports.find(
-    (p) =>
-      p.Type === 'tcp' && p.PublicPort === p.PrivatePort && ['127.0.0.1', '0.0.0.0'].includes(p.IP),
-  );
-  const cmd = ['node', '-p', 'process.env.PLATFORM_PUBLIC_URL'];
-  const { host, origin } = new URL(await execute(platform.Id, cmd, undefined, signal));
-  const call = async (path, method, body, extra, cancel) => {
-    const timeout = AbortSignal.timeout(120000);
-    const signal = cancel ? AbortSignal.any([cancel, timeout]) : timeout;
-    const headers = { ...extra, host, origin };
-    return request({ hostname: '127.0.0.1', port, path, method, headers, signal }, body);
-  };
-  async function employee(id, guard) {
-    guard.throwIfAborted();
-    const row = await container('dsh-team-u-' + id);
-    check(row.Labels['dsh-team.user'] === id, 'container-mismatch');
-    return (cmd) => execute(row.Id, cmd, '1001', guard);
-  }
-  const remove = async (email) => {
-    check(
-      (await execute(platform.Id, ['node', 'platform/dist/cli.js', 'admin', 'delete', email])) ===
-        'Account deleted',
-      'delete-failed',
+      saved.signature === signature(data) && saved.signature === signature(saved.data),
+      'record-changed',
     );
   };
-  const noContainer = (id) => docker('/containers/dsh-team-u-' + id + '/json', undefined, 404);
-  const absent = async (id) => {
-    await noContainer(id);
-    for (const path of [
-      '/volumes/dsh-team-home-' + id,
-      '/volumes/dsh-team-work-' + id,
-      '/networks/dsh-team-net-' + id,
-    ])
-      await docker(path, undefined, 404);
-  };
-  return { deployment: platform.Id, call, remove, absent, employee, noContainer };
-}
-
-async function login(call, credentials, role, id, signal) {
-  signal?.throwIfAborted();
-  const response = await call(API + '/login', 'POST', JSON.stringify(credentials), JSON_TYPE);
-  check(response.status === 200, 'login-rejected');
-  const account = JSON.parse(response.body);
-  check(
-    account.role === role &&
-      account.email === credentials.email &&
-      USER_ID.test(account.id) &&
-      (!id || account.id === id),
-    'identity-mismatch',
-  );
-  const cookie = response.headers['set-cookie'][0].split(';')[0];
-  check(/^platform_session=[a-f0-9]{64}$/.test(cookie));
-  async function json(path, body, method = body ? 'POST' : 'GET', expected = 200) {
-    signal?.throwIfAborted();
-    const res = await call(
-      path,
-      method,
-      JSON.stringify(body),
-      body ? { cookie, ...JSON_TYPE } : { cookie },
-    );
-    check(res.status === expected, 'platform-request-failed');
-    if (expected !== 204) return JSON.parse(res.body);
-  }
-  async function poll(path, body, signal) {
-    const res = await call(
-      path,
-      body ? 'POST' : 'GET',
-      body,
-      { cookie, 'content-type': 'text/plain;charset=UTF-8' },
-      signal,
-    );
-    check(res.status === 200, 'collaboration-transport');
-    return res.body;
-  }
-  return { json, poll, api: (path, ...args) => json(API + path, ...args) };
-}
-
-function connectPacket({ document, editorConfig, token }) {
-  const { key: id, url, title, permissions, fileType: format } = document;
-  const { user, callbackUrl: documentCallbackUrl, mode } = editorConfig;
-  check(
-    /^[a-zA-Z0-9._=-]{1,128}$/.test(id) &&
-      typeof token === 'string' &&
-      token.length > 0 &&
-      permissions.edit === true &&
-      mode === 'edit' &&
-      format === 'docx',
-  );
-  const openCmd = {
-    c: 'open',
-    id,
-    userid: user.id,
-    format,
-    url,
-    title,
-    nobase64: true,
-    outputformat: 8193,
-  };
-  const data = {
-    type: 'auth',
-    docid: id,
-    documentCallbackUrl,
-    user: { id: user.id, username: user.name },
-    editorType: 0,
-    documentFormatSave: 65,
-    // A resumed editor can authenticate without opening the initial document.
-    sessionId: null,
-    sessionTimeConnect: null,
-    sessionTimeIdle: 0,
-    lastOtherSaveTime: -1,
-    isCloseCoAuthoring: false,
-    block: [],
-    mode,
-    permissions,
-    token,
-    jwtOpen: token,
-    openCmd,
-  };
-  return { token, data };
-}
-
-function socketEvent(state, packet, auth, send) {
-  check(!/^(1|41|44)/.test(packet), 'disconnected');
-  if (packet.startsWith('40')) state.connected = true;
-  if (!packet.startsWith('42')) return;
-  const [event, msg] = JSON.parse(packet.slice(2));
-  if (event !== 'message') return;
-  check(!['error', 'disconnectReason', 'drop'].includes(msg.type));
-  // Document Server 9.4.0 issues the license after Socket.IO CONNECT. CONNECT
-  // alone does not authorize the document. Send the signed auth event exactly once.
-  if (msg.type === 'license') {
-    check(state.connected && msg.result !== false, 'license-rejected');
-    if (state.sent) return;
-    state.sent = true;
-    return send('42' + JSON.stringify(['message', auth.data]));
-  }
-  participant(state, msg);
-}
-
-function participant(state, msg) {
-  if (msg.type === 'auth') {
-    check(state.sent && msg.result === 1 && positive(msg.indexUser));
-    state.id = state.user + msg.indexUser;
-  }
-  if (state.id && ['auth', 'connectState'].includes(msg.type)) {
-    check(
-      msg.participants.some(
-        (p) => p.id === state.id && p.idOriginal === state.user && p.view === false,
-      ),
-      'editor-absent',
-    );
-  }
-  if (msg.type === 'documentOpen') {
-    const { type, status, data } = msg.data;
-    check(state.sent && type === 'open' && status === 'ok' && data?.['Editor.bin'], 'open-failed');
-    state.open = true;
-  }
-}
-
-// Socket.IO over Engine.IO polling via the employee's same-origin ONLYOFFICE proxy.
-// Readiness is revocable. Keep consuming heartbeats and disconnects until the shared sample.
-export async function openCollaboration(config, poll, signal = AbortSignal.timeout(120000)) {
-  signal.throwIfAborted();
-  const auth = connectPacket(config);
-  const base = '/sidebar/onlyoffice/ds/doc/' + config.document.key + '/c/?EIO=4&transport=polling';
-  const hello = await poll(base, undefined, signal);
-  check(hello.startsWith('0'));
-  const { sid, pingInterval, pingTimeout } = JSON.parse(hello.slice(1));
-  check(sid && positive(pingInterval) && positive(pingTimeout));
-  const path = base + '&sid=' + encodeURIComponent(sid);
-  const state = { user: config.editorConfig.user.id };
-  const stop = new AbortController();
-  let closing = false;
-  const ready = Promise.withResolvers();
-  const send = async (body) => check((await poll(path, body)) === 'ok');
-  const loop = async () => {
-    signal.throwIfAborted();
-    await send('40' + JSON.stringify(auth));
-    while (!closing) {
-      signal.throwIfAborted();
-      const deadline = AbortSignal.timeout(pingInterval + pingTimeout);
-      const read = AbortSignal.any([signal, stop.signal, deadline]);
-      const payload = await poll(path, undefined, read);
-      if (closing) return;
-      for (const packet of payload.split('\x1e')) {
-        signal.throwIfAborted();
-        if (packet === '2') await send('3');
-        else await socketEvent(state, packet, auth, send);
-      }
-      if (state.id && state.open) ready.resolve();
-    }
-  };
-  const finished = loop().catch(() => {
-    stop.abort();
-    ready.resolve();
-  });
-  await ready.promise;
-  return {
-    online: () => !stop.signal.aborted,
-    async close() {
-      closing = true;
-      try {
-        // Aborting the outstanding GET first can make Engine.IO discard the SID.
-        await send('41\x1e1');
-      } finally {
-        stop.abort();
-        await finished;
-      }
-    },
-  };
+  return { data, save, verify };
 }
 
 async function register(ctx, signal) {
@@ -464,22 +165,26 @@ async function register(ctx, signal) {
   check(USER_ID.test(account.id) && account.email === user.email && account.role === 'employee');
   user.id = account.id;
   ctx.save();
-  return { ...(await login(ctx.call, credentials, 'employee', user.id, signal)), id: user.id };
+  return { ...(await login(ctx.call, credentials, 'employee', user.id, signal)), ...user };
 }
 
-async function start(employee, signal) {
-  const begin = performance.now();
-  let result = await employee.api('/instance/start', {});
+async function waitForInstance(employee, result, signal) {
   while (result.status === 'starting') {
     await delay(500, undefined, { signal });
     result = await employee.api('/instance');
   }
+  return result;
+}
+
+async function start(employee, signal) {
+  const begin = performance.now();
+  const result = await waitForInstance(employee, await employee.api('/instance/start', {}), signal);
   if (result.status === 'running') employee.ms = Math.round(performance.now() - begin);
   else check(result.status === 'full', 'start-failed');
   return employee;
 }
 
-async function history(rpc, sessionId, requestId, signal) {
+async function history(rpc, sessionId, requestId, signal, replay = false) {
   for (;;) {
     signal.throwIfAborted();
     const { asOfSeq: throughSeq } = await rpc('session/projections', { sessionId });
@@ -496,8 +201,14 @@ async function history(rpc, sessionId, requestId, signal) {
       const user = events.find((e) => e.type === 'user/message');
       check(start.seq < user.seq && user.seq < end.seq && user.data.source.rpcId === requestId);
       check(start.data.turn === end.data.turn && positive(start.time) && end.time > start.time);
-      return { start: start.time, end: end.time, completed: end.data.reason.kind === 'completed' };
+      return {
+        turn: start.data.turn,
+        start: start.time,
+        end: end.time,
+        completed: end.data.reason.kind === 'completed',
+      };
     }
+    check(!replay, 'missing-turn');
     await delay(500, undefined, { signal });
   }
 }
@@ -536,9 +247,22 @@ async function task(ctx, employee, signal) {
   check(sent.accepted === true);
   employee.turn = await history(rpc, sessionId, requestId, signal);
   check(employee.turn.completed, 'turn-failed');
-  const exec = await ctx.employee(id, signal);
-  const actual = await exec(['sha256sum', file]);
-  check(actual.split(' ')[0] === createHash('sha256').update(bytes).digest('hex'), 'wrong-bytes');
+  const { container, exec } = await ctx.employee(id, signal);
+  const digest = createHash('sha256').update(bytes).digest('hex');
+  const intact = async (run) => (await run(['sha256sum', file])).split(' ')[0] === digest;
+  check(await intact(exec), 'wrong-bytes');
+  employee.container = container;
+  employee.intact = intact;
+  employee.replay = async (guard) => {
+    const current = await history(rpc, sessionId, requestId, guard, true);
+    const before = employee.turn;
+    return (
+      current.completed &&
+      current.turn === before.turn &&
+      current.start === before.start &&
+      current.end === before.end
+    );
+  };
   employee.done = true;
   const path = WORK + '/' + randomUUID() + '.docx';
   // Use the blank Office template already shipped by the user image's python3-docx package.
@@ -622,19 +346,20 @@ function resources(before, { idle, total, ...bytes }) {
   return { ...bytes, cpuPercent: Math.round(percent * 100) / 100 };
 }
 
-async function cleanupUser({ api, remove, absent, noContainer }, { id, email }) {
+async function lookup(api, { id, email }) {
   check(id, 'unconfirmed-registration');
-  async function lookup() {
-    const { items, total } = await api(
-      '/admin/users?pageSize=100&search=' + encodeURIComponent(email),
-    );
-    check(items.length === total);
-    const account = items.find((x) => x.email === email);
-    if (account)
-      check(id && account.id === id && account.role === 'employee', 'ownership-uncertain');
-    return account;
-  }
-  const current = await lookup();
+  const { items, total } = await api(
+    '/admin/users?pageSize=100&search=' + encodeURIComponent(email),
+  );
+  check(items.length === total);
+  const account = items.find((x) => x.email === email);
+  if (account) check(id && account.id === id && account.role === 'employee', 'ownership-uncertain');
+  return account;
+}
+
+async function cleanupUser({ api, remove, absent, noContainer }, user) {
+  const { id, email } = user;
+  const current = await lookup(api, user);
   if (current) {
     check(['active', 'disabled'].includes(current.status));
     await api('/admin/users/' + id + '/status', { status: 'disabled' }, 'PUT', 204);
@@ -643,9 +368,9 @@ async function cleanupUser({ api, remove, absent, noContainer }, { id, email }) 
     if (row?.status === 'error') await noContainer(id);
     else check(['stopped', 'not-created'].includes(row?.status), 'not-stopped');
     // The deployed deletion command takes an email. Re-read the exact disabled identity last.
-    check((await lookup())?.status === 'disabled', 'ownership-uncertain');
+    check((await lookup(api, user))?.status === 'disabled', 'ownership-uncertain');
     await remove(email);
-    check(!(await lookup()), 'account-remains');
+    check(!(await lookup(api, user)), 'account-remains');
   }
   const { items } = await api('/admin/instances');
   check(!items.some((x) => x.userId === id || x.email === email), 'account-remains');
@@ -672,6 +397,9 @@ async function cleanup(ctx, result) {
   for (const user of ctx.data.users) {
     if (user.removed) continue;
     try {
+      // The drill can detect a replacement deployment between KILL and restart.
+      // Never disable an employee via a port now served by a different platform.
+      if (result.crash) await ctx.confirmPlatform();
       await cleanupUser(ctx, user);
       user.removed = true;
       ctx.save();
@@ -691,7 +419,143 @@ async function batch(items, fn, row) {
   return values;
 }
 
-async function measure(ctx, target, row) {
+const instanceStatus = (status) =>
+  ['running', 'stopped', 'error', 'starting', 'full', 'unconfigured'].includes(status);
+
+function crashReport() {
+  return {
+    dockerBefore: null,
+    dockerAfter: null,
+    platformAfter: null,
+    peers: [null, null],
+    restart: null,
+    ready: null,
+    fileRestored: null,
+    sessionRestored: null,
+  };
+}
+
+async function active(ctx, user, signal) {
+  signal.throwIfAborted();
+  check(
+    ctx.data.users.some(
+      (entry) => !entry.removed && entry.id === user.id && entry.email === user.email,
+    ),
+    'missing-registration',
+  );
+  check((await lookup(ctx.api, user))?.status === 'active', 'inactive-employee');
+}
+
+async function live(ctx, employee, signal) {
+  const state = await ctx.inspect(employee, signal);
+  check(
+    state.Running === true &&
+      state.Status === 'running' &&
+      state.Paused === false &&
+      state.Restarting === false,
+    'not-running',
+  );
+}
+
+async function exited(ctx, target, signal) {
+  const state = await ctx.inspect(target, signal);
+  check(
+    state.Running === false &&
+      state.Status === 'exited' &&
+      state.Restarting === false &&
+      typeof state.FinishedAt === 'string' &&
+      Date.parse(state.FinishedAt) > 0 &&
+      state.ExitCode === 137 &&
+      state.OOMKilled === false,
+    'exit-unconfirmed',
+  );
+  return state.FinishedAt;
+}
+
+// Inspect the intended victim last. Resolve all three original, distinct identities before KILL.
+async function injectCrash(ctx, people, report, signal) {
+  check(
+    people.length === 3 &&
+      ctx.data.users.length === 3 &&
+      new Set(people.map((p) => p.id)).size === 3 &&
+      new Set(people.map((p) => p.container)).size === 3,
+    'invalid-crash-cohort',
+  );
+  const [target, ...peers] = people;
+  signal.throwIfAborted();
+  await ctx.confirmPlatform();
+  for (const p of [...peers, target]) {
+    await active(ctx, p, signal);
+    await live(ctx, p, signal);
+  }
+  report.dockerBefore = 'running';
+  ctx.verify();
+  signal.throwIfAborted();
+  await ctx.kill(target.container);
+  const finished = await exited(ctx, target, signal);
+  report.dockerAfter = 'exited';
+  signal.throwIfAborted();
+  const { status } = await target.api('/instance');
+  check(instanceStatus(status));
+  report.platformAfter = status;
+  return finished;
+}
+
+async function probe(fn, signal) {
+  signal.throwIfAborted();
+  try {
+    return await fn();
+  } catch {
+    // A failed read is negative evidence. Never include the transport error in the report.
+    return false;
+  }
+}
+
+async function recover(ctx, target, finished, report, signal) {
+  signal.throwIfAborted();
+  await ctx.confirmPlatform();
+  await active(ctx, target, signal);
+  check((await exited(ctx, target, signal)) === finished, 'container-changed');
+  ctx.verify();
+  signal.throwIfAborted();
+  const receipt = await ctx.api('/admin/instances/' + target.id + '/restart', {});
+  check(receipt.userId === target.id && instanceStatus(receipt.status), 'restart-failed');
+  report.restart = receipt.status;
+  check(['starting', 'running'].includes(receipt.status), 'restart-failed');
+  signal.throwIfAborted();
+  report.ready = false;
+  const state = await waitForInstance(target, receipt, signal);
+  check(state.status === 'running', 'restart-failed');
+  const next = await ctx.employee(target.id, signal);
+  check(next.container !== target.container, 'container-not-replaced');
+  await live(ctx, { id: target.id, container: next.container }, signal);
+  report.ready = true;
+  report.fileRestored = await probe(() => target.intact(next.exec), signal);
+  report.sessionRestored = await probe(() => target.replay(signal), signal);
+}
+
+async function crashDrill(ctx, people, report, signal) {
+  const [target, ...peers] = people;
+  const finished = await injectCrash(ctx, people, report, signal);
+  // Finish both requests while the original victim is demonstrably down.
+  signal.throwIfAborted();
+  await Promise.allSettled(
+    peers.map(async (peer, i) => {
+      report.peers[i] = await probe(async () => {
+        await live(ctx, peer, signal);
+        return peer.replay(signal);
+      }, signal);
+    }),
+  );
+  await recover(ctx, target, finished, report, signal);
+  signal.throwIfAborted();
+  check(
+    report.peers.every(Boolean) && report.fileRestored && report.sessionRestored,
+    'incomplete-crash',
+  );
+}
+
+async function measure(ctx, target, row, crash) {
   const { maxRunningInstances, cpuCores, memoryMiB } = await ctx.api(RUNTIME);
   ctx.signal.throwIfAborted();
   check(maxRunningInstances === ctx.data.requested && positive(memoryMiB) && cpuCores > 0);
@@ -725,10 +589,13 @@ async function measure(ctx, target, row) {
   } finally {
     await batch(ready, (e) => e.doc?.close(), row);
   }
-  return (
+  const passed =
     !row.error &&
-    [row.running, row.peakTasks, row.completedTasks, row.onlineDocuments].every((n) => n === target)
-  );
+    [row.running, row.peakTasks, row.completedTasks, row.onlineDocuments].every(
+      (n) => n === target,
+    );
+  if (passed && crash) await crashDrill(ctx, ready, crash, signal);
+  return passed;
 }
 
 async function runLevels(ctx, result, levels, settings) {
@@ -746,12 +613,26 @@ async function runLevels(ctx, result, levels, settings) {
       resources: null,
     };
     result.levels.push(row);
-    const passed = await measure(ctx, target, row);
+    const passed = await measure(ctx, target, row, result.crash);
     check(passed, row.error ?? (row.full ? 'full' : 'incomplete-level'));
     await cleanup(ctx, result);
     check(!result.cleanup.pending.length, 'cleanup-incomplete');
     result.recommendedLimit = target;
   }
+}
+
+async function runRecorded(ctx, result, levels, settings) {
+  try {
+    ctx.signal.throwIfAborted();
+    if (levels.length) await runLevels(ctx, result, levels, settings);
+  } finally {
+    if (!result.cleanup.pending.length) await cleanup(ctx, result);
+    result.cleanup.removed = ctx.data.users.filter((user) => user.removed).length;
+    result.cleanup.limitRestored = ctx.data.restored;
+    await restore(ctx);
+    result.cleanup.limitRestored = ctx.data.restored;
+  }
+  check(!result.cleanup.pending.length, 'cleanup-incomplete');
 }
 
 export async function runCapacity(
@@ -773,6 +654,7 @@ export async function runCapacity(
   };
   try {
     const options = parseCapacity(argv);
+    if (options.crash) result.crash = crashReport();
     const credentials = await readCredentials(input, output, signal);
     const local = await localDeployment(request, signal);
     signal.throwIfAborted();
@@ -792,17 +674,7 @@ export async function runCapacity(
       signal,
       sample: sample ?? (() => sampleHost(options.file)),
     };
-    try {
-      signal.throwIfAborted();
-      if (!options.cleanup) await runLevels(ctx, result, levels, settings);
-    } finally {
-      if (!result.cleanup.pending.length) await cleanup(ctx, result);
-      result.cleanup.removed = ctx.data.users.filter((user) => user.removed).length;
-      result.cleanup.limitRestored = ctx.data.restored;
-      await restore(ctx);
-      result.cleanup.limitRestored = ctx.data.restored;
-    }
-    check(!result.cleanup.pending.length, 'cleanup-incomplete');
+    await runRecorded(ctx, result, levels, settings);
     result.complete = true;
   } catch (error) {
     result.reason = failure(error);

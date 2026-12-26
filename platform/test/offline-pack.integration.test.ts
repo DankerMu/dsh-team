@@ -21,7 +21,9 @@ import type { ArchiveShape, Lane, LaneOptions, Scenario } from './vps-lane-fixtu
 
 const REPOSITORY = fileURLToPath(new URL('../../', import.meta.url));
 const SUBFONT = 'assets/fonts/sub/b.otf';
-// Design decision 16's tree through 38.1, with the fixture's two synthetic fonts.
+const ENTRY = 'scripts/capacity.mjs';
+const SUPPORT = 'scripts/capacity-interface.mjs';
+// Design decision 16's tree through 38.2, with the fixture's two synthetic fonts.
 const TREE = [
   '.env.example',
   FONT,
@@ -41,13 +43,17 @@ const TREE = [
   'images/platform.tar',
   'images/user.tar',
   'manifest.sha256',
-  'scripts/capacity.mjs',
+  ENTRY,
 ];
 // The package's source files, committed into the fixture repository with their real bytes.
 const FILES = TREE.filter((path) => !/^(assets\/|images|manifest\.sha256$)/.test(path));
-const SOURCES = Object.fromEntries(
+const PACKAGE_FILES = Object.fromEntries(
   FILES.map((path) => [path, readFileSync(join(REPOSITORY, path))]),
 );
+const SOURCES: Record<string, Buffer> = {
+  ...PACKAGE_FILES,
+  [SUPPORT]: readFileSync(join(REPOSITORY, SUPPORT)),
+};
 const DIRECTORIES = [
   '',
   'assets',
@@ -138,6 +144,8 @@ it(
     const { lane, pkg, tags } = world;
     await writeFile(join(lane.repo, 'deploy/compose.yml'), 'services: {}\n');
     await writeFile(join(lane.repo, 'deploy/import.sh'), 'exit 1\n');
+    await writeFile(join(lane.repo, ENTRY), 'modified entry');
+    await writeFile(join(lane.repo, SUPPORT), 'modified interface');
     const before = records(lane);
 
     const result = await pack(world, [lane.sha], '077');
@@ -151,7 +159,31 @@ it(
     });
     expect(readdirSync(world.out)).toEqual([`dsh-team-${world.sha12}`]);
     expect(tree(pkg)).toEqual([...DIRECTORIES.slice(1), ...TREE].sort());
-    for (const path of FILES) expect(readFileSync(join(pkg, path))).toEqual(SOURCES[path]);
+    for (const path of FILES) {
+      const actual = readFileSync(join(pkg, path));
+      if (path === ENTRY) {
+        const source = readFileSync(join(REPOSITORY, ENTRY), 'utf8');
+        const helper = readFileSync(join(REPOSITORY, SUPPORT), 'utf8');
+        const body = helper.slice(0, helper.lastIndexOf('export {'));
+        const prefix = source.slice(0, source.indexOf('import {\n  API,'));
+        const suffix = source.slice(source.indexOf('export { exchange,'));
+        expect(actual.equals(Buffer.from(prefix + body + suffix))).toBe(true);
+        const isolated = join(lane.local, 'isolated');
+        await mkdir(isolated);
+        await writeFile(join(isolated, 'capacity.mjs'), actual);
+        const probe = spawnSync(
+          process.execPath,
+          ['capacity.mjs', '--levels', '3', '--record', 'unused', '--crash'],
+          { cwd: isolated, env: {}, encoding: 'utf8' },
+        );
+        expect([probe.status, probe.stderr]).toEqual([1, '']);
+        expect(JSON.parse(probe.stdout)).toMatchObject({
+          complete: false,
+          reason: 'interactive-terminal-required',
+        });
+        expect(tree(isolated)).toEqual(['capacity.mjs']);
+      } else expect(actual).toEqual(SOURCES[path]);
+    }
     for (const path of [FONT, SUBFONT])
       expect(readFileSync(join(pkg, path))).toEqual(readFileSync(join(lane.repo, path)));
     const { oci } = JSON.parse(readFileSync(join(lane.state, 'scenario.json'), 'utf8')) as Scenario;
@@ -395,6 +427,93 @@ it(
     expect(readFileSync(join(world.work, 'sentinel'), 'utf8')).toBe('other process');
     expect(readdirSync(world.out)).toEqual([`dsh-team-${world.sha12}.work`]);
     expect(verbs(world.lane)).not.toContain('pull --platform');
+  },
+  LANE_MS,
+);
+
+const SPLIT =
+  "import { measurement } from './capacity-interface.mjs';\nexport const units = measurement;\n";
+const SENTINEL = "throw new Error('archived code ran during packing');\n";
+const HELPER = 'const measurement = 3;\n' + SENTINEL + 'export { measurement };\n';
+
+it(
+  'assembles exactly the committed capacity sources without evaluating either module',
+  async () => {
+    const world = await fixture({
+      options: { files: { ...SOURCES, [ENTRY]: SPLIT, [SUPPORT]: HELPER } },
+    });
+    await writeFile(join(world.lane.repo, ENTRY), 'unexpected');
+    await writeFile(join(world.lane.repo, SUPPORT), 'unexpected');
+    expect((await pack(world)).status).toBe(0);
+    expect(readFileSync(join(world.pkg, ENTRY), 'utf8')).toBe(
+      'const measurement = 3;\n' + SENTINEL + 'export const units = measurement;\n',
+    );
+    expect(existsSync(join(world.pkg, SUPPORT))).toBe(false);
+  },
+  LANE_MS,
+);
+
+it.each<[string, Partial<LaneOptions>]>([
+  ['missing module', {}],
+  ['helper link', { links: { [SUPPORT]: '../outside' } }],
+  ['missing export', { files: { [SUPPORT]: 'const measurement = 3;\n' } }],
+  ['mismatched export', { files: { [SUPPORT]: 'const other = 3;\nexport { other };\n' } }],
+  ['syntax error', { files: { [SUPPORT]: 'const measurement = ;\nexport { measurement };\n' } }],
+  ['unexpected dependency', { files: { [SUPPORT]: "import './other.mjs';\n" + HELPER } }],
+  ['outside module', { files: { [ENTRY]: "import '../other.mjs';\n" } }],
+  [
+    'dynamic import in one file',
+    { files: { [ENTRY]: "export const load = () => import('./extra.mjs');\n" } },
+  ],
+  [
+    'dynamic import with computed path',
+    { files: { [ENTRY]: 'export const load = path => import  \n (path);\n' } },
+  ],
+  [
+    'dynamic import with intervening comments',
+    {
+      files: {
+        [ENTRY]: 'export const load = path => import /* before */ // name\n /* after */ (path);\n',
+      },
+    },
+  ],
+  [
+    'dynamic import in split entry',
+    {
+      files: {
+        [ENTRY]: SPLIT + "export const load = () => import('./extra.mjs');\n",
+        [SUPPORT]: HELPER,
+      },
+    },
+  ],
+  [
+    'dynamic import in split interface',
+    { files: { [SUPPORT]: 'const load = path => import/**/ (path);\n' + HELPER } },
+  ],
+])(
+  'does not publish a broken capacity entry on %s',
+  async (_, overrides) => {
+    const files = { ...PACKAGE_FILES, [ENTRY]: SPLIT, ...overrides.files };
+    const world = await fixture({ options: { ...overrides, files } });
+    const result = await pack(world);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('capacity');
+    expect(verbs(world.lane)).not.toContain('pull --platform');
+    expect(readdirSync(world.out)).toEqual([]);
+  },
+  LANE_MS,
+);
+
+it(
+  'preserves the exact original single-file capacity script from pre-split commits',
+  async () => {
+    const source =
+      "import /* builtin */ fs from 'node:fs';\nexport const measure = () => fs.statfsSync('.');\nif (import.meta.main) measure();\n";
+    const files = { ...PACKAGE_FILES, [ENTRY]: source };
+    const world = await fixture({ options: { files } });
+    expect((await pack(world)).status).toBe(0);
+    expect(readFileSync(join(world.pkg, ENTRY), 'utf8')).toBe(source);
+    expect(tree(world.pkg)).toEqual([...DIRECTORIES.slice(1), ...TREE].sort());
   },
   LANE_MS,
 );

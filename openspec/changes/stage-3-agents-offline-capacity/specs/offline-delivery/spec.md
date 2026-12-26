@@ -12,7 +12,7 @@
 - 记录每个镜像标签和镜像 ID 的 `images.json`，平台和用户镜像的标签为 `dsh-team-platform:<sha12>`、`dsh-team-user:<sha12>`（`<sha12>` 为该提交的前 12 位，不同包的标签互不覆盖）；
 - `deploy/compose.yml`、`deploy/document-server-command.conf`，以及 `deploy/` 下的导入、安装、备份、恢复、升级、回滚脚本；
 - `assets/fonts/` 授权字体；
-- `scripts/capacity.mjs`；
+- 从目标提交的容量源码确定性合成的单文件 `scripts/capacity.mjs`，运行只依赖 Node 内置模块；
 - `docs/` 下的安装文档、部署文档、容量报告模板和内网检查清单；
 - `.env.example`；
 - 列出以上每个文件 sha256 的 `manifest.sha256`。
@@ -23,6 +23,11 @@ seccomp 配置在平台镜像内，不单独放进包。包里 SHALL NOT 有 RAG
 
 - **WHEN** 在已放置 `assets/fonts/` 的检出里运行 `pnpm offline:pack <40位sha>`
 - **THEN** 产出目录的文件集合恰为上述目录树，每个文件都列在 `manifest.sha256` 里且校验通过，三个归档的镜像都是 linux/amd64，`images.json` 记录的镜像 ID 与归档内一致
+
+#### Scenario: 容量脚本单文件交付
+
+- **WHEN** 工作区容量源码与目标提交不同
+- **THEN** 只使用目标提交的容量源码，包中仅有一个可独立运行的容量脚本，清单覆盖实际交付字节。缺少所需源码或合成失败时不发布包
 
 #### Scenario: 拒绝不完整的输入
 
