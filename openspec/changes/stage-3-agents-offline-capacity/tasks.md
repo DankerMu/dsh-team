@@ -5555,6 +5555,19 @@ Risk packs and required evidence (38.3)，以下选用：
 
 Sibling surfaces and non-goals (38.3): 审查员工启动和状态、等待页、管理员运行配置、实例列表、网关、Docker 归属、登记/恢复、原有测量与崩溃演练、离线单文件。无需新增项目配置、镜像或依赖。报告模板和真实共享主机验证归 #844、#845。此 PR 不在共享主机运行容量脚本，绝不在共享主机执行目标机模式。
 
+Fixture (38.4, #844): expanded，沿用建议级别。操作员可复制的命令会访问 Docker 和管理员入口，交付改动还涉及脚本清单和安装升级链。只改 docs/CAPACITY_REPORT.md、scripts/offline-pack.mjs 清单和 platform/test/offline-pack.integration.test.ts 对应断言。
+
+Governing invariant (38.4): 目标机拿到的空表逐字节来自目标提交。每项脚本指标都能从同版命令的实际 JSON 中找到，未测、失败和无样本不写成通过。现场观察与脚本输出分开记录。
+
+Risk packs and evidence (38.4)，以下选用：
+
+1. Documentation / CLI / Auth / Config。第一节按决定 19 在测试员工的 Agent bash 工具经 `/usr/bin/python3` 独占生成 XLSX，用 openpyxl 读回校验，留结果和 seccomp、bwrap、Python 等层及原始错误行栏，敏感信息不得外传。目标机命令复用 scripts/README.md 的交互终端、已加载平台镜像、只读脚本和宿主 proc、Docker socket、私有持久记录挂载。每次新文件，凭据只在隐藏提示输入。审查命令语法和参数与现有入口一致，离线无需另装软件。
+2. Schema / Compatibility。逐项对照 38.1–38.3 源码和测试。环境与现场证据明确取法，默认 60、每实例 2 核 4096 MiB 与生效值分开。逐级人数、运行、满员、就绪毫秒、任务并发与完成、在线协作、CPU、内存与磁盘、首次满员、脚本建议及项目建议有取数方法。核对崩溃、两种准入、保活、部分结果、清理和恢复字段。验收 12、14 分列实测结论、证据及未覆盖内容，不用协作在线数证明 Office 全程不中断，不将验证机样例填作目标机数据。
+3. Ordering / Resource limits / Error handling。独占维护、额度与资源前提、异常停止、补清理、限额冲突和无法确认身份时的处理。共享只做受限准入，专用目标机模式显式选择且禁止共享或生产使用。不将 error 或准入拒绝当成宿主耗尽证明。
+4. File IO / Release。修改单一清单和打包集成目录树及断言，修改检出中的报告后仍打出提交原文。核对权限 0644、清单摘要及 verify-only，其他字节检查、安装升级 docs/ 复制和容量单文件不变。先见缺项失败，后运行相关打包集成、`pnpm check`、`pnpm lint:pr origin/main HEAD`、OpenSpec 严格校验、常规受信验证。
+
+Sibling surfaces and non-goals (38.4): 逐项检查 scripts/capacity*.mjs、scripts/README.md、导入安装升级、离线包目录、决定 16、18、19、21 和基线第 7 节。无新配置、依赖、脚本输出或运行逻辑。不运行真实容量命令，不填写样例或代项目方下结论，分别归 #845 和 #851。
+
 ## 39. 离线包完整性复核（`scripts/offline-pack.mjs`、`platform/test/`）
 
 依赖：第 30、32、33、38、41 组（内网检查清单由 41.1 加入包内）。
