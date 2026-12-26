@@ -82,6 +82,7 @@ function administration(w, target, { path, headers, method }, body) {
     if (!w.same) target.container = random();
     if (w.cancelRestart) w.abort.abort();
     if (w.restartFailed) return reply({}, 500);
+    if (w.receipt) return reply(w.receipt(target));
     return reply({
       userId: w.wrongId ? 'wrongaccount' : target.id,
       status: 'starting',
@@ -381,5 +382,214 @@ it.each([
     expect(w.disabled).toHaveLength(3);
     expect(result.cleanup.pending).toHaveLength(options.deleteFailed ? 3 : 0);
     expect(w.changes).toEqual([]);
+  },
+);
+
+function preciseCleanup(w, retained = []) {
+  const confirmed = w.registrations
+    .map((r) => r.user)
+    .filter((_, index) => !retained.includes(index));
+  expect(w.disabled).toEqual(confirmed.map((user) => user.id));
+  expect(w.deletes.map((cmd) => cmd.at(-1))).toEqual(confirmed.map((user) => user.email));
+  expect(w.users.map((user) => user.id)).toEqual(
+    retained.map((index) => w.registrations[index].user.id),
+  );
+}
+
+it.each(['error', 'full', 'stopped', 'unconfigured'])(
+  'records the matching %s admission without probing recovery',
+  async (status) => {
+    const w = drill();
+    w.observed = 'error';
+    w.receipt = (target) => ({ userId: target.id, status, reason: status });
+    const result = await w.crash();
+    expect(result).toMatchObject({
+      complete: false,
+      reason: 'restart-failed',
+      crash: {
+        ...original,
+        dockerBefore: 'running',
+        dockerAfter: 'exited',
+        platformAfter: 'error',
+        peers: [true, true],
+        restart: status,
+      },
+      cleanup: { pending: [], removed: 3 },
+    });
+    expect(w.restarts).toHaveLength(1);
+    expect(w.kill).toHaveLength(1);
+    expect(w.calls.filter((s) => s === '/_platform/api/instance')).toHaveLength(1);
+    expect(w.pages).toHaveLength(5);
+    expect(w.paths).toHaveLength(3);
+    preciseCleanup(w);
+  },
+);
+
+it.each([
+  ['unverified employee', () => ({ userId: 'otheraccount', status: 'error', reason: 'error' })],
+  ['unknown status', (target) => ({ userId: target.id, status: 'untrusted', reason: 'untrusted' })],
+  ['absent status', (target) => ({ userId: target.id })],
+])('keeps the restart observation null for %s', async (_, receipt) => {
+  const w = drill();
+  w.receipt = receipt;
+  const result = await w.crash();
+  expect(result).toMatchObject({
+    complete: false,
+    crash: { restart: null, ready: null, fileRestored: null, sessionRestored: null },
+  });
+  expect(JSON.stringify(result)).not.toContain('untrusted');
+  expect(w.restarts).toHaveLength(1);
+  expect(w.pages).toHaveLength(5);
+  expect(w.paths).toHaveLength(3);
+  preciseCleanup(w);
+});
+
+it.each([
+  [
+    'role',
+    (w) => {
+      w.users[0].role = 'admin';
+    },
+    [0],
+  ],
+  ['record', (w) => writeFileSync(w.path, '{}'), []],
+  [
+    'platform',
+    (w) => {
+      w.platform = random();
+    },
+    [0, 1, 2],
+  ],
+  [
+    'exit time',
+    (w) => {
+      w.inspect = (info) => {
+        info.State.FinishedAt = '2026-01-02T00:00:00Z';
+      };
+    },
+    [],
+  ],
+])('rejects drift after peer responses in %s before restart', async (name, change, retained) => {
+  const w = drill();
+  const platform = w.platform;
+  let responses = 0;
+  w.after = (path) => {
+    if (w.stopped && path === '/api/session/page' && ++responses === 2) change(w);
+  };
+  const result = await w.crash();
+  expect(responses).toBe(2);
+  expect(w.kill).toHaveLength(1);
+  expect(w.restarts).toEqual([]);
+  expect(result).toMatchObject({
+    complete: false,
+    crash: { peers: [true, true], restart: null, ready: null },
+    cleanup: { removed: 3 - retained.length },
+  });
+  expect(result.cleanup.pending.map((item) => item.index)).toEqual(retained);
+  preciseCleanup(w, retained);
+  if (name === 'platform') {
+    w.platform = platform;
+    expect((await w.cleanup()).complete).toBe(true);
+    preciseCleanup(w);
+    expect(w.kill).toHaveLength(1);
+    expect(w.restarts).toEqual([]);
+  }
+});
+
+it.each([
+  [
+    'name',
+    (info) => {
+      info.Name = '/replacement';
+    },
+  ],
+  [
+    'owner label',
+    (info) => {
+      info.Config.Labels['dsh-team.user'] = 'otheraccount';
+    },
+  ],
+  [
+    'running state',
+    (info) => {
+      info.State.Running = false;
+    },
+  ],
+])(
+  'rejects replacement drift in %s before reading the original file or Session',
+  async (_, change) => {
+    const w = drill();
+    w.inspect = (info) => {
+      if (w.restarts.length) change(info);
+    };
+    const result = await w.crash();
+    expect(result).toMatchObject({
+      complete: false,
+      crash: { restart: 'starting', ready: false, fileRestored: null, sessionRestored: null },
+    });
+    expect(w.restarts).toHaveLength(1);
+    expect(w.kill).toHaveLength(1);
+    expect(w.pages).toHaveLength(5);
+    expect(w.paths).toHaveLength(3);
+    preciseCleanup(w);
+  },
+);
+
+const changed = [
+  [
+    'number',
+    ([first, , last]) => {
+      first.data.turn = 2;
+      last.data.turn = 2;
+    },
+  ],
+  [
+    'start',
+    ([first]) => {
+      first.time += 1;
+    },
+  ],
+  [
+    'end',
+    ([, , last]) => {
+      last.time += 1;
+    },
+  ],
+  [
+    'completion',
+    ([, , last]) => {
+      last.data.reason.kind = 'error';
+    },
+  ],
+];
+it.each(changed)(
+  'rejects a different recovered turn %s for the same request',
+  async (_, change) => {
+    const w = drill();
+    w.history = (user, events) => {
+      if (w.restarts.length && user === w.users[0]) change(events);
+    };
+    const result = await w.crash();
+    expect(result).toMatchObject({
+      complete: false,
+      crash: { ...success, sessionRestored: false },
+    });
+    expect(w.restarts).toHaveLength(1);
+    expect(w.calls.filter((s) => s === '/api/session/prompt')).toHaveLength(3);
+    preciseCleanup(w);
+  },
+);
+it.each(changed)(
+  'reports a different peer turn %s independently for the same request',
+  async (_, change) => {
+    const w = drill();
+    w.history = (user, events) => {
+      if (w.stopped && user === w.users[2]) change(events);
+    };
+    const result = await w.crash();
+    expect(result).toMatchObject({ complete: false, crash: { ...success, peers: [true, false] } });
+    expect(w.restarts).toHaveLength(1);
+    expect(w.calls.filter((s) => s === '/api/session/prompt')).toHaveLength(3);
+    preciseCleanup(w);
   },
 );

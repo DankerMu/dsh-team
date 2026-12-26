@@ -124,6 +124,7 @@ async function rpc(w, user, { method, payload }) {
       { seq: 2, type: 'user/message', data: { source } },
       { seq: 3, time: 2000 + offset, type: 'turn/end', data: { turn: 1, reason } },
     ];
+    w.history?.(user, events);
     return ok({ hasMore: false, records: events.map((event) => ({ event })) });
   }
   throw Error();

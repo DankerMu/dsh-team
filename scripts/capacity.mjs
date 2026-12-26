@@ -397,6 +397,9 @@ async function cleanup(ctx, result) {
   for (const user of ctx.data.users) {
     if (user.removed) continue;
     try {
+      // The drill can detect a replacement deployment between KILL and restart.
+      // Never disable an employee via a port now served by a different platform.
+      if (result.crash) await ctx.confirmPlatform();
       await cleanupUser(ctx, user);
       user.removed = true;
       ctx.save();
@@ -415,6 +418,9 @@ async function batch(items, fn, row) {
   }
   return values;
 }
+
+const instanceStatus = (status) =>
+  ['running', 'stopped', 'error', 'starting', 'full', 'unconfigured'].includes(status);
 
 function crashReport() {
   return {
@@ -490,7 +496,7 @@ async function injectCrash(ctx, people, report, signal) {
   report.dockerAfter = 'exited';
   signal.throwIfAborted();
   const { status } = await target.api('/instance');
-  check(['running', 'stopped', 'error', 'starting', 'full', 'unconfigured'].includes(status));
+  check(instanceStatus(status));
   report.platformAfter = status;
   return finished;
 }
@@ -513,11 +519,9 @@ async function recover(ctx, target, finished, report, signal) {
   ctx.verify();
   signal.throwIfAborted();
   const receipt = await ctx.api('/admin/instances/' + target.id + '/restart', {});
-  check(
-    receipt.userId === target.id && ['starting', 'running'].includes(receipt.status),
-    'restart-failed',
-  );
+  check(receipt.userId === target.id && instanceStatus(receipt.status), 'restart-failed');
   report.restart = receipt.status;
+  check(['starting', 'running'].includes(receipt.status), 'restart-failed');
   signal.throwIfAborted();
   report.ready = false;
   const state = await waitForInstance(target, receipt, signal);

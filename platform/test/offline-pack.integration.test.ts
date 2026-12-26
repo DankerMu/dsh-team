@@ -461,6 +461,35 @@ it.each<[string, Partial<LaneOptions>]>([
   ['syntax error', { files: { [SUPPORT]: 'const measurement = ;\nexport { measurement };\n' } }],
   ['unexpected dependency', { files: { [SUPPORT]: "import './other.mjs';\n" + HELPER } }],
   ['outside module', { files: { [ENTRY]: "import '../other.mjs';\n" } }],
+  [
+    'dynamic import in one file',
+    { files: { [ENTRY]: "export const load = () => import('./extra.mjs');\n" } },
+  ],
+  [
+    'dynamic import with computed path',
+    { files: { [ENTRY]: 'export const load = path => import  \n (path);\n' } },
+  ],
+  [
+    'dynamic import with intervening comments',
+    {
+      files: {
+        [ENTRY]: 'export const load = path => import /* before */ // name\n /* after */ (path);\n',
+      },
+    },
+  ],
+  [
+    'dynamic import in split entry',
+    {
+      files: {
+        [ENTRY]: SPLIT + "export const load = () => import('./extra.mjs');\n",
+        [SUPPORT]: HELPER,
+      },
+    },
+  ],
+  [
+    'dynamic import in split interface',
+    { files: { [SUPPORT]: 'const load = path => import/**/ (path);\n' + HELPER } },
+  ],
 ])(
   'does not publish a broken capacity entry on %s',
   async (_, overrides) => {
@@ -478,7 +507,8 @@ it.each<[string, Partial<LaneOptions>]>([
 it(
   'preserves the exact original single-file capacity script from pre-split commits',
   async () => {
-    const source = "import fs from 'node:fs';\nexport const measure = () => fs.statfsSync('.');\n";
+    const source =
+      "import /* builtin */ fs from 'node:fs';\nexport const measure = () => fs.statfsSync('.');\nif (import.meta.main) measure();\n";
     const files = { ...PACKAGE_FILES, [ENTRY]: source };
     const world = await fixture({ options: { files } });
     expect((await pack(world)).status).toBe(0);

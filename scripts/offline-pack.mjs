@@ -133,9 +133,24 @@ function readArchive(stage, role, tag) {
   return { manifest: images[0].digest, config: `sha256:${config.slice('blobs/sha256/'.length)}` };
 }
 
+// moduleRequests includes only static imports. Reject import-call syntax even when the
+// argument is computed or comments intervene. Only the literal import.meta and static
+// imports are needed here. Deliberately conservative even in non-executable text.
+function hasDynamicImport(source) {
+  const trivia = /\s+|\/\/[^\n\r\u2028\u2029]*|\/\*[\s\S]*?\*\//uy;
+  for (const token of source.matchAll(/\bimport\b/g)) {
+    let next = token.index + token[0].length;
+    trivia.lastIndex = next;
+    while (trivia.test(source)) next = trivia.lastIndex;
+    if (source[next] === '(') return true;
+  }
+  return false;
+}
+
 // Node exposes the ES module parser behind a process flag. Parse only, never evaluate an
 // archived script during packaging. Keep diagnostics independent of script contents.
 function validateCapacity(sources) {
+  if (sources.some(hasDynamicImport)) throw new LaneRefusal('dynamic capacity import');
   const parser = `
     import { readFileSync } from 'node:fs';
     import { isBuiltin } from 'node:module';
