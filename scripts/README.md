@@ -176,7 +176,7 @@ Prerequisites: local Docker Buildx for linux/amd64, network access to pull the D
 
 ## Capacity measurement and recovery
 
-Run from a trusted Linux deployment or a macOS development checkout during an exclusive maintenance window. Both require a local Docker Engine reachable at `/var/run/docker.sock`, a running Compose platform with its port published on loopback, a bundled Document Server, enabled Office integration and a working model with permission to write a small workspace file. Each admitted employee sends a **real, billable model prompt**. Obtain authorization for the load and check host headroom first. Keep the platform container, accounts and runtime settings stable until cleanup finishes. Never overlap runs, recovery, upgrades or administration.
+Run from a trusted Linux deployment or a macOS development checkout during an exclusive maintenance window. Both require a local Docker Engine reachable at `/var/run/docker.sock`, a running Compose platform with its port published on loopback and configured model settings. The level measurements and crash drill also require a bundled Document Server, enabled Office integration and a working model with permission to write a small workspace file. In those modes each admitted employee sends a **real, billable model prompt**. The admission drills only start instances and read their Session lists. Obtain authorization for the load and check host headroom first. Keep the platform container, accounts and runtime settings stable until cleanup finishes. Never overlap runs, recovery, upgrades or administration.
 
 From the checkout, use the silent wrapper, including for recovery. Plain pnpm can echo arguments before the script rejects them. Enter the existing administrator email and password at the two hidden terminal prompts only. Each invocation logs in once.
 
@@ -233,6 +233,34 @@ The JSON `crash` object records the following observations. A null field means n
 - `dockerBefore` and `dockerAfter` record the confirmed transition from `running` to `exited`. `platformAfter` records the employee API response independently. The platform can still report `running` until the explicit restart.
 - `peers` gives a boolean result for each other employee in registration order. A failed peer request makes the drill incomplete even if the affected employee recovers.
 - `restart` records the single administrator restart response only for the expected employee and a known status. The statuses `stopped`, `error`, `full` and `unconfigured` end the drill with `ready: null`. Only `starting` or `running` proceeds to verify readiness. `ready` requires a running replacement with the correct ownership. `fileRestored` and `sessionRestored` independently verify the original bytes and completed turn. Failed or interrupted drills retain partial observations and use the same precise cleanup and recovery procedure as ordinary measurements. If a different platform container has taken over the deployment, the drill reports pending accounts and refuses to clean them through that replacement.
+
+### Admission and resource pressure drills
+
+Use an isolated deployment with no other running or starting instances, the private record directory above and an exclusive maintenance window. Authorize the load and preserve sufficient resources for administration and cleanup. Each mode uses a fresh file. On an offline host use the same arguments with `run_capacity` and a path under `/records`.
+
+On a shared verification host use **only shared mode** for admission. It requires the original ceiling to be at least two. After two recorded employees are running and serving requests, the script sets the ceiling to two if necessary, verifies it and attempts one additional start. Only an immediate `full` receipt, an absent third container and two still-serving original instances count as a successful refusal.
+
+```sh
+pnpm --silent capacity --admission shared --record "$PWD/.run/capacity/shared.json"
+```
+
+**Target mode can exhaust host resources. Never use it on giap-vps or any shared or production deployment.** Only the project operator on a dedicated, authorized target may choose a ceiling above the current value and the estimated safe host capacity. The value must fit the configured subnet pool and cannot exceed 127. If there is no suitable value, do not run this drill. Set `TARGET_LIMIT` to that integer before running the command.
+
+```sh
+pnpm --silent capacity --admission target --record "$PWD/.run/capacity/target.json" --limit "$TARGET_LIMIT"
+```
+
+Target mode raises and verifies the ceiling before registration. It starts one employee at a time, retaining the earlier instances until the first failure. If all requested starts succeed, it attempts one extra start to test the admission boundary. Both modes verify each incumbent's original container identity and running state and read `session/list` through that employee's gateway before and after the refusal or failure. They use the same signed record, precise cleanup and recovery command as ordinary measurements. Recovery restores only the recorded ceiling, preserving other settings. A conflicting ceiling or a different deployment requires operator investigation.
+
+During longer starts, both drills keep the earlier employees active with the same read-only gateway checks. Each background round has 15 seconds and at most eight concurrent checks. The next round starts 20 seconds after the previous one finishes, within the minimum one-minute idle period. This leaves the idle setting unchanged. A failed round stops further pressure. The script settles outstanding requests, records any newly returned registration ID and drains background checks before cleanup. Each foreground step has its own five-minute deadline, independent of earlier starts.
+
+Read the JSON `admission` object together with `complete` and `cleanup`. A null field means the observation is unavailable.
+
+- `keepalive.rounds` counts background rounds begun with at least one incumbent. On a failed check, `keepalive.failedIndex` gives the zero-based employee index in start order when known. The final service checks are reported separately.
+- `mode`, `originalLimit`, `limit` and `appliedLimit` identify the mode and original, requested and verified ceiling.
+- `attempt` counts requested starts from one. `status` records the last validated employee result. `httpStatus` records a non-success status when available. `incumbents` lists the individual service checks in start order.
+- `outcome: "full"` means a verified policy refusal at `firstFull`. `"startup-failed"` means a target start returned `error` before reaching the ceiling and established employees still served requests. Neither proves physical resource exhaustion. Correlate host measurements separately. Unexpected results and insufficient evidence leave `"incomplete"` and exit nonzero.
+- `message` with `messageSource: "wait-bundle"` identifies the text for the observed state in the same deployment's waiting-page asset. The script fetches the supported local Vite entry without cookies and checks its known message table without executing JavaScript. Browser rendering is checked separately by `pnpm test:ui platform/test/wait.ui.test.ts`. If the asset layout or messages change, the drill refuses to report an unverified message.
 
 ## DSH browser runtime, images and verification-host prerequisites
 
