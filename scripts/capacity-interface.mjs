@@ -5,6 +5,7 @@ import { Writable } from 'node:stream';
 const USER_ID = /^[a-z0-9]{12}$/;
 const DOCKER_ID = /^[a-f0-9]{64}$/;
 const API = '/_platform/api';
+const RUNTIME = '/admin/runtime-config';
 const JSON_TYPE = { 'content-type': 'application/json' };
 class Refusal extends Error {}
 function check(ok, reason = 'invalid-response') {
@@ -201,7 +202,8 @@ async function login(call, credentials, role, id, signal) {
       JSON.stringify(body),
       body ? { cookie, ...JSON_TYPE } : { cookie },
     );
-    check(res.status === expected, 'platform-request-failed');
+    if (res.status !== expected)
+      throw Object.assign(new Refusal('platform-request-failed'), { httpStatus: res.status });
     if (expected !== 204) return JSON.parse(res.body);
   }
   async function poll(path, body, signal) {
@@ -353,16 +355,198 @@ async function openCollaboration(config, poll, signal = AbortSignal.timeout(1200
   };
 }
 
+async function lookup(api, { id, email }) {
+  check(id, 'unconfirmed-registration');
+  const { items, total } = await api(
+    '/admin/users?pageSize=100&search=' + encodeURIComponent(email),
+  );
+  check(items.length === total);
+  const account = items.find((x) => x.email === email);
+  if (account) check(id && account.id === id && account.role === 'employee', 'ownership-uncertain');
+  return account;
+}
+
+async function active(ctx, user, signal) {
+  signal.throwIfAborted();
+  check(
+    ctx.data.users.some(
+      (entry) => !entry.removed && entry.id === user.id && entry.email === user.email,
+    ),
+    'missing-registration',
+  );
+  check((await lookup(ctx.api, user))?.status === 'active', 'inactive-employee');
+}
+
+async function live(ctx, employee, signal) {
+  const state = await ctx.inspect(employee, signal);
+  check(
+    state.Running === true &&
+      state.Status === 'running' &&
+      state.Paused === false &&
+      state.Restarting === false,
+    'not-running',
+  );
+}
+
+const instanceStatus = (status) =>
+  ['running', 'stopped', 'error', 'starting', 'full', 'unconfigured'].includes(status);
+
+// The employee wait page rejects extra fields and inconsistent reasons.
+function checkResponse(body) {
+  check(
+    body &&
+      Object.keys(body).length === 2 &&
+      instanceStatus(body.status) &&
+      body.reason === (body.status === 'running' ? null : body.status),
+    'invalid-instance-response',
+  );
+}
+
+// No authentication, redirects, path resolution or code evaluation. Accept only the
+// supported Vite entry and the deployed wait page's known message table.
+async function waitMessage(call, status, signal) {
+  const get = async (path, type) => {
+    signal.throwIfAborted();
+    const response = await call(path, 'GET', undefined, {}, signal);
+    const mime = response.headers['content-type']?.split(';')[0].trim().toLowerCase();
+    check(response.status === 200 && type.includes(mime), 'invalid-wait-asset');
+    return response.body;
+  };
+  const html = await get('/_platform/wait', ['text/html']);
+  const scripts = html.match(/<script\b[^>]*>/gi);
+  check(
+    scripts?.length === 1 && !html.includes('<!--') && !/<base\b/i.test(html),
+    'invalid-wait-page',
+  );
+  const path =
+    /^<script type="module" crossorigin src="(\/_platform\/assets\/index-[\w-]+\.js)">$/.exec(
+      scripts[0],
+    )?.[1];
+  check(path, 'invalid-wait-page');
+  const js = await get(path, ['text/javascript', 'application/javascript']);
+  const table =
+    /\{starting:`启动中`,full:`(当前使用人数已满，请稍后再试)`,unconfigured:`(管理员尚未完成模型配置)`,error:`(启动失败，请重试。)`,stopped:`(实例已停止，请点击重试。)`\}/g;
+  const matches = Array.from(js.matchAll(table));
+  check(
+    matches.length === 1 && js.includes('/_platform/api/instance/start'),
+    'invalid-wait-message',
+  );
+  const [, full, unconfigured, error, stopped] = matches[0];
+  const message = { full, unconfigured, error, stopped }[status];
+  check(message, 'invalid-wait-message');
+  return message;
+}
+
+// The maintenance window is exclusive. A running or pending instance outside the
+// verified cohort invalidates the experiment before another registration or PUT.
+function isolated(items, people) {
+  const inUse = items.filter((x) => !['stopped', 'not-created'].includes(x.status));
+  check(
+    inUse.length === people.length &&
+      people.every((p) =>
+        inUse.some((x) => x.userId === p.id && x.email === p.email && x.status === 'running'),
+      ),
+    'deployment-not-isolated',
+  );
+}
+
+async function admissionPolicy(ctx, people, expected, signal) {
+  signal.throwIfAborted();
+  const { items } = await ctx.api('/admin/instances');
+  isolated(items, people);
+  const current = await ctx.api(RUNTIME);
+  check(current.maxRunningInstances === expected, 'limit-changed');
+  await ctx.confirmPlatform();
+  ctx.verify();
+  signal.throwIfAborted();
+  return current;
+}
+
+// Every ready employee issues a real model request and holds an editor at once.
+const MAX_LEVEL = 128;
+function reachable(levels, limit) {
+  if (!levels) return [];
+  const last = levels.find((n) => n > limit) ?? levels.at(-1);
+  check(last <= MAX_LEVEL && last - limit <= 1, 'level-too-large');
+  return levels.filter((n) => n <= last);
+}
+
+function admissionOptions(argv, file) {
+  const [, admission, record, , flag, value] = argv;
+  check(record === '--record', 'usage');
+  if (admission === 'shared') {
+    check(argv.length === 4, 'usage');
+    return { file, admission, limit: 2 };
+  }
+  check(admission === 'target' && argv.length === 6 && flag === '--limit', 'usage');
+  const limit = Number(value);
+  check(
+    positive(limit) && String(limit) === value && limit >= 2 && limit < MAX_LEVEL,
+    'invalid-limit',
+  );
+  return { file, admission, limit };
+}
+
+function parseCapacity(argv) {
+  const cleanup = argv[0] === 'cleanup';
+  const [first, values, flag, path, optional, limit] = argv;
+  const file = cleanup ? values : path;
+  check(file?.trim() && !/^-|[\p{Cc}]|(?:^|\/)\.{0,2}$/u.test(file), 'invalid-path');
+  if (cleanup) {
+    check(argv.length === 2, 'usage');
+    return { cleanup, file };
+  }
+  if (first === '--admission') return admissionOptions(argv, file);
+  check(first === '--levels' && flag === '--record', 'usage');
+  const levels = values.split(',').map(Number);
+  check(
+    levels.join(',') === values && levels.every((n, i) => positive(n) && n > (levels[i - 1] ?? 0)),
+    'invalid-levels',
+  );
+  if (optional === '--crash') {
+    check(argv.length === 5 && values === '3', 'invalid-crash');
+    return { file, levels, crash: true };
+  }
+  if (argv.length === 6) {
+    check(
+      optional === '--limit' && positive(Number(limit)) && String(Number(limit)) === limit,
+      'invalid-limit',
+    );
+  } else check(argv.length === 4, 'usage');
+  return { file, levels, limit: limit ? Number(limit) : null };
+}
+
+function validateLimits(original, requested, mode) {
+  check(positive(original) && positive(requested), 'invalid-limit');
+  if (mode === 'target') check(requested > original && requested < MAX_LEVEL, 'invalid-limit');
+  else {
+    check(requested <= original, 'invalid-limit');
+    if (mode !== undefined) check(mode === 'shared' && requested === 2, 'invalid-limit');
+  }
+}
+
 export {
   API,
   JSON_TYPE,
+  RUNTIME,
   Refusal,
   USER_ID,
+  active,
+  admissionPolicy,
   check,
+  checkResponse,
   exchange,
+  instanceStatus,
+  isolated,
+  live,
   localDeployment,
   login,
+  lookup,
   openCollaboration,
+  parseCapacity,
   positive,
+  reachable,
   readCredentials,
+  validateLimits,
+  waitMessage,
 };

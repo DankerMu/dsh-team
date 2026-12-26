@@ -8,57 +8,31 @@ import { setTimeout as delay } from 'node:timers/promises';
 import {
   API,
   JSON_TYPE,
+  RUNTIME,
   Refusal,
   USER_ID,
+  active,
+  admissionPolicy,
   check,
+  checkResponse,
   exchange,
+  instanceStatus,
+  isolated,
+  live,
   localDeployment,
   login,
+  lookup,
   openCollaboration,
+  parseCapacity,
   positive,
+  reachable,
   readCredentials,
+  validateLimits,
+  waitMessage,
 } from './capacity-interface.mjs';
-export { exchange, openCollaboration, readCredentials };
+export { exchange, openCollaboration, parseCapacity, readCredentials };
 
-const RUNTIME = '/admin/runtime-config';
 const WORK = '/data/work';
-
-// Every ready employee issues a real model request and holds an editor at once.
-const MAX_LEVEL = 128;
-function reachable(levels, limit) {
-  if (!levels) return [];
-  const last = levels.find((n) => n > limit) ?? levels.at(-1);
-  check(last <= MAX_LEVEL && last - limit <= 1, 'level-too-large');
-  return levels.filter((n) => n <= last);
-}
-
-export function parseCapacity(argv) {
-  const cleanup = argv[0] === 'cleanup';
-  const [first, values, flag, path, optional, limit] = argv;
-  const file = cleanup ? values : path;
-  check(file?.trim() && !/^-|[\p{Cc}]|(?:^|\/)\.{0,2}$/u.test(file), 'invalid-path');
-  if (cleanup) {
-    check(argv.length === 2, 'usage');
-    return { cleanup, file };
-  }
-  check(first === '--levels' && flag === '--record', 'usage');
-  const levels = values.split(',').map(Number);
-  check(
-    levels.join(',') === values && levels.every((n, i) => positive(n) && n > (levels[i - 1] ?? 0)),
-    'invalid-levels',
-  );
-  if (optional === '--crash') {
-    check(argv.length === 5 && values === '3', 'invalid-crash');
-    return { file, levels, crash: true };
-  }
-  if (argv.length === 6) {
-    check(
-      optional === '--limit' && positive(Number(limit)) && String(Number(limit)) === limit,
-      'invalid-limit',
-    );
-  } else check(argv.length === 4, 'usage');
-  return { file, levels, limit: limit ? Number(limit) : null };
-}
 
 // Synchronous commits serialize concurrent registration replies. Rename only fully synced
 // snapshots. The private directory, including its independent signing key, stays with its owner.
@@ -82,7 +56,7 @@ function privateFile(path) {
   );
   return stat.ino;
 }
-function journal({ file, cleanup }, deployment, original, requested) {
+function journal({ file, cleanup, admission }, deployment, original, requested) {
   const path = resolve(file);
   const dir = dirname(path);
   const stat = fs.lstatSync(dir);
@@ -100,7 +74,14 @@ function journal({ file, cleanup }, deployment, original, requested) {
   const key = fs.readFileSync(keyPath);
   check(key.length === 32, 'invalid-owner');
   const signature = (data) => createHmac('sha256', key).update(JSON.stringify(data)).digest('hex');
-  let data = { deployment, original, requested, restored: original === requested, users: [] };
+  let data = {
+    deployment,
+    original,
+    requested,
+    admission,
+    restored: !!admission || original === requested,
+    users: [],
+  };
   let inode;
   const save = () => {
     const content = JSON.stringify({ data, signature: signature(data) });
@@ -127,10 +108,7 @@ function journal({ file, cleanup }, deployment, original, requested) {
       'record-mismatch',
     );
     data = saved.data;
-    check(
-      positive(data.original) && positive(data.requested) && data.requested <= data.original,
-      'invalid-limits',
-    );
+    validateLimits(data.original, data.requested, data.admission);
     for (const user of data.users) {
       check(
         /^capacity-[a-f0-9]{40}@example\.invalid$/.test(user.email) &&
@@ -168,10 +146,12 @@ async function register(ctx, signal) {
   return { ...(await login(ctx.call, credentials, 'employee', user.id, signal)), ...user };
 }
 
-async function waitForInstance(employee, result, signal) {
+async function waitForInstance(employee, result, signal, validate) {
+  validate?.(result);
   while (result.status === 'starting') {
     await delay(500, undefined, { signal });
     result = await employee.api('/instance');
+    validate?.(result);
   }
   return result;
 }
@@ -213,19 +193,21 @@ async function history(rpc, sessionId, requestId, signal, replay = false) {
   }
 }
 
+async function gatewayRequest({ json }, method, args) {
+  const envelope = {
+    type: 'client-request',
+    rpcId: randomUUID(),
+    method,
+    payload: { args },
+  };
+  const { type, result } = await json('/api/' + method, envelope);
+  check(type === 'server-response' && result.ok === true, 'rpc-failed');
+  return result.value;
+}
+
 async function task(ctx, employee, signal) {
   const { json, id } = employee;
-  const rpc = async (method, request) => {
-    const envelope = {
-      type: 'client-request',
-      rpcId: randomUUID(),
-      method,
-      payload: { args: { request } },
-    };
-    const { type, result } = await json('/api/' + method, envelope);
-    check(type === 'server-response' && result.ok === true, 'rpc-failed');
-    return result.value;
-  };
+  const rpc = (method, request) => gatewayRequest(employee, method, { request });
   const { sessionId } = await rpc('session/create', { cwd: WORK, agentPreset: 'standard' });
   check(typeof sessionId === 'string' && sessionId);
   const requestId = randomUUID();
@@ -346,22 +328,12 @@ function resources(before, { idle, total, ...bytes }) {
   return { ...bytes, cpuPercent: Math.round(percent * 100) / 100 };
 }
 
-async function lookup(api, { id, email }) {
-  check(id, 'unconfirmed-registration');
-  const { items, total } = await api(
-    '/admin/users?pageSize=100&search=' + encodeURIComponent(email),
-  );
-  check(items.length === total);
-  const account = items.find((x) => x.email === email);
-  if (account) check(id && account.id === id && account.role === 'employee', 'ownership-uncertain');
-  return account;
-}
-
-async function cleanupUser({ api, remove, absent, noContainer }, user) {
+async function cleanupUser({ api, remove, absent, noContainer, confirmPlatform, data }, user) {
   const { id, email } = user;
   const current = await lookup(api, user);
   if (current) {
     check(['active', 'disabled'].includes(current.status));
+    if (data.admission) await confirmPlatform();
     await api('/admin/users/' + id + '/status', { status: 'disabled' }, 'PUT', 204);
     const { items } = await api('/admin/instances');
     const row = items.find((x) => x.userId === id && x.email === email);
@@ -381,12 +353,17 @@ async function setLimit(api, settings, maxRunningInstances) {
   const saved = await api(RUNTIME, { ...settings, maxRunningInstances }, 'PUT');
   check(saved.maxRunningInstances === maxRunningInstances);
 }
-async function restore({ api, data, save }) {
+async function restore({ api, data, save, confirmPlatform }) {
   if (data.restored) return;
   const current = await api(RUNTIME);
   if (current.maxRunningInstances !== data.original) {
     check(current.maxRunningInstances === data.requested, 'limit-changed');
+    if (data.admission) await confirmPlatform();
     await setLimit(api, current, data.original);
+  }
+  if (data.admission) {
+    await confirmPlatform();
+    check((await api(RUNTIME)).maxRunningInstances === data.original, 'not-restored');
   }
   data.restored = true;
   save();
@@ -399,7 +376,7 @@ async function cleanup(ctx, result) {
     try {
       // The drill can detect a replacement deployment between KILL and restart.
       // Never disable an employee via a port now served by a different platform.
-      if (result.crash) await ctx.confirmPlatform();
+      if (result.crash || ctx.data.admission) await ctx.confirmPlatform();
       await cleanupUser(ctx, user);
       user.removed = true;
       ctx.save();
@@ -419,9 +396,6 @@ async function batch(items, fn, row) {
   return values;
 }
 
-const instanceStatus = (status) =>
-  ['running', 'stopped', 'error', 'starting', 'full', 'unconfigured'].includes(status);
-
 function crashReport() {
   return {
     dockerBefore: null,
@@ -433,28 +407,6 @@ function crashReport() {
     fileRestored: null,
     sessionRestored: null,
   };
-}
-
-async function active(ctx, user, signal) {
-  signal.throwIfAborted();
-  check(
-    ctx.data.users.some(
-      (entry) => !entry.removed && entry.id === user.id && entry.email === user.email,
-    ),
-    'missing-registration',
-  );
-  check((await lookup(ctx.api, user))?.status === 'active', 'inactive-employee');
-}
-
-async function live(ctx, employee, signal) {
-  const state = await ctx.inspect(employee, signal);
-  check(
-    state.Running === true &&
-      state.Status === 'running' &&
-      state.Paused === false &&
-      state.Restarting === false,
-    'not-running',
-  );
 }
 
 async function exited(ctx, target, signal) {
@@ -621,10 +573,131 @@ async function runLevels(ctx, result, levels, settings) {
   }
 }
 
+async function applyPolicy(ctx, people, report, signal) {
+  const { data } = ctx;
+  if (report.mode === 'shared') {
+    check(people.length === 2, 'shared-count');
+    for (const person of people) await serving(ctx, person, signal);
+  }
+  const current = await admissionPolicy(ctx, people, data.original, signal);
+  if (data.original !== data.requested) {
+    // The initial shared record predates both incumbent starts. Only this
+    // snapshot grants recovery of a potentially submitted config write.
+    data.restored = false;
+    try {
+      ctx.save();
+    } catch (error) {
+      data.restored = true;
+      throw error;
+    }
+    await setLimit(ctx.api, current, data.requested);
+    await admissionPolicy(ctx, people, data.requested, signal);
+  }
+  report.appliedLimit = data.requested;
+}
+
+async function serving(ctx, person, signal) {
+  await active(ctx, person, signal);
+  await live(ctx, person, signal);
+  signal.throwIfAborted();
+  const response = await gatewayRequest(person, 'session/list', { _request: {} });
+  check(Array.isArray(response.items), 'gateway-invalid');
+  await live(ctx, person, signal);
+  return true;
+}
+
+async function observeStart(person, report, signal) {
+  const initial = await person.api('/instance/start', {});
+  const state = await waitForInstance(person, initial, signal, checkResponse);
+  report.status = state.status;
+  check(state.status !== 'full' || initial.status === 'full', 'late-full');
+  return state.status;
+}
+
+async function recheckPeers(ctx, people, report, signal) {
+  await ctx.confirmPlatform();
+  report.incumbents = await Promise.all(
+    people.map((p) => probe(() => serving(ctx, p, signal), signal)),
+  );
+  signal.throwIfAborted();
+  await ctx.confirmPlatform();
+}
+
+async function evidence(ctx, people, person, report, signal) {
+  await recheckPeers(ctx, people, report, signal);
+  if (report.status && report.status !== 'running') {
+    report.message = await waitMessage(ctx.call, report.status, signal);
+    report.messageSource = 'wait-bundle';
+  }
+  check(people.length && report.incumbents.every(Boolean), 'service-unconfirmed');
+  await active(ctx, person, signal);
+  const { items } = await ctx.api('/admin/instances');
+  const row = items.find((x) => x.userId === person.id && x.email === person.email);
+  isolated(
+    items.filter((item) => item !== row),
+    people,
+  );
+  check((await ctx.api(RUNTIME)).maxRunningInstances === report.appliedLimit, 'limit-changed');
+  await ctx.confirmPlatform();
+  if (report.status === 'full') {
+    check(report.attempt === report.limit + 1 && row?.status === 'not-created', 'unexpected-full');
+    await ctx.noContainer(person.id);
+    report.outcome = 'full';
+  } else {
+    check(
+      report.mode === 'target' &&
+        report.status === 'error' &&
+        report.attempt <= report.limit &&
+        ['error', 'not-created'].includes(row?.status),
+      'unexpected-start',
+    );
+    report.outcome = 'startup-failed';
+  }
+}
+
+async function runAdmission(ctx, report) {
+  const people = [];
+  const { original, requested } = ctx.data;
+  // Bound each attempted start and its service checks independently of the chosen limit.
+  for (let n = 1; n <= requested + 1; n++) {
+    const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(300000)]);
+    if (n === (report.mode === 'shared' ? 3 : 1)) await applyPolicy(ctx, people, report, signal);
+    const expected = report.appliedLimit ?? original;
+    await admissionPolicy(ctx, people, expected, signal);
+    const person = await register(ctx, signal);
+    await active(ctx, person, signal);
+    await admissionPolicy(ctx, people, expected, signal);
+    report.attempt = n;
+    report.status = null;
+    let status;
+    try {
+      status = await observeStart(person, report, signal);
+    } catch (error) {
+      if (Number.isInteger(error.httpStatus)) report.httpStatus = error.httpStatus;
+      signal.throwIfAborted();
+      await recheckPeers(ctx, people, report, signal);
+      if (report.httpStatus === 500) {
+        report.message = await waitMessage(ctx.call, 'error', signal);
+        report.messageSource = 'wait-bundle';
+      }
+      throw error;
+    }
+    if (status !== 'running' || n > requested) return evidence(ctx, people, person, report, signal);
+    person.container = (await ctx.employee(person.id, signal)).container;
+    check(
+      !people.some((p) => p.id === person.id || p.container === person.container),
+      'duplicate-employee',
+    );
+    await serving(ctx, person, signal);
+    people.push(person);
+  }
+}
+
 async function runRecorded(ctx, result, levels, settings) {
   try {
     ctx.signal.throwIfAborted();
-    if (levels.length) await runLevels(ctx, result, levels, settings);
+    if (result.admission) await runAdmission(ctx, result.admission);
+    else if (levels.length) await runLevels(ctx, result, levels, settings);
   } finally {
     if (!result.cleanup.pending.length) await cleanup(ctx, result);
     result.cleanup.removed = ctx.data.users.filter((user) => user.removed).length;
@@ -664,7 +737,21 @@ export async function runCapacity(
     signal.throwIfAborted();
     const original = settings.maxRunningInstances;
     const requested = options.limit ?? original;
-    check(positive(original) && requested <= original, 'invalid-limit');
+    validateLimits(original, requested, options.admission);
+    if (options.admission)
+      result.admission = {
+        mode: options.admission,
+        originalLimit: original,
+        limit: requested,
+        appliedLimit: null,
+        attempt: null,
+        status: null,
+        httpStatus: null,
+        outcome: 'incomplete',
+        message: null,
+        messageSource: null,
+        incumbents: [],
+      };
     const levels = reachable(options.levels, requested);
     const record = journal(options, local.deployment, original, requested);
     const ctx = {
@@ -679,12 +766,17 @@ export async function runCapacity(
   } catch (error) {
     result.reason = failure(error);
   }
-  result.firstFull = result.levels.find((row) => row.full)?.target ?? null;
+  result.firstFull = firstFull(result);
   if (signal.aborted) {
     result.complete = false;
     result.reason = 'interrupted';
   }
   return result;
+}
+
+function firstFull(result) {
+  if (result.admission?.outcome === 'full') return result.admission.attempt;
+  return result.levels.find((row) => row.full)?.target ?? null;
 }
 
 if (import.meta.main) {
