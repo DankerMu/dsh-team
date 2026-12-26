@@ -4,7 +4,6 @@ import {
   admission,
   asset,
   bundle,
-  html,
   runtime,
   shared,
   state,
@@ -384,43 +383,36 @@ it.each(['replaced', 'wrong-name', 'wrong-label', 'paused', 'rpc', 'invalid-list
   },
 );
 
-it.each([
-  'missing',
-  'ambiguous',
-  'outside',
-  'traversal',
-  'html',
-  'wrong-message',
-  'other-key',
-  'redirect',
-  'bad-mime',
-])('refuses unverified wait message on %s', async (problem) => {
-  const w = admission();
-  if (problem === 'missing') w.html = '<html></html>';
-  if (problem === 'ambiguous') w.html = html + html;
-  if (problem === 'outside') w.html = html.replace(asset, 'https://other.invalid/asset.js');
-  if (problem === 'traversal') w.html = html.replace(asset, '/_platform/assets/../index-A.js');
-  if (problem === 'html') w.bundle = '<html>' + fullMessage + '</html>';
-  if (problem === 'wrong-message') w.bundle = bundle.replace(fullMessage, w.secret);
-  if (problem === 'other-key') w.bundle = bundle.replace('full:', 'other:');
-  if (problem === 'redirect')
-    w.before = ({ path }) =>
-      path === asset ? reply('', 302, { location: '/external' }) : undefined;
-  if (problem === 'bad-mime')
-    w.before = ({ path }) =>
-      path === asset ? reply(bundle, 200, { 'content-type': 'text/html' }) : undefined;
-  const result = await w.shared();
-  expect(result).toMatchObject({
-    complete: false,
-    admission: { status: 'full', message: null, messageSource: null, incumbents: [true, true] },
-    cleanup: { removed: 3, limitRestored: true },
-  });
-  expect(
-    w.calls.some(
-      (path) => path.includes('other.invalid') || path.includes('..') || path === '/external',
-    ),
-  ).toBe(false);
-});
+const invalidPages = ['missing', 'ambiguous', 'outside', 'traversal'];
+it.each([...invalidPages, 'html', 'wrong-message', 'other-key', 'redirect', 'bad-mime'])(
+  'refuses unverified wait message on %s',
+  async (problem) => {
+    const w = admission();
+    if (invalidPages.includes(problem)) w.waitScenario = problem;
+    if (problem === 'html') w.bundle = '<html>' + fullMessage + '</html>';
+    if (problem === 'wrong-message') w.bundle = bundle.replace(fullMessage, w.secret);
+    if (problem === 'other-key') w.bundle = bundle.replace('full:', 'other:');
+    if (problem === 'redirect')
+      w.before = ({ path }) =>
+        path === asset ? reply('', 302, { location: '/external' }) : undefined;
+    if (problem === 'bad-mime')
+      w.before = ({ path }) =>
+        path === asset ? reply(bundle, 200, { 'content-type': 'text/html' }) : undefined;
+    const result = await w.shared();
+    expect(result).toMatchObject({
+      complete: false,
+      admission: { status: 'full', message: null, messageSource: null, incumbents: [true, true] },
+      cleanup: { removed: 3, limitRestored: true },
+    });
+    expect(
+      w.calls.some(
+        (path) => path.includes('other.invalid') || path.includes('..') || path === '/external',
+      ),
+    ).toBe(false);
+    if (invalidPages.includes(problem))
+      expect(w.static).toEqual([['GET', '/_platform/wait', undefined, '127.0.0.1']]);
+  },
+);
 
 it.each(['refused', 'lost', 'not-applied', 'abort'])(
   'checks the effective ceiling and settles %s config writes before any target starts',

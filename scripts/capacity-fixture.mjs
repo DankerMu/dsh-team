@@ -375,10 +375,22 @@ function world() {
 const shared = (file) => ['--admission', 'shared', '--record', file];
 const target = (file, n) => ['--admission', 'target', '--record', file, '--limit', String(n)];
 const asset = '/_platform/assets/index-B48PCw9F.js';
-const html =
-  '<!doctype html><html><head><script type="module" crossorigin src="' +
-  asset +
-  '"></script></head><body><div id="root"></div></body></html>';
+function waitMarkup(scenario = 'default') {
+  switch (scenario) {
+    case 'default':
+      return '<!doctype html><html><head><script type="module" crossorigin src="/_platform/assets/index-B48PCw9F.js"></script></head><body><div id="root"></div></body></html>';
+    case 'missing':
+      return '<html></html>';
+    case 'ambiguous':
+      return '<html><head><script type="module" crossorigin src="/_platform/assets/index-B48PCw9F.js"></script><script type="module" crossorigin src="/_platform/assets/index-B48PCw9F.js"></script></head></html>';
+    case 'outside':
+      return '<html><head><script type="module" crossorigin src="https://other.invalid/asset.js"></script></head></html>';
+    case 'traversal':
+      return '<html><head><script type="module" crossorigin src="/_platform/assets/../index-A.js"></script></head></html>';
+    default:
+      throw new Error('Unknown wait page scenario');
+  }
+}
 const bundle =
   'var re={starting:`启动中`,full:`当前使用人数已满，请稍后再试`,unconfigured:`管理员尚未完成模型配置`,error:`启动失败，请重试。`,stopped:`实例已停止，请点击重试。`};function code(){return `/_platform/api/instance/start`}';
 const state = (status) => reply({ status, reason: status === 'running' ? null : status });
@@ -446,7 +458,7 @@ function admission(original = 6) {
       w.static.push([method, path, headers.cookie, options.hostname]);
       if (path === asset)
         return reply(w.bundle ?? bundle, 200, { 'content-type': 'text/javascript; charset=utf-8' });
-      return reply(w.html ?? html, 200, { 'content-type': 'text/html; charset=utf-8' });
+      return reply(waitMarkup(w.waitScenario), 200, { 'content-type': 'text/html; charset=utf-8' });
     }
   };
   return w;
@@ -456,7 +468,6 @@ export {
   admission,
   asset,
   bundle,
-  html,
   runtime,
   shared,
   state,
