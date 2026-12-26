@@ -83,19 +83,20 @@ import {
 import type { EventStream } from './offline-install-evidence.ts';
 import { mappedSessionRpc, sessionEvents, startOwnedTurn } from './owned-completion-fixture.ts';
 import type { SessionRpc } from './owned-completion-fixture.ts';
+import {
+  MODEL,
+  PLACEHOLDER_KEY,
+  PLUGIN_SOURCE,
+  configureModel,
+  administer,
+} from './offline-admin-fixture.ts';
 import { withRealModelKey, type ModelKeyReport } from './offline-model-key.ts';
 import { assertDocxReadback, offlineDocxScript } from './user-image-fixture.ts';
 import { processScript } from './web-startup-fixture.ts';
 
-const MODEL = { baseURL: 'https://www.dmxapi.cn/v1', name: 'deepseek-v4.1-flash' };
 const MODEL_HOST = new URL(MODEL.baseURL).hostname;
-// Configured whenever the real key is not needed: without an explicit key the platform would keep
-// the last one. The real key is configured only around the proof turn (offline-model-key.ts).
-const PLACEHOLDER_KEY = 'offline-placeholder-key';
 // The model-unreachable phase (TEST-NET-1, RFC 5737).
 const UNREACHABLE = { baseURL: 'http://192.0.2.1/v1', entry: '192.0.2.1:80/tcp' };
-// An unresolvable placeholder (RFC 2606): the instance must never ask any registry.
-const PLUGIN_SOURCE = 'http://npm-mirror.offline.invalid/';
 const PLACEHOLDER_HOST = new URL(PLUGIN_SOURCE).hostname;
 const ADMIN_EMAIL = 'administrator@offline.example.test';
 const EMPLOYEE_EMAIL = 'employee@offline.example.test';
@@ -214,19 +215,6 @@ function installed() {
 
 const read = (host: OfflineHost, args: string[], timeout = 30_000) =>
   output(host.command(args, timeout), args).trim();
-/** PUT model-config with `apiKey`; the answer never echoes the key and reports one configured. */
-async function configureModel(base: string, cookie: string, baseURL: string, apiKey: string) {
-  const configured = await api(base, '/_platform/api/admin/model-config', {
-    cookie,
-    method: 'PUT',
-    body: { baseURL, models: [{ name: MODEL.name }], defaultModel: MODEL.name, apiKey },
-  });
-  const text = await configured.text();
-  expect(configured.status).toBe(200);
-  expect(text.includes(apiKey)).toBe(false);
-  expect(JSON.parse(text)).toMatchObject({ baseURL, apiKeyConfigured: true });
-}
-
 /** The administrator restarts the employee's instance; it starts over with the current settings. */
 async function restartInstance(base: string, cookie: string, userId: string) {
   const path = `/_platform/api/admin/instances/${userId}/restart`;
@@ -243,31 +231,6 @@ async function disableAccount(base: string, cookie: string, userId: string) {
   const path = `/_platform/api/admin/users/${userId}/status`;
   const body = { status: 'disabled' };
   expect((await api(base, path, { cookie, method: 'PUT', body })).status).toBe(204);
-}
-
-/**
- * The administrator by the documented PTY command, logged in, then the offline settings. The
- * model gets its real address and name with the placeholder key: the real key would otherwise be
- * configured, on a port published on every host interface, for the whole run.
- */
-async function administer(host: OfflineHost, deployment: OfflineDeployment) {
-  const password = randomUUID();
-  host.createAdministrator(deployment, ADMIN_EMAIL, password);
-  const { base } = deployment;
-  const cookie = await login(base, ADMIN_EMAIL, password);
-  const sources = { pluginRegistries: [PLUGIN_SOURCE], registryProbeEnabled: false };
-  const saved = await api(base, '/_platform/api/admin/plugin-sources', {
-    cookie,
-    method: 'PUT',
-    body: sources,
-  });
-  expect(saved.status).toBe(200);
-  expect(await saved.json()).toMatchObject(sources);
-  const tools = await api(base, '/_platform/api/admin/web-tools', { cookie });
-  expect(tools.status).toBe(200);
-  expect(await tools.json()).toMatchObject({ webToolsEnabled: false });
-  await configureModel(base, cookie, MODEL.baseURL, PLACEHOLDER_KEY);
-  return cookie;
 }
 
 // `free -m` with a minimal environment: this process holds DMXAPI_KEY.
@@ -315,7 +278,7 @@ beforeAll(async () => {
     });
     const { deployment } = installed();
     await step('administrator', async () => {
-      state.cookie = await administer(host, deployment);
+      state.cookie = await administer(host, deployment, ADMIN_EMAIL, randomUUID());
       log('administrator', {
         pluginRegistries: [PLUGIN_SOURCE],
         webToolsEnabled: false,

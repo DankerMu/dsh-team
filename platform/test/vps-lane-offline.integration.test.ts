@@ -45,7 +45,7 @@ import type { LaneOptions, Scenario } from './vps-lane-fixture.ts';
 const fixture = useOfflineLanes();
 const PACKER = 'scripts/offline-pack.mjs';
 // A second offline test file, sorting before OFFLINE_TEST.
-const CAPACITY_TEST = 'platform/test/capacity.offline.test.ts';
+const AUXILIARY_TEST = 'platform/test/another.offline.test.ts';
 // The existing lane's uploads, in its order (scripts/README.md § Parent-side VPS lane, step 3).
 const UPLOADS = [
   'source.bundle',
@@ -289,7 +289,7 @@ it(
     await lane.scenario((scenario) => {
       scenario.offlineReport = [
         { file: OFFLINE_TEST, statuses: ['passed', 'passed', 'skipped'] },
-        { file: CAPACITY_TEST, statuses: ['passed', 'pending', 'todo'] },
+        { file: AUXILIARY_TEST, statuses: ['passed', 'pending', 'todo'] },
       ];
     });
 
@@ -323,7 +323,7 @@ it(
         exit: 0,
         reason: null,
         counts: [
-          { file: CAPACITY_TEST, passed: 1, failed: 0, skipped: 2 },
+          { file: AUXILIARY_TEST, passed: 1, failed: 0, skipped: 2 },
           { file: OFFLINE_TEST, passed: 2, failed: 0, skipped: 1 },
         ],
       },
@@ -373,7 +373,7 @@ it(
     expect(existsSync(join(lane.runDir('pass'), 'build'))).toBe(false);
     const text = summaryText(lane, 'pass');
     expect(text).toContain(
-      `; ${CAPACITY_TEST} 1 passed, 0 failed, 2 skipped; ${OFFLINE_TEST} 2 passed, 0 failed, 1 skipped\n`,
+      `; ${AUXILIARY_TEST} 1 passed, 0 failed, 2 skipped; ${OFFLINE_TEST} 2 passed, 0 failed, 1 skipped\n`,
     );
     expect(text).toContain('criteria failed: none\nverdict PASS\n');
     for (const absent of ['test:docker', 'test:deploy', 'custody'])
@@ -812,13 +812,13 @@ const vitestReport = (files: [string, string[]][]) =>
 it('counts skipped, pending and todo tests as skipped, one row per file in path order', async () => {
   const report = vitestReport([
     [OFFLINE_TEST, ['passed', 'failed', 'skipped', 'pending', 'todo']],
-    [CAPACITY_TEST, ['passed', 'passed']],
+    [AUXILIARY_TEST, ['passed', 'passed']],
   ]);
 
   const rows = await counts(report);
 
   expect(rows).toEqual([
-    { file: CAPACITY_TEST, passed: 2, failed: 0, skipped: 0 },
+    { file: AUXILIARY_TEST, passed: 2, failed: 0, skipped: 0 },
     { file: OFFLINE_TEST, passed: 1, failed: 1, skipped: 3 },
   ]);
 });

@@ -252,6 +252,19 @@ async function unpackPackages(root, packages, hashes, head) {
   return reported;
 }
 
+/** Paid work is opt-in only via a verified upload. Recheck before running the test. */
+export function capacitySelected(root, head) {
+  const raw = readFileSync(join(root, 'lane.json'));
+  const digest = readJson(join(root, 'hashes.json'))['lane.json'];
+  if (createHash('sha256').update(raw).digest('hex') !== digest) fail('unverified lane metadata');
+  const lane = JSON.parse(raw.toString());
+  if (!SHA.test(head ?? '') || lane.head !== head || lane.packages?.new !== head.slice(0, 12))
+    fail('offline selection head mismatch');
+  if (!Object.hasOwn(lane, 'capacity')) return false;
+  if (lane.capacity !== true) fail('invalid capacity selection');
+  return true;
+}
+
 async function prepare(root, head) {
   // The before snapshot comes first: a host with owned leftovers is refused before any unpack.
   const before = observe([]);
@@ -274,6 +287,7 @@ async function prepare(root, head) {
   for (const role of ROLES) roles[role] = await prepareLayout(root, role);
   writeFileSync(join(root, 'images.json'), JSON.stringify({ roles }), { mode: 0o600, flag: 'wx' });
   const offline = lane.packages && {
+    ...(capacitySelected(root, head) ? { capacity: true } : {}),
     packages: await unpackPackages(root, lane.packages, hashes, head),
   };
   process.stdout.write(`${JSON.stringify({ verified: true, roles, ...offline })}\n`);
@@ -424,6 +438,7 @@ export function writeCounts(root) {
     const statuses = result?.assertionResults;
     if (typeof result?.name !== 'string' || !Array.isArray(statuses)) return;
     const count = (...names) => statuses.filter((test) => names.includes(test?.status)).length;
+    if (count('passed', 'failed', 'skipped', 'pending', 'todo') !== statuses.length) return;
     rows.push({
       file: relative(source, real(result.name)),
       passed: count('passed'),

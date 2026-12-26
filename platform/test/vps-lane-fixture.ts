@@ -90,6 +90,8 @@ export interface Scenario {
   offlineTargets?: { kind: string; name: string }[];
   /** The offline step's report: per file its test statuses; a string is written as is. */
   offlineReport?: { file: string; statuses: string[] }[] | string;
+  /** The capacity proof file from the fake offline step, deliberately independent of vitest counts. */
+  capacitySamples?: unknown[];
   /** The fake packer's answers (vps-lane-offline-fake.mjs). */
   pack?: { fail?: string; hold?: string; holdMs?: number };
 }

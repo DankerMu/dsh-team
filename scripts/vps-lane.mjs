@@ -1,5 +1,5 @@
 // Parent-side exact-head VPS lane: `pnpm lane:vps <label> <sha> <branch>` (run),
-// `pnpm lane:vps:offline <label> <old-sha|-> <new-sha> <branch>` (offline, the offline packages'
+// `pnpm lane:vps:offline <label> <old-sha|-> <new-sha> <branch> [--capacity]` (offline, the offline packages'
 // steps instead of custody and test:deploy; scripts/vps-lane-offline.mjs) and
 // `pnpm lane:vps:post <pr> <label> [--note <text>]` (post, scripts/vps-lane-post.mjs).
 // Run builds the images locally, uploads them with hashes to giap-vps, prepares a private
@@ -31,6 +31,7 @@ import {
   admitOffline,
   offlineArguments,
   offlineCounts,
+  fetchCapacityReceipt,
   offlineFailures,
   offlineSummaryText,
   packageNames,
@@ -246,7 +247,7 @@ function admit(args, kind) {
     label,
     head: sha,
     branch,
-    ...(kind === 'offline' ? { kind, old: parsed.old } : {}),
+    ...(kind === 'offline' ? { kind, old: parsed.old, capacity: parsed.capacity } : {}),
     state: 'running',
     pid: process.pid,
     failure: null,
@@ -384,7 +385,13 @@ async function preUpload(lane) {
   const packages = lane.packages ? { packages: packageNames(lane.packages) } : {};
   writeFileSync(
     join(lane.build, 'lane.json'),
-    JSON.stringify({ head: lane.sha, label: lane.label, toolchain: layout, ...packages }),
+    JSON.stringify({
+      head: lane.sha,
+      label: lane.label,
+      toolchain: layout,
+      ...packages,
+      capacity: lane.summary.capacity,
+    }),
   );
   for (const helper of HELPERS) copyFileSync(join(SCRIPTS, helper), join(lane.build, helper));
   if (lane.packages) lane.uploads = [...UPLOADS, ...packageTars(lane.build, lane.packages)];
@@ -435,7 +442,7 @@ async function upload(lane) {
     throw stop('prepare', tail(prepared.stderr) || `exit ${String(prepared.status)}`);
   // An offline run compares each package's reported manifest digest with its own, before any unit.
   const checked = lane.packages
-    ? preparedPackages(prepared.stdout, lane.packages)
+    ? preparedPackages(prepared.stdout, lane.packages, lane.summary.capacity)
     : { record: { verified: true } };
   lane.summary.prepare = checked.record;
   save(lane);
@@ -707,6 +714,7 @@ async function offlineAndFence(lane) {
     signal: row?.signal ?? null,
     reason: reason ?? row?.reason ?? null,
     counts: counts === undefined ? null : offlineCounts(counts),
+    receipt: await fetchCapacityReceipt(lane.summary, (name) => fetchText(lane, name)),
   };
   if (unknown) {
     // The offline tests may still be running: an after snapshot now would observe nothing settled.

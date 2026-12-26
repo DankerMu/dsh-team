@@ -123,8 +123,24 @@ function validateTerminalEvidence(result: object): void {
   }
 }
 
-function parsePtyResult(output: string): PtyResult {
+/** A failed capacity command for which the PTY still proved process-group settlement. */
+export class SettledPtyFailure extends Error {}
+
+function checkCapacitySettlement(result: unknown) {
+  if (
+    typeof result !== 'object' ||
+    result === null ||
+    !('capacitySettled' in result) ||
+    result.capacitySettled !== true
+  )
+    throw new Error('Capacity PTY settlement unavailable');
+  if ('harnessError' in result && typeof result.harnessError === 'string')
+    throw new SettledPtyFailure('Capacity PTY command failed');
+}
+
+function parsePtyResult(output: string, capacity: boolean): PtyResult {
   const result: unknown = JSON.parse(output);
+  if (capacity) checkCapacitySettlement(result);
   if (
     typeof result !== 'object' ||
     result === null ||
@@ -142,6 +158,14 @@ function parsePtyResult(output: string): PtyResult {
   return result as PtyResult;
 }
 
+function checkCapacityBound(capacityMs: number | undefined) {
+  if (
+    capacityMs !== undefined &&
+    (!Number.isSafeInteger(capacityMs) || capacityMs < 1 || capacityMs > 900000)
+  )
+    throw new Error('Invalid capacity PTY bound');
+}
+
 export function runPty(
   workspace: CliWorkspace,
   options: {
@@ -154,12 +178,17 @@ export function runPty(
     stdinMode?: 'pipe';
     stdoutMode?: 'pipe';
     pipedInput?: string;
+    /** Only the offline capacity drill waits for model turns and resource retirement. */
+    capacityMs?: number;
   } = {},
 ): PtyResult {
   const command =
     options.command ?? (options.sourceWrapper === true ? pinnedPnpmCommand() : undefined);
   const args = options.args ?? ['admin', 'create', CLI_EMAIL];
+  const capacityMs = options.capacityMs;
+  checkCapacityBound(capacityMs);
   const request = {
+    capacityMs,
     node: process.execPath,
     entrypoint: cliPath,
     command: command === undefined ? undefined : [...command, ...args],
@@ -186,14 +215,14 @@ export function runPty(
     },
     encoding: 'utf8',
     input: JSON.stringify(request),
-    // The harness has a six-second prompt/exit deadline and owned-process cleanup before this cap.
-    timeout: 8000,
+    // Existing callers retain the six-second deadline plus two seconds for cleanup.
+    timeout: (capacityMs ?? 6000) + 2000,
     killSignal: 'SIGKILL',
   });
   if (processResult.error !== undefined || processResult.status !== 0) {
     throw new Error('Python 3 POSIX PTY prerequisite or harness execution failed');
   }
-  return parsePtyResult(processResult.stdout);
+  return parsePtyResult(processResult.stdout, capacityMs !== undefined);
 }
 
 export function expectRestoredTerminal(result: PtyResult): void {

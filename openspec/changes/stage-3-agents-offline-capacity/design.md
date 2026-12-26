@@ -248,7 +248,9 @@ PR 顺序（`pr-order`）：每个专业 Agent 的 PR 只加它自己的预设�
 
 ### 17. giap-vps 上的离线证明（`offline-proof`）
 
-现有 `pnpm lane:vps` 不打包、不能同时持有新旧两个包，也没有容量步骤，`pnpm test:deploy` 在 VPS 上用的是 Document Server 替身（`deployment-compose-fixture.ts:57-62`），所以扩展受信车道：`pnpm lane:vps:offline <label> <old-sha|-> <new-sha> <branch>` 在本机打一个或两个包（含真实 Document Server 镜像），带哈希上传到 giap-vps 的受信目录，以受信步骤运行离线证明、升级回滚演练和容量小规模运行，沿用现有车道的围栏和证据规则。这些用例放在新的 vitest 项目 `offline`（`*.offline.test.ts`），不被 `pnpm test:docker` 选中。需要真实 Document Server 的备份往返部分（forgotten 副本、打开的编辑器）放在本机 `pnpm test:stack`（32.3、31.1）。
+现有 `pnpm lane:vps` 不打包、不能同时持有新旧两个包，也没有容量步骤，`pnpm test:deploy` 在 VPS 上用的是 Document Server 替身（`deployment-compose-fixture.ts:57-62`），所以扩展受信车道：`pnpm lane:vps:offline <label> <old-sha|-> <new-sha> <branch> [--capacity]` 在本机打一个或两个包（含真实 Document Server 镜像），带哈希上传到 giap-vps 的受信目录，以受信步骤运行离线证明、升级回滚演练和容量小规模运行，沿用现有车道的围栏和证据规则。这些用例放在新的 vitest 项目 `offline`（`*.offline.test.ts`），不被 `pnpm test:docker` 选中。需要真实 Document Server 的备份往返部分（forgotten 副本、打开的编辑器）放在本机 `pnpm test:stack`（32.3、31.1）。
+
+维护者于 2026-12-26 确认仅末尾显式选择 `--capacity` 才运行 38.5。普通单包、双包和常规验证均不新增容量任务。选择随本轮校验过的元数据传至离线项目，禁止由环境默认值或名称推断。选择后必须有该文件的完整通过证据，其他文件的成功不能替代。使用独立的临时部署，只有容量部署副本限制到 IPv4 回环，先验证端口和归属再配置真实模型。沿用隔离、登记、日志脱敏、清理与宿主围栏。每次显式运行增加 1+2+3 和崩溃演练 3 个模型任务；准入只运行 shared。验证机样例标注取样提交和证据，与目标机空表分开。
 
 离线证明用例：在 `dsh-team` 前缀的自有资源里，按 `docs/INSTALL.md` 的命令序列从离线包安装，然后完成注册、登录、一次 Agent 任务。证据：
 

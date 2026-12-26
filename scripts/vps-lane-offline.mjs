@@ -1,9 +1,10 @@
 // The offline run of the parent-side VPS lane, `pnpm lane:vps:offline <label> <old-sha|-> <new-sha>
-// <branch>`, orchestrated by scripts/vps-lane.mjs: its argument grammar and refusals, packing or
+// <branch> [--capacity]`, orchestrated by scripts/vps-lane.mjs: its argument grammar and refusals, packing or
 // reusing each commit's offline package, the package tars, the check of what remote prepare
 // reports, the pass criteria and summary.txt. Contract: openspec/changes/
 // stage-3-agents-offline-capacity/tasks.md task 29.1. The interrupt signal comes in as an argument.
 import { spawn, spawnSync } from 'node:child_process';
+import { verifiedReceipt, CAPACITY_FILE } from '../platform/test/capacity-receipt.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -17,7 +18,8 @@ import {
 } from './vps-lane-record.mjs';
 import { fenceFailures, sha256File } from './vps-lane-remote.mjs';
 
-const USAGE = 'usage: pnpm lane:vps:offline <label> <old-sha|-> <new-sha> <branch>';
+const USAGE = 'usage: pnpm lane:vps:offline <label> <old-sha|-> <new-sha> <branch> [--capacity]';
+const CAPACITY_TEST = 'platform/test/capacity.offline.test.ts';
 const DIGEST = /^[a-f0-9]{64}$/;
 // Old first: packing, upload and the prepare report follow this order.
 const ROLES = ['old', 'new'];
@@ -25,11 +27,11 @@ const ROLES = ['old', 'new'];
 const PATH_AT = 66;
 const COUNT = (value) => Number.isInteger(value) && value >= 0;
 
-/** The four arguments; any grammar error is the usage refusal, exit 2. */
+/** Four positional arguments and at most one trailing opt-in; any grammar error is the usage refusal, exit 2. */
 export function offlineArguments(args) {
   const [label, old, sha, branch] = args;
   if (
-    args.length !== 4 ||
+    (args.length !== 4 && !(args.length === 5 && args[4] === '--capacity')) ||
     !LABEL.test(label) ||
     !(old === '-' || SHA.test(old)) ||
     !SHA.test(sha) ||
@@ -37,11 +39,17 @@ export function offlineArguments(args) {
     branch.startsWith('-')
   )
     throw new LaneRefusal(USAGE, 2);
-  return { label, sha, branch, old: old === '-' ? null : old };
+  return {
+    label,
+    sha,
+    branch,
+    old: old === '-' ? null : old,
+    ...(args.length === 5 ? { capacity: true } : {}),
+  };
 }
 
 /** The offline refusals after the branch check, before the label claim; git only, read-only. */
-export function admitOffline(root, { sha, old }) {
+export function admitOffline(root, { sha, old, capacity = undefined }) {
   if (old !== null) {
     if (old.slice(0, 12) === sha.slice(0, 12))
       throw new LaneRefusal(`old and new packages would share dsh-team-${sha.slice(0, 12)}`);
@@ -61,6 +69,8 @@ export function admitOffline(root, { sha, old }) {
   );
   if (!listed.split('\0').some((path) => path.endsWith('.offline.test.ts')))
     throw new LaneRefusal(`new commit ${sha} has no platform/test/**/*.offline.test.ts`);
+  if (capacity && !listed.split('\0').includes(CAPACITY_TEST))
+    throw new LaneRefusal(`new commit ${sha} has no ${CAPACITY_TEST}`);
 }
 
 /** `node scripts/offline-pack.mjs <sha>` in `root`; never killed: a signal waits for its exit. */
@@ -177,16 +187,27 @@ export function packageTars(build, packages) {
 /**
  * The prepare record from the remote prepare's stdout JSON: each package's reported
  * manifest.sha256 digest, verified only when every one equals the lane's own; with the reason.
+ * @param {string} stdout
+ * @param {object} packages
+ * @param {boolean} [capacity]
  */
-export function preparedPackages(stdout, packages) {
+export function preparedPackages(stdout, packages, capacity = undefined) {
+  let selection;
   let reported = {};
   try {
-    reported = JSON.parse(String(stdout).trim().split('\n').at(-1) ?? '').packages ?? {};
+    const receipt = JSON.parse(String(stdout).trim().split('\n').at(-1) ?? '');
+    selection = receipt.capacity;
+    reported = receipt.packages ?? {};
   } catch {
     // No parseable report: every package is unverified.
   }
-  const record = { verified: true, reported: {} };
+  const record = {
+    verified: true,
+    reported: {},
+    ...(selection === true ? { capacity: true } : {}),
+  };
   const reasons = [];
+  if (selection !== capacity) reasons.push('capacity selection mismatch');
   for (const role of ['new', 'old']) {
     const found = packages[role];
     const value = typeof reported[role] === 'string' ? reported[role] : null;
@@ -225,6 +246,54 @@ function preparedFailures(summary) {
   return prepare?.verified === true && matches('new') && matches('old') ? [] : ['prepare'];
 }
 
+function completedRun(summary) {
+  return summary?.kind === 'offline' && summary.state === 'completed';
+}
+
+function receiptFor(summary, value) {
+  try {
+    return verifiedReceipt(value, {
+      head: summary.head,
+      label: summary.label,
+      manifestSha256: summary.packages.new.manifestSha256,
+    });
+  } catch {
+    // Never persist malformed or unprojected data from the host.
+    return null;
+  }
+}
+
+export async function fetchCapacityReceipt(summary, read) {
+  if (summary.capacity !== true) return undefined;
+  const text = await read(CAPACITY_FILE);
+  if (!text || text.length > 65536) return null;
+  try {
+    const value = JSON.parse(text);
+    return JSON.stringify(value) === text ? receiptFor(summary, value) : null;
+  } catch {
+    return null;
+  }
+}
+
+// One test owns the whole paid sequence. Other files cannot supply its missing evidence.
+function capacityVerified(summary, counts) {
+  const rows = (counts ?? []).filter((row) => row.file === CAPACITY_TEST);
+  const selected = summary?.capacity;
+  if (selected !== summary?.prepare?.capacity) return false;
+  if (selected !== true && selected !== undefined) return false;
+  if (selected === true && !receiptFor(summary, summary.offline?.receipt)) return false;
+  return capacityCounts(rows, selected);
+}
+function capacityCounts(rows, selected) {
+  if (rows.length === 0) return selected === undefined;
+  return (
+    rows.length === 1 &&
+    rows[0].failed === 0 &&
+    rows[0].passed === (selected ? 1 : 0) &&
+    rows[0].skipped === (selected ? 0 : 1)
+  );
+}
+
 /**
  * Names of the failed offline pass criteria, recomputed from raw facts; a missing fact fails its
  * criterion. Skipped tests never count as passed.
@@ -234,10 +303,11 @@ export function offlineFailures(summary) {
   const counts = offlineCounts(JSON.stringify(offline.counts ?? null));
   const sum = (key) => (counts ?? []).reduce((total, row) => total + row[key], 0);
   const fence = summary?.fence ?? {};
-  const completed = summary?.kind === 'offline' && summary.state === 'completed';
+  const completed = completedRun(summary);
   return [
     ...(completed ? [] : ['lane-state']),
     ...preparedFailures(summary),
+    ...(capacityVerified(summary, counts) ? [] : ['offline-capacity']),
     ...(offline.exit === 0 ? [] : ['offline-exit']),
     ...(counts ? [] : ['offline-counts']),
     ...(counts && sum('failed') > 0 ? ['offline-failed'] : []),
@@ -263,6 +333,14 @@ export function offlineSummaryText(summary) {
   return [
     ...runLines(summary),
     `offline run: old ${summary.old ?? '-'} new ${summary.head}`,
+    ...(summary.capacity
+      ? [
+          'capacity selected',
+          offline?.receipt
+            ? 'capacity proof: levels, crash, shared verified'
+            : 'capacity proof: missing or invalid',
+        ]
+      : []),
     packageLine(summary, 'new'),
     packageLine(summary, 'old'),
     prepare ? `prepare ${prepare.verified ? 'verified' : 'not verified'}` : 'prepare not recorded',
