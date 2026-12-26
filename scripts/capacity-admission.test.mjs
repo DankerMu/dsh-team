@@ -1,89 +1,22 @@
 import fs from 'node:fs';
 import { expect, it } from 'vitest';
-import { random, read, reply, world } from './capacity-fixture.mjs';
+import {
+  admission,
+  asset,
+  bundle,
+  html,
+  runtime,
+  shared,
+  state,
+  target,
+  random,
+  read,
+  reply,
+} from './capacity-fixture.mjs';
 import { parseCapacity, runCapacity } from './capacity.mjs';
 
-const shared = (file) => ['--admission', 'shared', '--record', file];
-const target = (file, n) => ['--admission', 'target', '--record', file, '--limit', String(n)];
 const fullMessage = '当前使用人数已满，请稍后再试';
 const errorMessage = '启动失败，请重试。';
-const asset = '/_platform/assets/index-B48PCw9F.js';
-const html =
-  '<!doctype html><html><head><script type="module" crossorigin src="' +
-  asset +
-  '"></script></head><body><div id="root"></div></body></html>';
-const bundle =
-  'var re={starting:`启动中`,full:`当前使用人数已满，请稍后再试`,unconfigured:`管理员尚未完成模型配置`,error:`启动失败，请重试。`,stopped:`实例已停止，请点击重试。`};function code(){return `/_platform/api/instance/start`}';
-const state = (status) => reply({ status, reason: status === 'running' ? null : status });
-const runtime = '/_platform/api/admin/runtime-config';
-
-function inspect(w, path) {
-  const user = w.users.find((x) => path === '/v1.44/containers/' + x.container + '/json');
-  if (!user) return;
-  const info = {
-    Id: user.container,
-    Name: '/dsh-team-u-' + user.id,
-    Config: { Labels: { 'dsh-team.user': user.id } },
-    State: { Status: 'running', Running: true, Paused: false, Restarting: false },
-  };
-  w.inspect?.(info, user);
-  return reply(info);
-}
-
-function sessions(w, method, headers, body) {
-  const user = w.users.find((x) => headers.cookie === 'platform_session=' + x.cookie);
-  const envelope = JSON.parse(body);
-  if (
-    !user?.started ||
-    method !== 'POST' ||
-    envelope.method !== 'session/list' ||
-    envelope.type !== 'client-request' ||
-    JSON.stringify(envelope.payload.args) !== '{"_request":{}}'
-  )
-    return reply({}, 400);
-  w.requests.push({ id: user.id, starts: w.starts.length });
-  return (
-    w.gateway?.(user) ??
-    reply({ type: 'server-response', result: { ok: true, value: { items: [] } } })
-  );
-}
-
-function admission(original = 6) {
-  const w = world();
-  w.runtime.maxRunningInstances = original;
-  w.shared = () => w.invoke(shared(w.path));
-  w.target = (n) => w.invoke(target(w.path, n));
-  w.abort = new AbortController();
-  w.signal = w.abort.signal;
-  w.limitAtStart = [];
-  w.requests = [];
-  w.static = [];
-  w.puts = [];
-  w.start = (user, full) => {
-    w.limitAtStart.push(w.runtime.maxRunningInstances);
-    return w.outcome?.(user, full) ?? state(full ? 'full' : 'running');
-  };
-  w.intercept = async (options, body) => {
-    const { method, path, headers, socketPath } = options;
-    const custom = await w.before?.(options, body);
-    if (custom) return custom;
-    if (socketPath) return inspect(w, path);
-    if (path === runtime && method === 'PUT')
-      w.puts.push({
-        started: w.starts.length,
-        registered: w.registrations.length,
-        reads: w.requests.length,
-      });
-    if (path === '/api/session/list') return sessions(w, method, headers, body);
-    if ([asset, '/_platform/wait'].includes(path)) {
-      w.static.push([method, path, headers.cookie, options.hostname]);
-      if (path === asset)
-        return reply(w.bundle ?? bundle, 200, { 'content-type': 'text/javascript; charset=utf-8' });
-      return reply(w.html ?? html, 200, { 'content-type': 'text/html; charset=utf-8' });
-    }
-  };
-  return w;
-}
 
 it('admits two employees before lowering only their ceiling, then confirms a third is refused and both still serve', async () => {
   const w = admission();

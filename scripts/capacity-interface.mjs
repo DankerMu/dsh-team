@@ -70,17 +70,20 @@ function exchange(options, body) {
 }
 
 async function localDeployment(request, signal) {
-  const docker = async (path, payload, status = 200) => {
+  const docker = async (path, payload, status = 200, readSignal) => {
+    const timeout = AbortSignal.timeout(120000);
+    readSignal?.throwIfAborted();
     const response = await request(
       {
         socketPath: '/var/run/docker.sock',
         path: '/v1.44' + path,
         method: payload ? 'POST' : 'GET',
         headers: JSON_TYPE,
-        signal: AbortSignal.timeout(120000),
+        signal: readSignal ? AbortSignal.any([readSignal, timeout]) : timeout,
       },
       JSON.stringify(payload),
     );
+    readSignal?.throwIfAborted();
     check(response.status === status, 'docker-failed');
     if (status !== 404 && status !== 204)
       return path.endsWith('/start') ? response.body.trim() : JSON.parse(response.body);
@@ -102,9 +105,9 @@ async function localDeployment(request, signal) {
     );
     return output;
   };
-  const container = async (name) => {
+  const container = async (name, guard) => {
     const filters = encodeURIComponent(JSON.stringify({ name: ['^/' + name + '$'] }));
-    const rows = await docker('/containers/json?filters=' + filters);
+    const rows = await docker('/containers/json?filters=' + filters, undefined, 200, guard);
     const row = rows.find((r) => r.Names.includes('/' + name));
     check(row?.State === 'running' && DOCKER_ID.test(row.Id), 'container-missing');
     return row;
@@ -130,7 +133,7 @@ async function localDeployment(request, signal) {
   };
   async function employee(id, guard) {
     guard.throwIfAborted();
-    const row = await container('dsh-team-u-' + id);
+    const row = await container('dsh-team-u-' + id, guard);
     check(row.Labels['dsh-team.user'] === id, 'container-mismatch');
     return { container: row.Id, exec: (cmd) => execute(row.Id, cmd, '1001', guard) };
   }
@@ -138,7 +141,7 @@ async function localDeployment(request, signal) {
   async function inspect({ id, container: expected }, guard) {
     guard.throwIfAborted();
     check(DOCKER_ID.test(expected) && expected !== platform.Id, 'container-mismatch');
-    const info = await docker('/containers/' + expected + '/json');
+    const info = await docker('/containers/' + expected + '/json', undefined, 200, guard);
     check(
       info.Id === expected &&
         info.Name === '/dsh-team-u-' + id &&
@@ -147,8 +150,8 @@ async function localDeployment(request, signal) {
     );
     return info.State;
   }
-  const confirmPlatform = async () =>
-    check((await container('dsh-team-platform')).Id === platform.Id, 'deployment-changed');
+  const confirmPlatform = async (guard) =>
+    check((await container('dsh-team-platform', guard)).Id === platform.Id, 'deployment-changed');
   const kill = (id) => docker('/containers/' + id + '/kill?signal=KILL', {}, 204);
   const remove = async (email) => {
     check(
@@ -157,7 +160,8 @@ async function localDeployment(request, signal) {
       'delete-failed',
     );
   };
-  const noContainer = (id) => docker('/containers/dsh-team-u-' + id + '/json', undefined, 404);
+  const noContainer = (id, guard) =>
+    docker('/containers/dsh-team-u-' + id + '/json', undefined, 404, guard);
   const absent = async (id) => {
     await noContainer(id);
     for (const path of [
@@ -194,14 +198,18 @@ async function login(call, credentials, role, id, signal) {
   );
   const cookie = response.headers['set-cookie'][0].split(';')[0];
   check(/^platform_session=[a-f0-9]{64}$/.test(cookie));
-  async function json(path, body, method = body ? 'POST' : 'GET', expected = 200) {
-    signal?.throwIfAborted();
+  // A session can outlive the attempt that registered it. Bind read-only probes to
+  // the current operation. Never abandon a submitted mutation on cancellation.
+  async function json(path, body, method = body ? 'POST' : 'GET', expected = 200, readSignal) {
+    (readSignal ?? signal)?.throwIfAborted();
     const res = await call(
       path,
       method,
       JSON.stringify(body),
       body ? { cookie, ...JSON_TYPE } : { cookie },
+      readSignal,
     );
+    readSignal?.throwIfAborted();
     if (res.status !== expected)
       throw Object.assign(new Refusal('platform-request-failed'), { httpStatus: res.status });
     if (expected !== 204) return JSON.parse(res.body);
@@ -355,10 +363,14 @@ async function openCollaboration(config, poll, signal = AbortSignal.timeout(1200
   };
 }
 
-async function lookup(api, { id, email }) {
+async function lookup(api, { id, email }, signal) {
   check(id, 'unconfirmed-registration');
   const { items, total } = await api(
     '/admin/users?pageSize=100&search=' + encodeURIComponent(email),
+    undefined,
+    'GET',
+    200,
+    signal,
   );
   check(items.length === total);
   const account = items.find((x) => x.email === email);
@@ -374,7 +386,7 @@ async function active(ctx, user, signal) {
     ),
     'missing-registration',
   );
-  check((await lookup(ctx.api, user))?.status === 'active', 'inactive-employee');
+  check((await lookup(ctx.api, user, signal))?.status === 'active', 'inactive-employee');
 }
 
 async function live(ctx, employee, signal) {
@@ -450,16 +462,88 @@ function isolated(items, people) {
   );
 }
 
-async function admissionPolicy(ctx, people, expected, signal) {
+async function admissionPolicy(ctx, people, expected, signal, watch) {
   signal.throwIfAborted();
-  const { items } = await ctx.api('/admin/instances');
+  const { items } = await ctx.api('/admin/instances', undefined, 'GET', 200, signal);
   isolated(items, people);
-  const current = await ctx.api(RUNTIME);
+  await watch.drain();
+  const current = await ctx.api(RUNTIME, undefined, 'GET', 200, signal);
   check(current.maxRunningInstances === expected, 'limit-changed');
-  await ctx.confirmPlatform();
+  await ctx.confirmPlatform(signal);
   ctx.verify();
   signal.throwIfAborted();
   return current;
+}
+
+// Limit Docker inspections and employee gateway reads even at the largest target.
+// A refusal in a background round cancels new admissions immediately. A final
+// round instead collects a separate result for every incumbent.
+async function checkIncumbents(people, signal, serve, onFailure) {
+  const results = people.map(() => null);
+  let next = 0;
+  async function worker() {
+    while (next < people.length && !signal.aborted) {
+      const i = next++;
+      try {
+        results[i] = await serve(people[i], signal);
+      } catch {
+        results[i] = false;
+        onFailure?.(i);
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(8, people.length) }, worker));
+  signal.throwIfAborted();
+  return results;
+}
+
+function maintainAdmission(ctx, people, report, serve) {
+  const failure = new AbortController();
+  const signal = AbortSignal.any([ctx.signal, failure.signal]);
+  const record = { rounds: 0, failedIndex: null };
+  report.keepalive = record;
+  let stopped = false;
+  let timer;
+  let pending = Promise.resolve();
+  function fail(index = null) {
+    if (signal.aborted) return;
+    record.failedIndex = index;
+    failure.abort(new Refusal('keepalive-failed'));
+  }
+  // The minimum idle interval is 60s. Even the last worker in a round
+  // must finish within 15s + 20s + 15s of its previous observation.
+  function schedule() {
+    if (!stopped && !signal.aborted)
+      timer = setTimeout(() => {
+        pending = round().finally(schedule);
+      }, 20000);
+  }
+  async function round() {
+    if (!people.length || signal.aborted) return;
+    const cohort = people.slice();
+    const guard = AbortSignal.any([signal, AbortSignal.timeout(15000)]);
+    record.rounds++;
+    try {
+      await ctx.confirmPlatform(guard);
+      await checkIncumbents(cohort, guard, serve, fail);
+    } catch {
+      fail();
+    }
+  }
+  async function drain() {
+    await pending;
+    signal.throwIfAborted();
+  }
+  schedule();
+  return {
+    signal,
+    drain,
+    stop() {
+      stopped = true;
+      clearTimeout(timer);
+      return drain();
+    },
+  };
 }
 
 // Every ready employee issues a real model request and holds an editor at once.
@@ -534,6 +618,7 @@ export {
   active,
   admissionPolicy,
   check,
+  checkIncumbents,
   checkResponse,
   exchange,
   instanceStatus,
@@ -542,6 +627,7 @@ export {
   localDeployment,
   login,
   lookup,
+  maintainAdmission,
   openCollaboration,
   parseCapacity,
   positive,

@@ -14,6 +14,7 @@ import {
   active,
   admissionPolicy,
   check,
+  checkIncumbents,
   checkResponse,
   exchange,
   instanceStatus,
@@ -22,6 +23,7 @@ import {
   localDeployment,
   login,
   lookup,
+  maintainAdmission,
   openCollaboration,
   parseCapacity,
   positive,
@@ -150,7 +152,7 @@ async function waitForInstance(employee, result, signal, validate) {
   validate?.(result);
   while (result.status === 'starting') {
     await delay(500, undefined, { signal });
-    result = await employee.api('/instance');
+    result = await employee.api('/instance', undefined, 'GET', 200, signal);
     validate?.(result);
   }
   return result;
@@ -193,14 +195,14 @@ async function history(rpc, sessionId, requestId, signal, replay = false) {
   }
 }
 
-async function gatewayRequest({ json }, method, args) {
+async function gatewayRequest({ json }, method, args, readSignal) {
   const envelope = {
     type: 'client-request',
     rpcId: randomUUID(),
     method,
     payload: { args },
   };
-  const { type, result } = await json('/api/' + method, envelope);
+  const { type, result } = await json('/api/' + method, envelope, 'POST', 200, readSignal);
   check(type === 'server-response' && result.ok === true, 'rpc-failed');
   return result.value;
 }
@@ -573,13 +575,13 @@ async function runLevels(ctx, result, levels, settings) {
   }
 }
 
-async function applyPolicy(ctx, people, report, signal) {
+async function applyPolicy(ctx, people, report, signal, watch) {
   const { data } = ctx;
   if (report.mode === 'shared') {
     check(people.length === 2, 'shared-count');
     for (const person of people) await serving(ctx, person, signal);
   }
-  const current = await admissionPolicy(ctx, people, data.original, signal);
+  const current = await admissionPolicy(ctx, people, data.original, signal, watch);
   if (data.original !== data.requested) {
     // The initial shared record predates both incumbent starts. Only this
     // snapshot grants recovery of a potentially submitted config write.
@@ -591,7 +593,7 @@ async function applyPolicy(ctx, people, report, signal) {
       throw error;
     }
     await setLimit(ctx.api, current, data.requested);
-    await admissionPolicy(ctx, people, data.requested, signal);
+    await admissionPolicy(ctx, people, data.requested, signal, watch);
   }
   report.appliedLimit = data.requested;
 }
@@ -600,7 +602,7 @@ async function serving(ctx, person, signal) {
   await active(ctx, person, signal);
   await live(ctx, person, signal);
   signal.throwIfAborted();
-  const response = await gatewayRequest(person, 'session/list', { _request: {} });
+  const response = await gatewayRequest(person, 'session/list', { _request: {} }, signal);
   check(Array.isArray(response.items), 'gateway-invalid');
   await live(ctx, person, signal);
   return true;
@@ -615,12 +617,9 @@ async function observeStart(person, report, signal) {
 }
 
 async function recheckPeers(ctx, people, report, signal) {
-  await ctx.confirmPlatform();
-  report.incumbents = await Promise.all(
-    people.map((p) => probe(() => serving(ctx, p, signal), signal)),
-  );
-  signal.throwIfAborted();
-  await ctx.confirmPlatform();
+  await ctx.confirmPlatform(signal);
+  report.incumbents = await checkIncumbents(people, signal, (p, guard) => serving(ctx, p, guard));
+  await ctx.confirmPlatform(signal);
 }
 
 async function evidence(ctx, people, person, report, signal) {
@@ -631,17 +630,21 @@ async function evidence(ctx, people, person, report, signal) {
   }
   check(people.length && report.incumbents.every(Boolean), 'service-unconfirmed');
   await active(ctx, person, signal);
-  const { items } = await ctx.api('/admin/instances');
+  const { items } = await ctx.api('/admin/instances', undefined, 'GET', 200, signal);
   const row = items.find((x) => x.userId === person.id && x.email === person.email);
   isolated(
     items.filter((item) => item !== row),
     people,
   );
-  check((await ctx.api(RUNTIME)).maxRunningInstances === report.appliedLimit, 'limit-changed');
-  await ctx.confirmPlatform();
+  check(
+    (await ctx.api(RUNTIME, undefined, 'GET', 200, signal)).maxRunningInstances ===
+      report.appliedLimit,
+    'limit-changed',
+  );
+  await ctx.confirmPlatform(signal);
   if (report.status === 'full') {
     check(report.attempt === report.limit + 1 && row?.status === 'not-created', 'unexpected-full');
-    await ctx.noContainer(person.id);
+    await ctx.noContainer(person.id, signal);
     report.outcome = 'full';
   } else {
     check(
@@ -657,16 +660,27 @@ async function evidence(ctx, people, person, report, signal) {
 
 async function runAdmission(ctx, report) {
   const people = [];
+  const watch = maintainAdmission(ctx, people, report, (p, signal) => serving(ctx, p, signal));
+  try {
+    await admissionSteps(ctx, people, report, watch);
+  } finally {
+    await watch.stop();
+  }
+}
+
+async function admissionSteps(ctx, people, report, watch) {
   const { original, requested } = ctx.data;
   // Bound each attempted start and its service checks independently of the chosen limit.
   for (let n = 1; n <= requested + 1; n++) {
-    const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(300000)]);
-    if (n === (report.mode === 'shared' ? 3 : 1)) await applyPolicy(ctx, people, report, signal);
+    await watch.drain();
+    const signal = AbortSignal.any([watch.signal, AbortSignal.timeout(300000)]);
+    if (n === (report.mode === 'shared' ? 3 : 1))
+      await applyPolicy(ctx, people, report, signal, watch);
     const expected = report.appliedLimit ?? original;
-    await admissionPolicy(ctx, people, expected, signal);
+    await admissionPolicy(ctx, people, expected, signal, watch);
     const person = await register(ctx, signal);
     await active(ctx, person, signal);
-    await admissionPolicy(ctx, people, expected, signal);
+    await admissionPolicy(ctx, people, expected, signal, watch);
     report.attempt = n;
     report.status = null;
     let status;
@@ -674,6 +688,7 @@ async function runAdmission(ctx, report) {
       status = await observeStart(person, report, signal);
     } catch (error) {
       if (Number.isInteger(error.httpStatus)) report.httpStatus = error.httpStatus;
+      await watch.stop();
       signal.throwIfAborted();
       await recheckPeers(ctx, people, report, signal);
       if (report.httpStatus === 500) {
@@ -682,7 +697,11 @@ async function runAdmission(ctx, report) {
       }
       throw error;
     }
-    if (status !== 'running' || n > requested) return evidence(ctx, people, person, report, signal);
+    if (status !== 'running' || n > requested) {
+      await watch.stop();
+      signal.throwIfAborted();
+      return evidence(ctx, people, person, report, signal);
+    }
     person.container = (await ctx.employee(person.id, signal)).container;
     check(
       !people.some((p) => p.id === person.id || p.container === person.container),
