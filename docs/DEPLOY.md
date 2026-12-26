@@ -1,6 +1,6 @@
 # 单机 Docker 部署
 
-本指南介绍一台 Linux 主机上的源码部署与运维。平台服务提供 HTTP，员工各有独立 DSH 实例。离线安装见 [INSTALL.md](INSTALL.md)，已有部署的整系统备份与恢复见 §9。本文不覆盖升级回滚和生产证书管理。测试验收不能代替生产容量测量。
+本指南介绍一台 Linux 主机上的源码部署与运维。平台服务提供 HTTP，员工各有独立 DSH 实例。离线安装见 [INSTALL.md](INSTALL.md)，整系统备份与恢复见 §9，已有部署的升级与回滚见 §10。本文不覆盖生产证书管理。测试验收不能代替生产容量测量。
 
 配置清单唯一来源是 [`.env.example`](../.env.example)，实际部署定义是 [`deploy/compose.yml`](../deploy/compose.yml)。不要另建示例配置，也不要修改 DSH 源码或版本。
 
@@ -117,7 +117,9 @@ stat -c %g /var/run/docker.sock
 | `PLATFORM_TRUSTED_PROXIES` | 直连留空；前置代理时填写精确代理 IP，逗号分隔，不接受 CIDR/通配符 |
 | `PLATFORM_LOG_LEVEL` | 正常运行 `info`；禁止为排障输出凭据或会话内容 |
 
-**破坏性部署变更**：已有部署（含阶段 2 的检出目录）的 `.env` 没有 `PLATFORM_IMAGE`。在下一次运行加载交付文件的 Compose 命令之前，必须先在 `.env` 加 `PLATFORM_IMAGE=dsh-team-platform:local`（或实际的平台镜像标签）。这些命令是：`up`；没有设置 `COMPOSE_PROJECT_NAME` 时的 `down`；既没有 `--project-name` 也没有 `COMPOSE_PROJECT_NAME` 的 `exec`，例如 [`deploy/README.md`](../deploy/README.md) 里创建管理员的命令。否则命令以 `required variable PLATFORM_IMAGE is missing a value` 失败。Document Server 镜像也不再被自动拉取，要按 §2 先 `docker pull`。
+**破坏性部署变更。** 阶段 2 的检出部署首次升级请直接按 §10 操作，保留旧 Compose 和原配置，由升级脚本补上 `PLATFORM_IMAGE` 并导入镜像。
+
+若直接使用新版 Compose 文件做源码部署，必须先在 `.env` 中设置 `PLATFORM_IMAGE=dsh-team-platform:local`（或实际的平台镜像标签）。缺失时，`up`、没有设置 `COMPOSE_PROJECT_NAME` 时的 `down`、既没有 `--project-name` 也没有 `COMPOSE_PROJECT_NAME` 的 `exec` 都会报 `required variable PLATFORM_IMAGE is missing a value`。Document Server 镜像也不再自动拉取，源码部署按 §2 先 `docker pull`。
 
 两个目录在宿主与平台容器中必须是**同一绝对路径**，并且预先可由 uid1000 写入；Compose 不自动创建缺失的 bind 目录。不要把宿主路径 `/srv/...` 映射到不同的容器路径 `/data/...`。不要设置 `DMXAPI_KEY`、`CHROME_BIN` 或 CI channel/journal 作为平台部署输入。
 
@@ -367,7 +369,7 @@ RAGFlow 知识库检索通过后台配置交付（本文档不含 RAGFlow 部署
 - 备份和恢复都要停机。先暂停新访问和写入，通知员工结束 Agent 回合、保存并关闭 Office 编辑页，等写回完成。运行中的任务不能断点续跑，未保存的编辑可能丢失。恢复脚本不执行忙碌检查。
 - 确认使用本机 Docker，固定名称的服务以及主机上所有 `dsh-team-u-*` 员工容器、`dsh-team-home-*` 和 `dsh-team-work-*` 卷都属于这一套部署。身份不明时停止操作。脚本不负责互斥，期间不要同时部署、调整配置、改镜像标签或清理卷。不要先执行 `docker compose down`。
 - 备份和恢复脚本都在含 `.env` 与 `deploy/compose.yml` 的**部署目录**里运行。默认使用 `deploy/compose.yml`。原部署若指定了覆盖文件或项目名，须用 `COMPOSE_FILE` 和 `COMPOSE_PROJECT_NAME` 传入原值。按 §5 启动的部署需先核对当时记录的项目名，再执行 `export COMPOSE_PROJECT_NAME="${DEPLOY_PROJECT:?}"`，不要重新生成安装标识。清除会覆盖部署配置的无关环境变量。
-- 下文用 `deployment_dir` 表示部署目录，`backup_dir` 表示一份备份的完整目录名，`package_dir` 表示解开的同版本离线包。先将所需变量设为实际绝对路径。按 §5 从源码启动时，部署目录是原检出根目录，`DEPLOY_ROOT` 只用于存放数据和受管配置。备份目录应放在部署目录、平台数据目录和受管配置目录之外。父目录须已存在、仅授权人员可访问，并留足未压缩归档所需空间。
+- 下文用 `deployment_dir` 表示部署目录，`backup_dir` 表示一份备份的完整目录名，`package_dir` 表示解开的同版本离线包。先将所需变量设为实际绝对路径。按 §5 从源码启动时，部署目录是原检出根目录，`DEPLOY_ROOT` 只用于存放数据和受管配置。手工备份目录应放在部署目录、平台数据目录和受管配置目录之外。父目录须已存在、仅授权人员可访问，并留足未压缩归档所需空间。升级脚本自动创建的备份位置见 §10。
 
 ### 9.2 创建备份
 
@@ -444,3 +446,56 @@ docker inspect --format '{{.State.Health.Status}}' dsh-team-documentserver
 ```
 
 恢复后用原管理员账号核对账号、运行设置与审计，再由获授权的员工登录并显式启动实例，核对备份时的文件、Session 和 Office 打开情况。确认结果与备份时点相符后再开放访问。
+
+## 10. 升级与回滚
+
+**数据库迁移只前进。回滚必须恢复本次升级前的整系统备份，包括当时的数据库。** 只切换镜像标签会把新数据库交给旧程序。回滚会丢失备份时点之后的文件、Session、账号和配置变更。先确认可以承担这一损失，整个维护窗口内暂停业务访问。
+
+### 10.1 准备原部署和新包
+
+1. 按 §9.1 核实资源归属，安排独占停机窗口。保留原部署的 `COMPOSE_PROJECT_NAME` 和 `COMPOSE_FILE` 选择，确认覆盖文件也适用于新版本。保留原平台、用户和 Document Server 镜像及其标签，禁止同时构建、重新打标签或清理镜像。升级前让原服务保持运行，供脚本检查忙碌状态和镜像身份。
+2. 把新离线包解到部署目录之外，保持包内容不变。将 `new_package_dir` 设为新包根目录的绝对路径，`deployment_dir` 设为原部署目录的绝对路径。原目录必须已有普通文件 `deploy/compose.yml` 和 `.env`。确认部署目录可写，留足新镜像、旧镜像和未压缩备份的空间。另存原版本交付文件、授权字体和覆盖文件。
+3. **从阶段 2 首次升级**时，`deployment_dir` 就是当时启动服务的仓库检出根目录。旧 Compose 写死 `dsh-team-platform:local`，原配置可以没有 `PLATFORM_IMAGE`，原目录也可以没有升级脚本。不要先更新检出、替换 Compose、手工改镜像配置或单独导入新包。升级会改写检出中的交付文件，请预先保存本地改动。
+
+### 10.2 从新包升级
+
+先在**新包目录**执行普通升级。脚本校验并导入新包，然后在原部署目录调用新包的备份脚本。
+
+```sh
+cd "${new_package_dir:?}" && sh deploy/upgrade.sh "${deployment_dir:?}"
+```
+
+若报忙碌或无法确认，按 §9.2 排查。阶段 2 平台没有 `busy` 时，首次执行会报“忙碌状态未知（平台早于忙碌检查）”并非零退出。此时镜像已经导入，原服务未停止，部署文件也未替换。**只有人工确认无人工作、保存写回已结束并接受中断风险后**，才可执行以下命令。正常升级已成功时不要再执行。
+
+```sh
+cd "${new_package_dir:?}" && sh deploy/upgrade.sh --force "${deployment_dir:?}"
+```
+
+`--force` 只透传给备份脚本，越过忙碌拒绝，原因记入 `backup.json` 的 `interrupted`。它不能绕过镜像、文件或备份校验。
+
+备份结束时脚本先恢复并核对原服务，**此时仍不要开放访问**。随后按包内清单逐个替换 `deploy/`、`assets/fonts/`、`scripts/capacity.mjs`、`docs/` 和 `.env.example`，保留清单外文件。在原 `.env` 中更新或新增 `PLATFORM_IMAGE`、`PLATFORM_USER_IMAGE`，分别采用新包的 `dsh-team-platform:<sha12>`、`dsh-team-user:<sha12>`。启动后检查平台健康、平台与网络持有者的镜像、用户镜像设置、Document Server 镜像及两个目录的实际挂载。
+
+退出 0 且看到 `upgrade: complete` 后，记录输出中的完整备份路径。按 §9.5 检查服务和数据。员工下次显式启动时按 §2 的规则同步预装包，无须逐人重置配置。核对员工文件、Session 和 Office 后再开放访问。
+
+### 10.3 保留回滚依据并处理升级失败
+
+- 自动备份位于原部署目录下的 `backup-<UTC 时间戳>-<进程号>`。按 §9.3 保护整份明文备份，目录权限 0700。即使在仓库检出中也不要提交、清理或公开它。将备份路径和对应的新旧版本记在备份目录之外。
+- 若 `onlyoffice/documentserver:9.4.0` 在原机指向多平台索引，新包的 amd64 镜像可能与它同名但 ID 不同。升级脚本会保护旧镜像。若输出 `keep rollback reference with backup`，记录随后的完整 `dsh-team-rollback:documentserver-…` 标签，保留它及其所指镜像供这份备份回滚。阶段 2 的 `dsh-team-platform:local` 也必须继续指向原镜像。
+- 失败时立即停止后续操作。`backup not created` 表示该次没有生成备份，不能用提示中的路径回滚。`backup retained` 表示备份已保留，先核实它与本次操作对应。若另报保留了 Document Server 引用，保留该标签和错误记录，先查明原镜像及标签状态。
+- 升级不会自动回滚。备份后失败可能已经替换了部分文件或启动了新服务。保持停机窗口，核对原备份、实际镜像和部署中的 `deploy/rollback.sh`、`deploy/restore.sh` 是否完整。缺少脚本或版本无法确认时停止操作，交由维护人员核查，勿用再次升级覆盖故障现场。
+
+### 10.4 从部署目录回滚
+
+先暂停写入并确认无人工作。回滚不会检查忙碌状态，也不会另做当前备份。若须保留现状，先在确认可备份的情况下按 §9.2 另行备份。将 `backup_dir` 设为**本次升级前**那份可信备份的绝对路径，核对 §9.4 的恢复前提。
+
+旧镜像和标签应与备份记录一致。唯一例外是 §10.3 中由升级脚本保留的 Document Server 回滚引用。此时共享标签仍指向新镜像，旧镜像由配套引用保留，交给回滚脚本处理，切勿手工改标签。旧镜像缺失、标签意外变化或必要的回滚引用丢失时，先查明原因，不能用同名的其他镜像代替。
+
+在**原部署目录**执行。仅需一个备份目录参数，脚本内部会向 `restore.sh` 传入 `--confirm`，不会再提示确认。
+
+```sh
+cd "${deployment_dir:?}" && sh deploy/rollback.sh "${backup_dir:?}"
+```
+
+脚本先校验旧镜像，再按 §9.4 恢复整系统。需要 Document Server 回滚引用时，脚本临时用它启动旧镜像，恢复成功后换回原标签并释放该引用。核对运行版本后，脚本最后按备份清单再次逐文件换回 `deploy/` 和 `.env`。回到阶段 2 时，Compose 恢复写死的 `dsh-team-platform:local`。清单外文件不会自动删除，字体、文档和容量脚本也不在这份备份的恢复范围内。
+
+以退出 0 和 `rollback: restored` 为命令成功依据。按 §9.5 核实服务、账号、配置、文件及 Session 与升级前一致。若失败，保留备份和错误记录。恢复开始后即使服务已启动，配置也可能只换回了一部分。先核实失败步骤、可用脚本及镜像引用，排除原因后再按原备份完成回滚，核验通过前不要开放访问。
