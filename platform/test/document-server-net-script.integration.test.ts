@@ -58,10 +58,14 @@ const V6 = calls('ip6tables', [...MATCHES, '-p ipv6-icmp']);
 async function reportTimeout(
   stage: 'ready' | 'exit',
   elapsed: number,
-  pid?: number,
+  pid: number | undefined,
+  probe = groupSettlesAfterClose,
 ): Promise<never> {
   const phase = `${expect.getState().currentTestName ?? 'holder'}: holder ${stage} after ${String(elapsed)}ms`;
-  if (!(await groupSettlesAfterClose(pid))) throw new Error(phase + ': group unsettled');
+  const settled = await probe(pid).catch((cause: unknown) => {
+    throw new Error(phase + ': group settlement failed', { cause });
+  });
+  if (!settled) throw new Error(phase + ': group unsettled');
   throw new Error(phase + ': timeout');
 }
 
@@ -225,6 +229,29 @@ it.each(['ready', 'exit'] as const)(
     await expect(holder({ ipv6: false, ...stall })).rejects.toThrow(
       new RegExp(`attributes holder ${phase} timeout.*holder ${phase} after \\d+ms: timeout`),
     );
+  },
+  CASE_TIMEOUT_MS,
+);
+
+it.each(['ready', 'exit'] as const)(
+  'keeps holder %s attribution for each group observation',
+  async (stage) => {
+    const prefix = `keeps holder ${stage} attribution for each group observation: holder ${stage} after 731ms: `;
+    const denied = Object.assign(new Error('probe denied'), { code: 'EPERM' });
+    const observed = (probe: () => Promise<boolean>) =>
+      reportTimeout(stage, 731, undefined, probe).catch((error: unknown) => error);
+    const failure = await observed(() => Promise.reject(denied));
+    expect(failure).toHaveProperty('message', prefix + 'group settlement failed');
+    expect(failure).toHaveProperty('cause');
+    expect((failure as Error).cause).toBe(denied);
+    for (const [settled, reason] of [
+      [false, 'group unsettled'],
+      [true, 'timeout'],
+    ] as const) {
+      const result = await observed(() => Promise.resolve(settled));
+      expect(result).toHaveProperty('message', prefix + reason);
+      expect(result).not.toHaveProperty('cause');
+    }
   },
   CASE_TIMEOUT_MS,
 );
