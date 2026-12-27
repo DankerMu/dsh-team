@@ -1031,6 +1031,14 @@ echo "export const deadline = Date.now() + 5000;" >platform/test/bare-deadline.i
 expect_reject "eslint bare integration deadline" "Bare integration-test deadline" \
   lint_file platform/test/bare-deadline.integration.test.ts
 
+for suite in deploy-import-script document-server-net-script; do
+  file="platform/test/$suite.integration.test.ts"
+  for form in it 'it.each([1])'; do
+    echo "$form('implicit deadline', () => { expect(true).toBe(true); });" >>"$file"
+    expect_reject "eslint $suite $form budget" "explicit CASE_TIMEOUT_MS budget" lint_file "$file"
+  done
+done
+
 echo "export const session_v2 = 1;" >platform/src/renamed.ts
 expect_reject "eslint identifier suffix (session_v2)" "naming-convention" \
   lint_file platform/src/renamed.ts

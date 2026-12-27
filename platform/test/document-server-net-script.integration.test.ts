@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, expect, it } from 'vitest';
+import { groupSettlesAfterClose } from '../../scripts/trusted-docker-record.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../../deploy/document-server-net.sh', import.meta.url));
 // Logs each call with whether the marker already exists; STUB_FAIL fails one `<tool> <option>`,
@@ -23,8 +24,10 @@ if [ "$1" = -S ]; then
 fi
 exit 0
 `;
-// A case spawns the script and up to 21 stub shells: at most ~1 s each, measured at load ~6.
-const SETTLE_MS = 10_000;
+// #910: Darwin arm64, 14 cores. IPv6 failures exceeded 11 s in three six-worker runs.
+// Replaying each three times beside four busy workers (1-min load 10.08–41.44)
+// took at most 13,894 ms to exit without a marker. Allow ~1.8x for cold stub launches.
+const SETTLE_MS = 25_000;
 // Reaching the marker or an exit: the settle bound plus one injected STUB_DELAY.
 const READY_MS = SETTLE_MS + DELAY_MS;
 // Exiting once held, from the SIGTERM. Measured TERM-to-exit maxima (#741), this file alone on
@@ -52,9 +55,22 @@ const calls = (tool: string, matches: string[]) => [
 const V4 = calls('iptables', MATCHES);
 const V6 = calls('ip6tables', [...MATCHES, '-p ipv6-icmp']);
 
+async function reportTimeout(
+  stage: 'ready' | 'exit',
+  elapsed: number,
+  pid?: number,
+): Promise<never> {
+  const phase = `${expect.getState().currentTestName ?? 'holder'}: holder ${stage} after ${String(elapsed)}ms`;
+  if (!(await groupSettlesAfterClose(pid))) throw new Error(phase + ': group unsettled');
+  throw new Error(phase + ': timeout');
+}
+
 /** Runs the script against stubs; once the marker appears it sends SIGTERM, as `docker stop` does. */
 async function holder(options: {
   ipv6: boolean;
+  /** Force each timeout independently in the regression cases below. */
+  readyMs?: number;
+  stopSignal?: 'SIGSTOP';
   env?: Record<string, string>;
   /** Test-only: the exit bound actually used once held, kept out of the result. */
   exitBound?: (ms: number) => void;
@@ -93,16 +109,19 @@ async function holder(options: {
       await new Promise((resolve) => setTimeout(resolve, 20));
     return until;
   };
-  await settle(() => existsSync(ready), Date.now() + READY_MS);
+  let started = Date.now();
+  await settle(() => existsSync(ready), started + (options.readyMs ?? READY_MS));
   const held = running() && existsSync(ready);
   let timedOut: false | 'ready' | 'exit' = running() && !held ? 'ready' : false;
   if (held) {
     const termAt = Date.now();
-    child.kill('SIGTERM');
+    started = termAt;
+    child.kill(options.stopSignal ?? 'SIGTERM');
     const polledUntil = await settle(() => false, termAt + EXIT_MS);
     options.exitBound?.(polledUntil - termAt);
     if (running()) timedOut = 'exit';
   }
+  const elapsed = Date.now() - started;
   const [code, signal] = [child.exitCode, child.signalCode];
   try {
     if (child.pid !== undefined) process.kill(-child.pid, 'SIGKILL');
@@ -111,6 +130,7 @@ async function holder(options: {
   }
   // Bounded: an overdue script has just been SIGKILLed with its group.
   await exited;
+  if (timedOut) return await reportTimeout(timedOut, elapsed, child.pid);
   const lines = readFileSync(log, 'utf8').split('\n').filter(Boolean);
   return { held, timedOut, code, signal, marker: existsSync(ready), lines };
 }
@@ -191,6 +211,20 @@ it(
       marker: true,
       lines: [...V4, ...V6],
     });
+  },
+  CASE_TIMEOUT_MS,
+);
+
+it.each(['ready', 'exit'] as const)(
+  'attributes holder %s timeout after cleanup',
+  async (phase) => {
+    const stall =
+      phase === 'ready'
+        ? { readyMs: 250, env: { STUB_DELAY: 'iptables -A' } }
+        : { stopSignal: 'SIGSTOP' as const };
+    await expect(holder({ ipv6: false, ...stall })).rejects.toThrow(
+      new RegExp(`attributes holder ${phase} timeout.*holder ${phase} after \\d+ms: timeout`),
+    );
   },
   CASE_TIMEOUT_MS,
 );

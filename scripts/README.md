@@ -51,7 +51,7 @@ Gates indexed in the root `AGENTS.md` § Enforcement Index that prove less than 
 - Coverage gate: proves lines ran, not that assertions are meaningful — review checks test strength.
 - Test pairing: proves a test file exists, not that it was written first or tests the right behavior.
 - Contract snapshot: catches drift in routes that declare a schema, never routes without one.
-- Integration-test deadlines: the lint rejects only `const x = Date.now() + <literal>` in `*.integration.test.ts`; budget derivation is review-only.
+- Integration-test deadlines: lint rejects `const x = Date.now() + <literal>` in `*.integration.test.ts`. The import and Document Server network script suites also require `CASE_TIMEOUT_MS` as the third argument to `it` and `it.each` cases. Budget derivation is review-only.
   Unchecked forms: `constraints.yaml` `testing.integration_deadline_from_case_budget.blind_spots`.
 - Pre-commit hooks are local and skippable; CI and branch protection are the authoritative layer. Naming and commitlint have that CI layer over the PR range (`pnpm lint:pr`), never over history before the PR's base.
 - Claude Code write-time hooks are not installed: `.claude/` is untracked local tooling.

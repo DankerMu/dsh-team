@@ -12,9 +12,37 @@ import {
   imagesJson,
   pack,
   roots,
-  run,
+  packageCommand,
   sha256,
 } from './deploy-package-fixture.ts';
+import { offlineCommand } from './offline-command-fixture.ts';
+
+// #910: Darwin arm64, 14 cores, three six-worker script runs at 1-min load 3.20–5.31.
+// Cold temporary executables dominated: 8,328 ms in dash of 8,333 ms worst case.
+// Allow ~1.8x for execution and 5 s for setup, group shutdown and assertions.
+const IMPORT_MS = 15_000;
+const CASE_TIMEOUT_MS = IMPORT_MS + 5_000;
+
+async function run(
+  root: string,
+  args: string[],
+  idMap: Record<string, string> = {},
+  failLoad = '',
+  timeout = IMPORT_MS,
+) {
+  const { argv, env, collect } = packageCommand(root, args, idMap, failLoad);
+  const since = performance.now();
+  const observed = () =>
+    `${expect.getState().currentTestName ?? 'import'}: import execution after ${String(Math.round(performance.now() - since))}ms`;
+  const result = await offlineCommand(env)('/bin/dash', argv, { cwd: root, timeout }).catch(
+    (cause: unknown) => {
+      throw new Error(observed() + ': group settlement failed', { cause });
+    },
+  );
+  if (result.error || result.signal)
+    throw new Error(observed() + ': ' + (result.error?.message ?? String(result.signal)));
+  return collect(result);
+}
 
 const USAGE = 'usage: deploy/import.sh [--verify-only] <package-dir>\n';
 const LOADS = ROLES.map((role) => `load --input images/${role}.tar`);
@@ -77,22 +105,27 @@ const UNREADABLE = (
 
 it.each(['manifest', 'config'])(
   'loads the three archives in order and accepts image IDs equal to the recorded %s digests',
-  (field) => {
+  async (field) => {
     const { root, dir } = pack();
 
-    const result = run(root, [dir], ids(field));
+    const result = await run(root, [dir], ids(field));
 
     expect(result).toEqual({ status: 0, stderr: '', calls: CALLS });
   },
+  CASE_TIMEOUT_MS,
 );
 
-it('verifies a sound package without calling docker under --verify-only', () => {
-  const { root, dir } = pack();
+it(
+  'verifies a sound package without calling docker under --verify-only',
+  async () => {
+    const { root, dir } = pack();
 
-  const result = run(root, ['--verify-only', dir]);
+    const result = await run(root, ['--verify-only', dir]);
 
-  expect(result).toEqual({ status: 0, stderr: '', calls: [] });
-});
+    expect(result).toEqual({ status: 0, stderr: '', calls: [] });
+  },
+  CASE_TIMEOUT_MS,
+);
 
 it.each<Row>([
   ['a changed archive byte', userByte, 'digest mismatch: images/user.tar'],
@@ -123,14 +156,18 @@ it.each<Row>([
   ['an uppercase <sha12>', upperSha12, LAYOUT],
   ['a non-hex digest', nonHex, LAYOUT],
   ['two <sha12>', otherSha12, 'images.json: platform and user tags differ'],
-])('rejects %s before any docker call', (_case, mutate, reason) => {
-  const { root, dir } = pack();
-  mutate(dir);
+])(
+  'rejects %s before any docker call',
+  async (_case, mutate, reason) => {
+    const { root, dir } = pack();
+    mutate(dir);
 
-  const result = run(root, [dir], ids('config'));
+    const result = await run(root, [dir], ids('config'));
 
-  expect(result).toEqual({ status: 1, stderr: `import: ${reason}\n`, calls: [] });
-});
+    expect(result).toEqual({ status: 1, stderr: `import: ${reason}\n`, calls: [] });
+  },
+  CASE_TIMEOUT_MS,
+);
 
 const THIRD = { ...ids('config'), [TAGS.user]: digest('user', 'other') };
 const NO_DS = Object.fromEntries(Object.entries(ids('config')).slice(0, 2));
@@ -138,13 +175,21 @@ it.each<[string, Record<string, string>, string, string, number]>([
   ['a failed load', ids('config'), 'images/user.tar', 'docker load failed: images/user.tar', 2],
   ['a third image ID', THIRD, '', `unexpected image ID for ${TAGS.user}`, 5],
   ['a failed inspect', NO_DS, '', `cannot inspect ${TAGS.documentserver}`, 6],
-])('fails on %s after loading', (_case, idMap, failLoad, reason, made) => {
-  const { root, dir } = pack();
+])(
+  'fails on %s after loading',
+  async (_case, idMap, failLoad, reason, made) => {
+    const { root, dir } = pack();
 
-  const result = run(root, [dir], idMap, failLoad);
+    const result = await run(root, [dir], idMap, failLoad);
 
-  expect(result).toEqual({ status: 1, stderr: `import: ${reason}\n`, calls: CALLS.slice(0, made) });
-});
+    expect(result).toEqual({
+      status: 1,
+      stderr: `import: ${reason}\n`,
+      calls: CALLS.slice(0, made),
+    });
+  },
+  CASE_TIMEOUT_MS,
+);
 
 it.each<[string, (dir: string) => string[]]>([
   ['no package directory', () => []],
@@ -153,10 +198,26 @@ it.each<[string, (dir: string) => string[]]>([
   ['--verify-only alone', () => ['--verify-only']],
   ['an unknown option', (d) => ['--bogus', d]],
   ['a directory named like an option', () => ['-package']],
-])('prints the usage and exits 2 on %s', (_case, args) => {
-  const { root, dir } = pack();
+])(
+  'prints the usage and exits 2 on %s',
+  async (_case, args) => {
+    const { root, dir } = pack();
 
-  const result = run(root, args(dir), ids('config'));
+    const result = await run(root, args(dir), ids('config'));
 
-  expect(result).toEqual({ status: 2, stderr: USAGE, calls: [] });
-});
+    expect(result).toEqual({ status: 2, stderr: USAGE, calls: [] });
+  },
+  CASE_TIMEOUT_MS,
+);
+
+it(
+  'attributes import timeout after retiring the stalled group',
+  async () => {
+    const { root, dir } = pack();
+    writeFileSync(join(root, 'bin', 'docker'), '#!/bin/sh\n/bin/sleep 2\n');
+    await expect(run(root, [dir], ids('config'), '', 250)).rejects.toThrow(
+      /attributes import timeout.*import execution after \d+ms: offline process timeout/,
+    );
+  },
+  CASE_TIMEOUT_MS,
+);

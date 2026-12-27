@@ -111,10 +111,10 @@ testing:
     enforced_by: "scripts/check-test-pairing.sh"
   integration_deadline_from_case_budget:
     value: true
-    description: "Integration-test waits derive their deadline from the case budget or a named constant tied to the case timeout, never a bare Date.now() + literal (#321, #324, #628, #630)"
+    description: "Integration-test waits derive their deadline from the case budget or a named constant tied to the case timeout, never a bare Date.now() + literal (#321, #324, #628, #630). Import and Document Server network script tests also require explicit CASE_TIMEOUT_MS (#910)"
     severity: "block"
-    enforced_by: "eslint.config.mjs no-restricted-syntax on platform/test/**/*.integration.test.ts (variable initializer form only)"
-    blind_spots: "Named constants, 5 * 1000, reversed or nested arithmetic; assignments, arguments, defaults, properties, returns; fixed waits without Date.now() (setTimeout, spawn timeout); *-fixture.ts, *.docker.test.ts and .mjs helpers"
+    enforced_by: "eslint.config.mjs no-restricted-syntax on platform/test/**/*.integration.test.ts (variable initializer form, plus direct it and it.each cases in deploy-import-script and document-server-net-script)"
+    blind_spots: "Aliased test calls and numeric budget values; named constants, 5 * 1000, reversed or nested arithmetic; assignments, arguments, defaults, properties, returns; fixed waits without Date.now() (setTimeout, spawn timeout); *-fixture.ts, *.docker.test.ts and .mjs helpers"
   forbid_mock_of_system_under_test:
     value: true
     description: "Mock dependencies, never the system under test"

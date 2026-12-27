@@ -12,6 +12,14 @@ const maxComplexity = constraintNumber('size_limits', 'max_complexity');
 const maxFunctionLines = constraintNumber('size_limits', 'max_function_lines');
 const [snakeSuffix, pascalSuffix] = forbiddenSuffixPatterns();
 
+// Preserve the general deadline rule in the two more specific deployment tests too.
+const bareDeadline = {
+  selector:
+    "VariableDeclarator > BinaryExpression[operator='+'][left.callee.object.name='Date'][left.callee.property.name='now'][right.type='Literal']",
+  message:
+    'Bare integration-test deadline: derive it from the case budget (dev-watch caseEnd - CLEANUP_MS, custody CASE_MS - RESERVE_MS); otherwise use a named constant commented with its relation to the case timeout (#630).',
+};
+
 export default tseslint.config(
   includeIgnoreFile(fileURLToPath(new URL('.gitignore', import.meta.url))),
   {
@@ -73,17 +81,19 @@ export default tseslint.config(
     rules: { 'max-lines-per-function': 'off' },
   },
   {
-    // A fixed deadline that ignores its case timeout let vitest kill load-slowed cases without
-    // attribution (#321, #324, #628, #630).
     files: ['platform/test/**/*.integration.test.ts'],
+    rules: { 'no-restricted-syntax': ['error', bareDeadline] },
+  },
+  {
+    files: ['platform/test/{deploy-import-script,document-server-net-script}.integration.test.ts'],
     rules: {
       'no-restricted-syntax': [
         'error',
+        bareDeadline,
         {
           selector:
-            "VariableDeclarator > BinaryExpression[operator='+'][left.callee.object.name='Date'][left.callee.property.name='now'][right.type='Literal']",
-          message:
-            'Bare integration-test deadline: derive it from the case budget (dev-watch caseEnd - CLEANUP_MS, custody CASE_MS - RESERVE_MS); otherwise use a named constant commented with its relation to the case timeout (#630).',
+            "CallExpression:matches([callee.name='it'],[callee.callee.object.name='it'][callee.callee.property.name='each']):not([arguments.2.name='CASE_TIMEOUT_MS'])",
+          message: 'Deployment script test needs an explicit CASE_TIMEOUT_MS budget (#910).',
         },
       ],
     },
