@@ -1,3 +1,5 @@
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type * as FsPromises from 'node:fs/promises';
 import { createConnection } from 'node:net';
@@ -120,12 +122,89 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   };
 });
 
-function fakeChrome(script: string): { bin: string; work: string } {
+function fakeChrome(script: string, ownerPid = process.pid): { bin: string; work: string } {
   const work = mkdtempSync(join(tmpdir(), 'dsh-team-chrome-start-'));
   const bin = join(work, 'chrome');
-  writeFileSync(bin, `#!/usr/bin/env node\n${script}\n`, { mode: 0o755 });
+  // The worker can die before the executable even starts. Never adopt its reaper,
+  // and keep the normal failure path responsible for stop while the worker lives.
+  const watch = `
+function checkOwner() {
+  if (process.ppid !== ${String(ownerPid)}) process.exit(0);
+}
+checkOwner();
+setInterval(checkOwner, 100).unref();
+`;
+  writeFileSync(bin, `#!/usr/bin/env node\n${watch}\n${script}\n`, { mode: 0o755 });
   return { bin, work };
 }
+
+// Give the owner and its fake separate processes, so the test runner can observe both
+// exits without losing its own cleanup. The fake inherits the owner's stdout pipe:
+// close waits for the last writer, even when the orphan has a non-reaping PID 1.
+const OWNER = `
+const { spawn } = require('node:child_process');
+const bin = require('node:fs').readFileSync(0, 'utf8');
+const child = spawn(process.execPath, ['--require', bin + '.cjs', bin], {
+  stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
+});
+child.once('message', () => process.exit(0));
+child.once('exit', () => process.exit(1));
+`;
+
+// The fallback expires well before the case timeout and makes a surviving fake a failure,
+// never a successful exit. A synchronous marker survives the fake's immediate process.exit.
+const OWNER_CASE_MS = 12_000;
+const FALLBACK_MS = 3_000;
+const PRELOAD = `
+const mark = (s) => require('node:fs').writeSync(1, s + '\\n');
+const owner = process.ppid;
+process.on('exit', code => mark((owner === process.ppid ? 'still owned:' : 'exit:') + code));
+setTimeout(() => process.exit(42), ${String(FALLBACK_MS)}).unref();
+if (process.env.LOSE_EARLY === 'yes') {
+  process.send('loaded');
+  const wait = new Int32Array(new SharedArrayBuffer(4));
+  const end = Date.now() + ${String(FALLBACK_MS)};
+  while (process.ppid === owner && Date.now() < end) Atomics.wait(wait, 0, 0, 5);
+  if (process.ppid === owner) process.exit(43);
+  mark('reparented');
+}
+`;
+
+it.each([
+  ['before initialization', 'yes', 'reparented\nexit:0\n'],
+  ['while running', 'no', 'running\nexit:0\n'],
+])(
+  'retires the fake Chrome when its owner disappears %s',
+  async (_when, early, expected) => {
+    const owner = spawn(process.execPath, ['-e', OWNER], {
+      env: { LOSE_EARLY: early },
+      timeout: OWNER_CASE_MS - 2 * FALLBACK_MS,
+    });
+    const closed = once(owner, 'close');
+    const output: string[] = [];
+    owner.stdout.setEncoding('utf8').on('data', (part: string) => output.push(part));
+    let directory: string | undefined;
+    try {
+      const { bin, work } = fakeChrome(
+        `
+require('node:fs').writeSync(1, 'running\\n');
+if (process.env.LOSE_EARLY === 'no') process.send('running');
+setInterval(() => {}, 1000);
+`,
+        owner.pid,
+      );
+      directory = work;
+      writeFileSync(bin + '.cjs', PRELOAD);
+      owner.stdin.end(bin);
+      expect(await closed).toEqual([0, null]);
+      expect(output.join('')).toBe(expected);
+    } finally {
+      if (owner.exitCode === null && owner.signalCode === null) owner.kill();
+      if (directory !== undefined) rmSync(directory, { recursive: true, force: true });
+    }
+  },
+  OWNER_CASE_MS,
+);
 
 async function assertGone(pid: number, port: number): Promise<void> {
   if (!Number.isInteger(pid) || pid <= 0) throw new Error('expected child pid');
