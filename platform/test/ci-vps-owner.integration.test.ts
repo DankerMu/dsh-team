@@ -284,7 +284,11 @@ it.each([
     expect(result.approval).toMatchObject({ agents: bound });
     // The worker imports the selection grammar and the absence check from the trusted archive.
     expect(result.archive).toEqual(
-      expect.arrayContaining(['scripts/model-agents.mjs', 'scripts/docker-absence.mjs']),
+      expect.arrayContaining([
+        'scripts/model-agents.mjs',
+        'scripts/docker-absence.mjs',
+        'scripts/docker-journal.mjs',
+      ]),
     );
   },
   OWNER_CASE_TIMEOUT,

@@ -129,11 +129,12 @@ function remoteDocker() {
     return container ? out(`${container.detail}\n`) : fail('Error: No such object');
   }
   // Docker names an untagged image's absence as <name>:latest.
-  const absent = args[0] === 'image' && !args[2].includes(':') ? `${args[2]}:latest` : args[2];
+  const name = args.at(-1);
+  const absent = args[0] === 'image' && !name.includes(':') ? `${name}:latest` : name;
   if (args[1] === 'inspect')
-    return view.present.includes(args[2])
+    return view.present.includes(name)
       ? out('[{}]\n')
-      : fail(view.inspectErrors?.[args[2]] ?? `Error: No such ${args[0]}: ${absent}`);
+      : fail(view.inspectErrors?.[name] ?? `Error: No such ${args[0]}: ${absent}`);
   return fail(`fake docker: unexpected ${args.join(' ')}`, 97);
 }
 
@@ -150,14 +151,22 @@ function docker() {
   return documentServer ? documentServerDocker() : localDocker();
 }
 
+function registration(target, runId) {
+  const ownership = { 'dsh-team.test-run': runId };
+  return JSON.stringify({ runId, target: { ownership, ...target } }) + '\n';
+}
+
 function custody() {
   const [operation, identity] = args.slice(2);
   if (operation === 'start') {
     const invocation = randomUUID();
     const directory = join(homedir(), '.local/share/dsh-team/docker-verification', invocation);
     mkdirSync(directory, { recursive: true });
-    const journal = scenario.targets.map((target) => JSON.stringify({ runId: 'r', target }));
-    writeFileSync(join(directory, 'resources.jsonl'), journal.map((l) => `${l}\n`).join(''));
+    const raw = join(state, 'custody.jsonl');
+    const journal = join(directory, 'resources.jsonl');
+    if (existsSync(join(state, 'journal-directory'))) mkdirSync(journal);
+    else if (existsSync(raw)) copyFileSync(raw, journal);
+    else writeFileSync(journal, scenario.targets.map((t) => registration(t, invocation)).join(''));
     save('custody-start-env.json', {
       names: Object.keys(process.env).sort(),
       images: process.env.DSH_TEAM_VERIFICATION_IMAGES,
@@ -235,7 +244,7 @@ function pnpm() {
   const journal = process.env.DSH_TEAM_CI_RESOURCE_JOURNAL;
   if (JOURNALS[step] && journal)
     for (const target of scenario[JOURNALS[step]] ?? [])
-      appendFileSync(journal, `${JSON.stringify({ runId: 'd', target })}\n`);
+      appendFileSync(journal, registration(target, randomUUID()));
   save(`pnpm-${step.replace(':', '-')}-env.json`, Object.keys(process.env).sort());
   if (step === 'test:offline') offlineStep();
   out(scenario.output?.[step] ?? `${step} done\n`);

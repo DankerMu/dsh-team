@@ -55,6 +55,7 @@ const UPLOADS = [
   'lane.json',
   'vps-lane-remote.mjs',
   'docker-absence.mjs',
+  'docker-journal.mjs',
   'docker-proxy-environment.mjs',
   'trusted-docker-output.mjs',
 ];

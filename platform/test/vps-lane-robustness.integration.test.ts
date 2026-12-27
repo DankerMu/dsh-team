@@ -3,6 +3,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { expect, it } from 'vitest';
+import { readCleanupJournal } from './docker-cleanup.ts';
 import { ROLES } from '../../scripts/vps-lane-build.mjs';
 import { diskRefusal, scpAttempt, stepReason } from '../../scripts/vps-lane-record.mjs';
 import { ownedLeftovers } from '../../scripts/vps-lane-remote.mjs';
@@ -35,6 +36,123 @@ const df = (size: number, free: number, ...staging: string[]) =>
     '',
   ].join('\n');
 
+const runId = '11111111-2222-4333-8444-555555555555';
+const ownership = { 'dsh-team.test-run': runId };
+const target = { kind: 'network', name: 'dsh-team-sample', ownership };
+const row = (value: unknown) => JSON.stringify(value);
+const sibling = { ...target, name: 'dsh-team-valid' };
+const valid = row({ runId, target: sibling, extra: '字' });
+const limit = valid + ' '.repeat(1_048_576 - Buffer.byteLength(valid));
+
+it.each([
+  ['missing target', [row({ runId })]],
+  ['missing kind', [row({ runId, target: { name: target.name, ownership } })]],
+  ['missing name', [row({ runId, target: { kind: target.kind, ownership } })]],
+  ['missing ownership', [row({ runId, target: { kind: target.kind, name: target.name } })]],
+  [
+    'bad run or ownership',
+    [
+      row({ runId: 'd', target }),
+      row({ target }),
+      row({ runId, target: { ...target, ownership: {} } }),
+      row({ runId, target: { ...target, ownership: { external: 'ignored' } } }),
+      row({ runId, target: { ...target, ownership: { 'dsh-team.test-run': 'x'.repeat(81) } } }),
+    ],
+  ],
+  [
+    'bad kind or name',
+    [
+      ...['rm', 'secret', null].map((kind) => row({ runId, target: { ...target, kind } })),
+      ...['other', '--help', 'dsh-team-', 12].map((name) =>
+        row({ runId, target: { ...target, name } }),
+      ),
+    ],
+  ],
+  ['invalid entry or JSON', ['null', '{', row({ runId, target: null })]],
+] as const)(
+  'fence rejects %s without inspecting invalid rows or dropping valid siblings',
+  async (_reason, bad) => {
+    const lane = await fixture();
+    const file = join(lane.state, 'custody.jsonl');
+    for (const line of bad) {
+      await writeFile(file, line);
+      expect(() => readCleanupJournal(file)).toThrow();
+    }
+    await writeFile(
+      file,
+      [
+        row({ runId, target: { ...target, kind: 'container', name: 'dsh-team-case-1' } }),
+        ...bad,
+        valid,
+        valid,
+        row({ runId, target: { ...target, kind: 'image', name: 'dsh-team-untagged' } }),
+        row({ runId, target: { ...target, kind: 'volume', name: 'dsh-team-volume-1' } }),
+      ].join('\n'),
+    );
+    const result = await run(lane, 'mixed');
+    const record = summary(lane, 'mixed');
+    expect(result.status).toBe(1);
+    expect(record.failed).toEqual(['fence-registered-targets']);
+    const after: unknown = JSON.parse(
+      readFileSync(join(lane.runDir('mixed'), 'host-after.json'), 'utf8'),
+    );
+    const journal = join(
+      lane.remote,
+      '.local/share/dsh-team/docker-verification',
+      String(record.custody?.invocation),
+      'resources.jsonl',
+    );
+    expect(after).toMatchObject({
+      registeredTargets: 4,
+      registeredPresent: [['journal', journal, 'malformed']],
+    });
+    expect(
+      dockerCalls(lane).filter((args) => args[1] === 'inspect' && !isLocalImageCall(args)),
+    ).toEqual([
+      ['container', 'inspect', '--', 'dsh-team-case-1'],
+      ['network', 'inspect', '--', 'dsh-team-valid'],
+      ['image', 'inspect', '--', 'dsh-team-untagged:latest'],
+      ['volume', 'inspect', '--', 'dsh-team-volume-1'],
+    ]);
+    expectNoRemoteMutation(lane);
+  },
+  CASE_MS,
+);
+
+it.each(['at-limit', 'overflow', 'directory'])(
+  'fence and cleanup require regular journals of at most 1 MiB (%s)',
+  async (variant) => {
+    const refused = variant !== 'at-limit';
+    const lane = await fixture();
+    await lane.scenario((s) => {
+      s.deployTargets = [];
+    });
+    const file = join(lane.state, 'custody.jsonl');
+    if (variant === 'directory') {
+      await mkdir(join(lane.state, 'journal-directory'));
+      expect(() => readCleanupJournal(lane.state)).toThrow();
+    } else {
+      await writeFile(file, limit + (refused ? ' ' : ''));
+      if (refused) expect(() => readCleanupJournal(file)).toThrow('Cleanup journal exceeds bound');
+      else expect(readCleanupJournal(file)).toEqual([{ runId, target: sibling }]);
+    }
+    const result = await run(lane, 'bound');
+    expect(result.status).toBe(refused ? 1 : 0);
+    expect(summary(lane, 'bound').failed).toEqual(refused ? ['fence-registered-targets'] : []);
+    const after: unknown = JSON.parse(
+      readFileSync(join(lane.runDir('bound'), 'host-after.json'), 'utf8'),
+    );
+    expect(after).toMatchObject({
+      registeredTargets: refused ? 0 : 1,
+      registeredPresent: refused ? [['journal', expect.any(String), 'malformed']] : [],
+    });
+    expect(
+      dockerCalls(lane).filter((args) => args[0] === 'network' && args[1] === 'inspect'),
+    ).toEqual(refused ? [] : [['network', 'inspect', '--', sibling.name]]);
+  },
+  CASE_MS,
+);
+
 it(
   'fence keeps an inspect error with its stderr tail, an unknown kind, and finds an untagged image absent',
   async () => {
@@ -56,8 +174,8 @@ it(
 
     expect(result.status).toBe(1);
     expect(after.registeredPresent).toEqual([
+      ['journal', expect.stringMatching(/resources\.jsonl$/), 'malformed'],
       ['container', 'dsh-team-case-1', 'inspect-error', 'y'.repeat(200)],
-      ['secret', 'dsh-team-secret-1', 'inspect-error', 'Error: No such secret: dsh-team-secret-1'],
     ]);
   },
   CASE_MS,

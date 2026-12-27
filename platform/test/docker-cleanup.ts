@@ -1,9 +1,10 @@
 import { deepStrictEqual } from 'node:assert';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { appendFileSync, readFileSync, statSync } from 'node:fs';
+import { appendFileSync } from 'node:fs';
 import { platform } from 'node:os';
 import { posix } from 'node:path';
+import { readResourceJournal } from '../../scripts/docker-journal.mjs';
 import { canonicalImageReference, isAbsentResource } from './docker-command.ts';
 import type { AsyncDockerCommand, DockerCommand, DockerCommandResult } from './docker-command.ts';
 
@@ -447,36 +448,6 @@ export function registerCleanupTarget(
   targets.push(target);
 }
 
-function cleanupOwnership(value: unknown): Record<string, string> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value))
-    throw new Error('Missing cleanup ownership');
-  const labels: Record<string, string> = {};
-  for (const [key, label] of Object.entries(value)) {
-    if (
-      !/^dsh-team\.[a-z-]+$/.test(key) ||
-      typeof label !== 'string' ||
-      !/^[a-zA-Z0-9-]{1,80}$/.test(label)
-    )
-      throw new Error('Invalid cleanup ownership');
-    labels[key] = label;
-  }
-  if (Object.keys(labels).length === 0) throw new Error('Empty cleanup ownership');
-  return labels;
-}
-
-function cleanupTarget(value: unknown): CleanupTarget {
-  if (typeof value !== 'object' || value === null || Array.isArray(value))
-    throw new Error('Invalid cleanup target');
-  if (!('kind' in value) || !('name' in value) || !('ownership' in value))
-    throw new Error('Incomplete cleanup target');
-  const { kind, name, ownership } = value;
-  if (kind !== 'container' && kind !== 'network' && kind !== 'volume' && kind !== 'image')
-    throw new Error('Invalid cleanup resource kind');
-  if (typeof name !== 'string' || !/^dsh-team-[a-zA-Z0-9_.:-]+$/.test(name))
-    throw new Error('Invalid cleanup resource name');
-  return { kind, name, ownership: cleanupOwnership(ownership) };
-}
-
 export interface CleanupJournalEntry {
   readonly runId: string;
   readonly target: CleanupTarget;
@@ -484,23 +455,7 @@ export interface CleanupJournalEntry {
 
 /** A journal grants only exact registered label/name authority, never prefix-wide deletion. */
 export function readCleanupJournal(path: string): CleanupJournalEntry[] {
-  if (statSync(path).size > 1_048_576) throw new Error('Cleanup journal exceeds bound');
-  return readFileSync(path, 'utf8')
-    .split('\n')
-    .filter(Boolean)
-    .map((line) => {
-      const entry: unknown = JSON.parse(line);
-      if (
-        typeof entry !== 'object' ||
-        entry === null ||
-        !('runId' in entry) ||
-        !('target' in entry)
-      )
-        throw new Error('Invalid cleanup journal entry');
-      if (typeof entry.runId !== 'string' || !/^[a-f0-9-]{36}$/.test(entry.runId))
-        throw new Error('Invalid cleanup invocation');
-      return { runId: entry.runId, target: cleanupTarget(entry.target) };
-    });
+  return readResourceJournal(path);
 }
 
 export function registeredPlatform(target: CleanupTarget, runId: string) {

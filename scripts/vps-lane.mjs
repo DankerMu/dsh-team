@@ -77,6 +77,7 @@ const TOOLCHAIN = '.local/share/dsh-team/toolchain';
 const HELPERS = [
   'vps-lane-remote.mjs',
   'docker-absence.mjs',
+  'docker-journal.mjs',
   'docker-proxy-environment.mjs',
   'trusted-docker-output.mjs',
 ];
