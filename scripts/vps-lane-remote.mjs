@@ -296,11 +296,14 @@ async function prepare(root, head) {
 function registeredTargets(journals) {
   const targets = new Map();
   const present = [];
-  for (const { path, required } of journals) {
+  for (const { path, required, offline = false } of journals) {
     let malformed = false;
     try {
-      const entries = readResourceJournal(path, () => {
-        malformed = true;
+      const entries = readResourceJournal(path, {
+        offline,
+        onMalformed() {
+          malformed = true;
+        },
       });
       for (const {
         target: { kind, name },
@@ -608,7 +611,9 @@ const OPERATIONS = {
     ]);
   },
   'fence-offline': (root) =>
-    fence(root, [{ path: join(root, 'test-offline-resources.jsonl'), required: true }]),
+    fence(root, [
+      { path: join(root, 'test-offline-resources.jsonl'), required: true, offline: true },
+    ]),
   'custody-status': (root, [id]) => custody(root, 'status', invocation(id)),
   'custody-logs': (root, [id]) => custody(root, 'logs', invocation(id)),
   steps: (root, [sha, ...names]) => head(sha) && steps(root, known(names)),

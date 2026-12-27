@@ -26,3 +26,7 @@ Do not change resource deletion, Docker absence rules, unrelated host checks, or
 
 Check the complete path from uploaded files to registeredPresent and the pass decision.
 Confirm all valid callers work without extra dependencies and failure cases never dispatch invalid entries.
+
+## Offline writer compatibility
+
+Only the offline observation accepts the existing sole Compose project label for the three fixed deployment containers and the matching default network of a dsh-team-offline project with eight lowercase hex digits. This is an explicit context of the shared grammar, never cleanup authority. Ordinary journals and cleanup keep rejecting this label.

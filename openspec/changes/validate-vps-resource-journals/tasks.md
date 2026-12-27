@@ -6,3 +6,5 @@
 - [ ] Run pnpm test:integration, pnpm duplicate-code, pnpm dead-code, pnpm lint:deps and pnpm check. After review run pnpm lane:vps and pnpm lane:vps:post on the exact head.
 
 Selected: script entry and auth (read-only argv, no signals or deletion), file IO/schema/limits (shared grammar and byte bound), errors and ordering (mixed rows, multiple journals), compatibility (reader contract), packaging and documentation (standalone imports, evidence and README). Tests above map to each. Project setup not selected: no new tools or configuration.
+
+- [ ] Exercise exact offline installer ownership with positive and negative fence tests and strict-reader rejection.

@@ -3,6 +3,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { expect, it } from 'vitest';
+import { offline, useOfflineLanes } from './vps-lane-offline-fixture.ts';
 import { readCleanupJournal } from './docker-cleanup.ts';
 import { ROLES } from '../../scripts/vps-lane-build.mjs';
 import { diskRefusal, scpAttempt, stepReason } from '../../scripts/vps-lane-record.mjs';
@@ -14,6 +15,7 @@ import {
   interrupt,
   isLocalImageCall,
   ownImages,
+  passed,
   pnpmCalls,
   run,
   sshCommands,
@@ -149,6 +151,74 @@ it.each(['at-limit', 'overflow', 'directory'])(
     expect(
       dockerCalls(lane).filter((args) => args[0] === 'network' && args[1] === 'inspect'),
     ).toEqual(refused ? [] : [['network', 'inspect', '--', sibling.name]]);
+  },
+  CASE_MS,
+);
+
+const offlineLane = useOfflineLanes();
+const project = 'dsh-team-offline-0123abcd';
+const compose = { 'com.docker.compose.project': project };
+const platform = { kind: 'container', name: 'dsh-team-platform', ownership: compose };
+const network = { kind: 'network', name: project + '_default', ownership: compose };
+const composeTargets = [
+  platform,
+  { ...platform, name: 'dsh-team-documentserver' },
+  { ...platform, name: 'dsh-team-documentserver-net' },
+  network,
+];
+const wrongCompose = [
+  { ...platform, ownership: { 'com.docker.compose.project': project.toUpperCase() } },
+  { ...platform, ownership: { 'com.docker.compose.project': project + 'a' } },
+  { ...platform, ownership: { 'com.docker.compose.project': 'dsh-team-offline-0123ABCd' } },
+  { ...platform, ownership: { 'com.docker.compose.project': 123 } },
+  { ...platform, ownership: { 'com.docker.compose.service': project } },
+  { ...platform, ownership: { ...compose, ...ownership } },
+  { ...platform, name: 'dsh-team-other' },
+  { ...network, name: 'dsh-team-offline-1234abcd_default' },
+  { ...network, kind: 'container' },
+  { ...platform, kind: 'volume' },
+  { ...platform, kind: 'image' },
+];
+
+it.each(['offline', 'invalid', 'ordinary'])(
+  'the offline Compose exception is restricted to installer registrations (%s)',
+  async (variant) => {
+    const lane = await offlineLane();
+    const file = join(lane.state, 'custody.jsonl');
+    for (const entry of composeTargets) {
+      await writeFile(file, row({ runId, target: entry }));
+      expect(() => readCleanupJournal(file)).toThrow('Invalid cleanup ownership');
+    }
+    const images = ['platform', 'user'].map((role) => ({
+      kind: 'image',
+      name: 'dsh-team-' + role + ':0123456789ab',
+      ownership: { 'dsh-team.source-sha': 'a'.repeat(40) },
+    }));
+    const ordinary = variant === 'ordinary';
+    const validOffline = variant === 'offline';
+    await lane.scenario((s) => {
+      s.offlineTargets = [...images, ...(validOffline ? composeTargets : wrongCompose)];
+      s.deployTargets = composeTargets;
+      if (ordinary) s.statuses = [passed(lane.sha)];
+    });
+    await writeFile(file, composeTargets.map((target) => row({ runId, target })).join('\n'));
+    const result = ordinary ? await run(lane, 'project') : await offline(lane, 'project', '-');
+    expect(result.status).toBe(validOffline ? 0 : 1);
+    const record = summary(lane, 'project');
+    expect(record.failed).toEqual(validOffline ? [] : ['fence-registered-targets']);
+    const after: unknown = JSON.parse(
+      readFileSync(join(lane.runDir('project'), 'host-after.json'), 'utf8'),
+    );
+    const bad = ['journal', expect.any(String), 'malformed'];
+    expect(after).toMatchObject({
+      registeredPresent: ordinary ? [bad, bad] : validOffline ? [] : [bad],
+    });
+    const calls = dockerCalls(lane).filter(
+      (args) => args[1] === 'inspect' && !isLocalImageCall(args),
+    );
+    const observed = ordinary ? [] : validOffline ? [...images, ...composeTargets] : images;
+    expect(calls).toEqual(observed.map(({ kind, name }) => [kind, 'inspect', '--', name]));
+    expectNoRemoteMutation(lane);
   },
   CASE_MS,
 );

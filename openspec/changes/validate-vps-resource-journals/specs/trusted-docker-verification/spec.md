@@ -19,3 +19,9 @@ The VPS fence SHALL validate registered targets with the same bounded grammar as
 
 - **WHEN** a valid resource appears more than once in the supplied journals
 - **THEN** one scoped inspection is made for that kind and name, preserving canonical image references and exact absent-resource rules
+
+#### Scenario: Offline Compose observation
+
+- **WHEN** the offline installer registers the three fixed containers and matching project default network by their sole Compose project label
+- **THEN** offline observation inspects those targets while rejecting malformed projects, label sets and mismatched targets
+- **AND** the cleanup and ordinary fence readers do not accept this offline-only ownership form
