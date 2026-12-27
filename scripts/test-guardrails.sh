@@ -1328,6 +1328,10 @@ expect_reject "secret scan (staged token)" "leaks found" \
   gitleaks git --pre-commit --staged --redact --no-banner
 
 # ── 9. Residue ───────────────────────────────────────────────────────────────
+# Include every generated fake Chrome path in the residue oracle below, even
+# if Vitest loses its worker before a browser receipt can be written (#778).
+expect_accept "fake Chrome retires after owner loss" env TMPDIR="$tmp" \
+  pnpm test:integration platform/test/chrome-start.integration.test.ts
 strays="$(fixture_strays)"
 if [ -n "$strays" ]; then
   echo "FAIL  processes outlived the run:"
