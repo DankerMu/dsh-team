@@ -269,6 +269,7 @@ async function prepare() {
     'platform/test/child-input.ts',
     'platform/test/docker-command.ts',
     'scripts/docker-absence.mjs',
+    'scripts/docker-journal.mjs',
     'scripts/probe-browser-runtime.mjs',
     'scripts/byte-listener.mjs',
     'scripts/probe-browser-native.mjs',

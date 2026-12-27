@@ -175,6 +175,7 @@ function prepareCustodyRepository(
     'scripts/probe-browser-exec.mjs',
     'scripts/byte-listener.mjs',
     'scripts/docker-absence.mjs',
+    'scripts/docker-journal.mjs',
     'scripts/docker-proxy-environment.mjs',
     'scripts/docker-build-diagnostics.mjs',
     'scripts/verification-submissions.mjs',

@@ -10,7 +10,6 @@ import {
   appendFileSync,
   constants,
   createReadStream,
-  existsSync,
   lstatSync,
   mkdirSync,
   readFileSync,
@@ -22,6 +21,7 @@ import { delimiter, join, relative } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { parseEnv } from 'node:util';
 import { canonicalImageReference, isAbsentResource } from './docker-absence.mjs';
+import { readResourceJournal } from './docker-journal.mjs';
 import { hostProxyEnvironment } from './docker-proxy-environment.mjs';
 import { capturePrivateOutput, proxyOutputSecrets } from './trusted-docker-output.mjs';
 
@@ -296,24 +296,31 @@ async function prepare(root, head) {
 function registeredTargets(journals) {
   const targets = new Map();
   const present = [];
-  for (const { path, required } of journals) {
-    if (!existsSync(path)) {
-      if (required) present.push(['journal', path, 'missing']);
-      continue;
-    }
-    for (const line of readFileSync(path, 'utf8').split('\n').filter(Boolean)) {
-      try {
-        const { kind, name } = JSON.parse(line).target ?? {};
-        if (typeof kind === 'string' && typeof name === 'string')
-          targets.set(`${kind} ${name}`, [kind, name]);
-      } catch {
-        present.push(['journal', path, 'malformed']);
+  for (const { path, required, offline = false } of journals) {
+    let malformed = false;
+    try {
+      const entries = readResourceJournal(path, {
+        offline,
+        onMalformed() {
+          malformed = true;
+        },
+      });
+      for (const {
+        target: { kind, name },
+      } of entries)
+        targets.set(`${kind} ${name}`, [kind, name]);
+    } catch (error) {
+      if (error.code === 'ENOENT') {
+        if (required) present.push(['journal', path, 'missing']);
+        continue;
       }
+      malformed = true;
     }
+    if (malformed) present.push(['journal', path, 'malformed']);
   }
   for (const [kind, name] of targets.values()) {
     const reference = kind === 'image' ? canonicalImageReference(name) : name;
-    const result = spawnSync('docker', [kind, 'inspect', reference], {
+    const result = spawnSync('docker', [kind, 'inspect', '--', reference], {
       encoding: 'utf8',
       timeout: 60_000,
     });
@@ -604,7 +611,9 @@ const OPERATIONS = {
     ]);
   },
   'fence-offline': (root) =>
-    fence(root, [{ path: join(root, 'test-offline-resources.jsonl'), required: true }]),
+    fence(root, [
+      { path: join(root, 'test-offline-resources.jsonl'), required: true, offline: true },
+    ]),
   'custody-status': (root, [id]) => custody(root, 'status', invocation(id)),
   'custody-logs': (root, [id]) => custody(root, 'logs', invocation(id)),
   steps: (root, [sha, ...names]) => head(sha) && steps(root, known(names)),
