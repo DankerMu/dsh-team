@@ -27,7 +27,6 @@ import type { DockerOutput } from './deployment-compose-fixture.ts';
 import {
   acquireDeploymentLock,
   containerDocument,
-  drainDeploymentPlatform,
   output,
   OWNER_LABEL,
   record,
@@ -629,7 +628,7 @@ async function composeScenario(
   // The deployment files and provider are shared from the Mac. Data and overlays
   // use separate bind sources on the Docker host, pinned by the invocation's journal.
   const directory = realpathSync(dirname(lifecycle.overlayDirectory));
-  let submitted = false;
+  let preparingStorage = false;
   let health: HealthSampler | undefined;
   let ragflowBefore: RagflowStack | undefined;
   const failures: unknown[] = [];
@@ -656,6 +655,7 @@ async function composeScenario(
     timings.platformImageBuildMs = Math.round(performance.now() - started);
     const imageId = await platformImageId(run, image);
     const dockerGid = await socketGroup(run, lifecycle, imageId);
+    preparingStorage = true;
     const storage = await createStackStorage(run, lifecycle, imageId);
     const { dataDir, managedDir } = storage;
     const model = ownedModel(runId, context.ragflow.seedIds);
@@ -682,7 +682,6 @@ async function composeScenario(
     };
     const { base, compose, documentServerJwt } = await writeComposeConfiguration(configuration);
     await requireDocumentServerImage(lifecycle.commandAsync, configuration);
-    submitted = true;
     await run([...compose, 'up', '-d', '--no-build', '--pull', 'never'], 120_000);
     health = sampleDocumentServerHealth(run, DOCUMENT_SERVER_STARTUP_MS);
     evidence.documentServerVolumes = await documentServerVolumes(lifecycle);
@@ -697,9 +696,9 @@ async function composeScenario(
   // Never rejects; no sample runs against a container drainage retires.
   await health?.abort();
   // Drain this run's verified platform by exact-ID SIGTERM before exact-owned removal.
-  if (submitted) {
+  if (preparingStorage) {
     try {
-      await drainDeploymentPlatform(lifecycle.commandAsync, runId);
+      await lifecycle.drainStackPlatform();
     } catch (error) {
       failures.push(error);
     }
@@ -749,6 +748,8 @@ it('builds both images, starts the delivered compose platform, converses through
           ...selected,
         });
       },
+      undefined,
+      process.env.DSH_TEAM_CI_RESOURCE_JOURNAL,
     );
   } finally {
     await release();

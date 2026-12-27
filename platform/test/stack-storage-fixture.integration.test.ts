@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { runScript } from './backup-restore-fixture.ts';
 import {
   cleanupTargets,
+  drainDeploymentPlatform,
   readCleanupJournal,
   OWNER_LABEL,
   type CleanupTarget,
@@ -41,7 +42,12 @@ function engine() {
     calls.push([...args]);
     const [kind, verb] = args;
     const name = args.at(-1) ?? '';
-    const marker = members.get(name);
+    if (kind === 'container' && verb === 'ls')
+      return success(members.get(keeper) === runId ? holder : '');
+    if (name === holder && members.get(keeper) === runId && args.some((a) => a.includes('.Mounts')))
+      return success(JSON.stringify([holder, '/' + keeper, [held]]));
+    const named = name === holder ? keeper : name;
+    const marker = members.get(named);
     if (verb === 'inspect') {
       if (marker === undefined)
         return {
@@ -52,7 +58,7 @@ function engine() {
       return success(marker + '\n');
     }
     if (verb === 'rm') {
-      members.delete(name);
+      members.delete(named);
       return success(name);
     }
     throw Error('unexpected retirement operation');
@@ -123,9 +129,13 @@ function engine() {
   };
   const run = (args: string[]) => Promise.resolve(invoke(args));
   const setup = () => createStackStorage(run, { runId, ...registration }, image);
-  const retire = () => {
+  const retire = async () => {
     const failures: unknown[] = [];
-    cleanupTargets(command, targets, runId, failures);
+    const platformId = await drainDeploymentPlatform(
+      (args, timeout) => Promise.resolve(command(args, timeout)),
+      runId,
+    );
+    cleanupTargets(command, targets, runId, failures, { platformId });
     return failures;
   };
   return { calls, targets, members, controls, setup, run, retire };
@@ -172,7 +182,7 @@ it('pins an invocation-owned native filesystem and prepares two private uid1000 
     data,
     managed,
   ]);
-  expect(f.retire()).toEqual([]);
+  expect(await f.retire()).toEqual([]);
   expect(f.members.size).toBe(0);
 });
 
@@ -181,7 +191,7 @@ it.each([volume, keeper])('refuses a pre-existing %s without deleting it', async
   f.members.set(name, 'unrelated');
 
   await expect(f.setup()).rejects.toThrow('already exists');
-  expect(f.retire()).toEqual([]);
+  expect(await f.retire()).toEqual([]);
   expect([...f.members.keys()]).toEqual([name]);
   expect(f.calls.some((args) => args[0] === 'run')).toBe(false);
 });
@@ -210,7 +220,7 @@ it('retains the registered cleanup on initialization failure and refuses another
   await expect(f.setup()).rejects.toThrow('initialization');
   f.members.set(volume, 'foreign');
 
-  expect(f.retire()).toHaveLength(1);
+  expect(await f.retire()).toHaveLength(1);
   expect([...f.members.keys()]).toEqual([volume]);
   expect(f.calls.some((args) => args[1] === 'rm' && args.at(-1) === volume)).toBe(false);
 });
@@ -224,15 +234,17 @@ it('retains both registrations on an interrupted preparation', async () => {
   f.controls.failedInit = true;
   await expect(f.setup()).rejects.toThrow('initialization');
 
-  expect(f.retire()).toEqual([]);
+  expect(await f.retire()).toEqual([]);
   expect(readCleanupJournal(journal)).toEqual([
     { runId, target: { kind: 'volume', name: volume, ownership: owner } },
     { runId, target: { kind: 'container', name: keeper, ownership: owner } },
   ]);
   expect(f.calls.filter((args) => args[1] === 'rm').map((args) => args.at(-1))).toEqual([
-    keeper,
+    holder,
     volume,
   ]);
+  expect(f.calls).toContainEqual(['container', 'inspect', keeper]);
+  expect(f.calls).toContainEqual(['container', 'inspect', holder]);
   expect(f.members.size).toBe(0);
 });
 

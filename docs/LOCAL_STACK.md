@@ -176,8 +176,9 @@ pnpm test:stack office-knowledge
 **清理规则：**
 - 资源都使用 `dsh-team` 前缀，并在创建之前写进账本，每条账本记录带着该资源的所有权标签：
   - 本次运行直接创建的镜像、探测容器、固定名平台 `dsh-team-platform`、固定名 Document Server `dsh-team-documentserver`（退休时连同它的匿名卷一起删除）、它的固定名防火墙容器 `dsh-team-documentserver-net` 和 compose 网络，带 `dsh-team.test-run=<runId>`。
-  - 两种用例的测试卷 `dsh-team-test-<runId>-storage` 和持有该卷的辅助容器 `dsh-team-test-<runId>-storage-holder` 同样带运行标签。辅助容器使用本轮平台镜像，最多运行 8 小时。容器停止后仍需按账本先删除容器，再删除卷。不可直接操作引擎内部文件。
+  - 两种用例的测试卷 `dsh-team-test-<runId>-storage` 和持有该卷的辅助容器 `dsh-team-test-<runId>-storage-holder` 同样带运行标签。辅助容器使用本轮平台镜像，最多运行 8 小时。即使辅助容器已停止，也要保留它对卷的引用，直到确认所有使用者都已移除。不可直接操作引擎内部文件。
   - 平台为员工创建的实例资源 `dsh-team-u-<id>`、`dsh-team-home-<id>`、`dsh-team-work-<id>`、`dsh-team-net-<id>`，带 `dsh-team.user=<id>`，不带运行标签。
+- 用例退场和父进程重放账本都在部署锁内先排空平台，再按排空确认的 ID 删除平台并复查 ID 和固定名称均不存在。其余已登记的使用者也须确认删除，随后只读核对所有容器的挂载，包含未登记的备份助手和已停止的容器。Docker 允许删除仅由目录绑定使用的卷，因此任何检查失败都要保留持卷容器和卷。若持卷容器本身删除失败，保留卷。
 - vitest 自己结束后，它的进程组要在 2 秒内结算。没有结算、清理失败，或退休后按 `dsh-team.test-run` 标签清点仍有残留时，运行目录和账本会保留，命令以非零状态结束。按运行标签的清点看不到员工实例资源，它们由账本的精确退休删除。
 - 账本保留后没有可以重新进入的退休入口，按以下顺序手工恢复：
   1. 确认这次运行的整个进程组都已不在，即入口进程不在，以 vitest 主进程为组长的进程组（forks 工作进程、docker CLI 子进程和持锁进程）也不在。例如先用 `ps -ax -o pid,pgid,command | grep -E 'scripts/test-stack.mjs|node_modules/vitest'` 找到 vitest 主进程或其工作进程所在的 PGID（工作进程与主进程同组），再确认 `ps -ax -o pid,pgid,command` 里没有这个 PGID 的进程。同时确认没有进程持有 `/tmp/dsh-team-deployment.lock`（`lsof /tmp/dsh-team-deployment.lock` 没有输出）。手工恢复期间不持有部署锁，期间不要启动任何部署入口。
@@ -188,7 +189,11 @@ pnpm test:stack office-knowledge
      - 对所有不是 `created` 的情况，再用 `docker inspect` 确认 `Running=false`、`ExitCode=0`、`OOMKilled=false`。任一项不满足就停止，什么都不删。
      - 不要用 `docker stop`：它在宽限期后发 SIGKILL，强制终止不能证明平台已排空。
   3. 按容器、网络、卷、镜像的顺序，逐条处理账本列出的精确名。资源已不存在就视为已退休、跳过；存在时核对它的标签与账本同一条记录里的所有权标签一致（以账本记录为准，不要按名字推断），一致才删除，不一致就停止。
-  4. 删除运行目录，以及 `$TMPDIR` 下这次运行留下的 `dsh-team-test-docker-*` 私有目录（可能包含私有部署配置、模型配置和备份，备份中可能有含密钥的数据库副本）。
+     - 账本若含测试卷或持卷容器，却缺少同次运行的平台登记，先停止并核实账本完整性。
+     - 先移除平台并核实原 ID 和固定名称均已不存在，再处理持卷容器以外的登记容器。每次移除后复查，不能仅凭删除命令成功判断。
+     - 用 `docker container ls --all --quiet --no-trunc` 清点，逐个用 `docker container inspect --format '{{json .Mounts}}' <ID>` 确认除已核验的持卷容器外，没有容器挂载该卷、其目录或目录下的文件。未能确认时保留持卷容器、卷和运行目录，不删除未登记的使用者。
+     - 核实持卷容器挂载本次测试卷，按其 ID 移除并复查名称与 ID 均不存在后，才能继续处理网络、卷和镜像。
+  4. 确认全部资源已清理后再删除运行目录。本次 `dsh-team-test-docker-*` 私有目录在运行目录内，未确认退场时保留。里面可能有私有部署配置、模型配置和含密钥的数据库备份。
 
   在此之前，遗留的 `dsh-team-platform` 会让下一次运行在准入时被拒绝。
 - 用例停掉 `ragflow-cpu` 之后，只要 `docker stop` 已经提交，`finally` 就会重新启动它。但进程被强杀、`test-stack.mjs` 把 SIGINT/SIGTERM 转发给整个进程组，或 vitest 超时，都不会执行 `finally`，容器会停在停止状态，下一次运行的前提检查会以「RAGFlow test stack unreachable」失败。此时手工恢复：

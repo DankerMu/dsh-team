@@ -5,7 +5,7 @@ import { constants } from 'node:fs';
 import { open, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { OWNER_LABEL, record } from './docker-cleanup.ts';
+import { OWNER_LABEL, record, stackStorageNames, stackHolderMount } from './docker-cleanup.ts';
 import type { DockerOutput } from './deployment-compose-fixture.ts';
 import type { UserImageLifecycle } from './user-image-fixture.ts';
 
@@ -101,9 +101,8 @@ export async function createStackStorage(
     /^[a-f0-9-]{36}$/.test(runId) && /^sha256:[a-f0-9]{64}$/.test(image),
     'invalid invocation',
   );
-  const name = 'dsh-team-test-' + runId + '-storage';
-  const root = '/var/lib/docker/volumes/' + name + '/_data';
-  const keeper = name + '-holder';
+  const store = stackStorageNames(runId);
+  const { volume: name, root, holder: keeper } = store;
   const label = OWNER_LABEL + '=' + runId;
   const dataDir = join(root, 'platform-data');
   const managedDir = join(root, 'managed');
@@ -148,16 +147,7 @@ export async function createStackStorage(
   requireStorage(FULL.test(id), 'holder ID missing');
   const checkHolder = async () => {
     const { mounts } = await inspect(run, keeper, image, runId, id);
-    const [mount] = mounts;
-    requireStorage(
-      mounts.length === 1 &&
-        !!mount &&
-        mount.Type === 'volume' &&
-        mount.Driver === 'local' &&
-        mount.Name === name &&
-        samePath(mount, root),
-      'holder mount mismatch',
-    );
+    requireStorage(stackHolderMount(mounts, store), 'holder mount mismatch');
     requireStorage((await volumeIdentity(run, name, runId, root)) === created, 'volume replaced');
   };
   const execAs = (uid: string, ...args: string[]) => run(['exec', '--user', uid, id, ...args]);
