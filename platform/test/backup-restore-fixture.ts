@@ -16,13 +16,14 @@ import { DOCUMENT_SERVER, DOCUMENT_SERVER_NET } from './document-server-net-fixt
 import { output } from './docker-cleanup.ts';
 import { DOCKER_CLI_PATH, isAbsentResource } from './docker-command.ts';
 import { ADMIN, request } from './stack-admin-fixture.ts';
+import type { StackStorage } from './stack-storage-fixture.ts';
 import type { Admin } from './stack-admin-fixture.ts';
 import type { UserImageLifecycle } from './user-image-fixture.ts';
 
 // deploy/backup.sh and deploy/restore.sh against a real deployment (tasks.md 32.2, 32.3): the
 // scripts run as an operator would, in the deployment directory under /bin/dash, with real Docker
-// behind a PATH wrapper that only gates the platform's start for the deployment observer and can
-// fail one `docker stop`. Nothing here closes or bypasses the observer.
+// behind a PATH wrapper gating the platform's start for the observer and supporting a failed
+// `docker stop`. On Desktop, two Linux-only mkdir calls run in the verified volume holder.
 
 /** Step lines for a failing run; never a secret, an environment value or file content. */
 export const step = (line: string) => process.stderr.write(`backup-restore ${line}\n`);
@@ -67,14 +68,38 @@ function realDocker(): string {
   return found;
 }
 
-/**
- * POSIX sh: every call ends in `exec <real docker> "$@"`, so standard input and output, the exit
- * status and signals are Docker's own (archives stream through it). Only a call that would start
- * the platform (compose `up` other than `--no-start`, `start`, `restart`) first waits at a file
- * gate (exiting 1 once the test marks the gate failed), and a `stop` naming `failStop` exits 1
- * without calling Docker.
- */
-function wrapper(real: string, gate: string, failStop: string | undefined): string {
+// A .go receipt is issued only after the operation has actually succeeded.
+// The waiter and gate live in this run's private scratch directory.
+const WAIT_FOR_GATE = `gate="\${0%/*}/gate"
+: > "$gate/$key.wait" || exit 1
+i=0
+while [ ! -e "$gate/$key.go" ]; do
+  [ ! -e "$gate/failed" ] || exit 1
+  i=$((i + 1))
+  [ "$i" -le ${String(GATE_SECONDS * 10)} ] || exit 1
+  sleep 0.1
+done`;
+
+/** Only the two Linux-only paths need the holder. The deployment tree stays on the host. */
+function restoreMkdir(storage: StackStorage) {
+  if (![storage.dataDir, storage.managedDir].every((path) => /^\/[a-z0-9_/-]+$/.test(path)))
+    throw new Error('Invalid stack storage path');
+  return `#!/bin/sh
+set -eu
+[ "$#" = 2 ] && [ "$1" = -p ] || exit 1
+case $2 in
+  '${storage.dataDir}') key=data-$$ ;;
+  '${storage.managedDir}') key=managed-$$ ;;
+  */../* | */.. ) exit 1 ;;
+  . | ./deploy | ./deploy/*) exec /bin/mkdir "$@" ;;
+  *) exit 1 ;;
+esac
+${WAIT_FOR_GATE}
+`;
+}
+
+/** Real Docker handles every call. Gate platform starts and only inject the requested stop failure. */
+function wrapper(real: string, failStop: string | undefined): string {
   const fail = failStop ? `case " $* " in ' stop '*' ${failStop} '*) exit 1 ;; esac\n` : '';
   return `#!/bin/sh
 set -u
@@ -84,14 +109,8 @@ case $1 in
   start | restart) starts=true ;;
 esac
 if $starts; then
-  : > '${gate}/'$$.wait
-  i=0
-  while [ ! -e '${gate}/'$$.go ]; do
-    [ ! -e '${gate}/failed' ] || exit 1
-    i=$((i + 1))
-    [ "$i" -le ${String(GATE_SECONDS * 10)} ] || exit 1
-    sleep 0.1
-  done
+  key=$$
+  ${WAIT_FOR_GATE}
 fi
 exec '${real}' "$@"
 `;
@@ -103,16 +122,76 @@ export interface ScriptResult {
   stderr: string;
 }
 
-/** An assertion label carrying the end of a script's stderr: its reasons and Compose's progress,
- * never a secret (the scripts print no `.env` value, token or volume content). */
-export const stderrTail = (label: string, result: ScriptResult) =>
-  `${label}, stderr ends ${JSON.stringify(result.stderr.slice(-800))}`;
+// The scripts mix fixed errors with file names, employee records and Compose output.
+// Match only known categories. Never include raw diagnostics, the probe URL or any path.
+function archiveFailure(line: string) {
+  const parts =
+    /^(?:restore|backup): (cannot archive|cannot unpack|cannot digest|content digest mismatch after unpacking) (.+)\.tar$/.exec(
+      line,
+    );
+  if (!parts) return;
+  const reason = new Map([
+    ['cannot archive', 'archive'],
+    ['cannot unpack', 'unpack'],
+    ['cannot digest', 'digest'],
+    ['content digest mismatch after unpacking', 'content-mismatch'],
+  ]).get(parts[1] ?? '');
+  const item = parts[2] ?? '';
+  if (!reason) return;
+  if (item === 'platform-data' || item === 'managed-config') return `directory/${reason}/${item}`;
+  if (/^volume-dsh-team-(home|work)-[a-z0-9]{12}$/.test(item)) return 'employee/' + reason;
+  if (/^documentserver-[0-9]+$/.test(item)) return 'document-server/' + reason;
+  return undefined;
+}
+
+function stoppedAt(line: string) {
+  if (!line.startsWith('restore: stopped at ')) return;
+  const stage = line.slice('restore: stopped at '.length).split(';')[0] ?? '';
+  if (stage.startsWith('restoring /')) return 'directory/unknown';
+  if (stage.startsWith('restoring dsh-team-')) return 'employee/unknown';
+  if (stage.startsWith('restoring the Document Server volume ')) return 'document-server/unknown';
+  return new Map([
+    ['writing .env and deploy/', 'deployment/unknown'],
+    ['stopping the services', 'shutdown/unknown'],
+    ['removing the employee containers', 'employee/removal'],
+    ['disconnecting employee networks', 'employee/disconnect'],
+    ['creating the containers', 'startup/create'],
+    ['starting the services', 'startup/unknown'],
+  ]).get(stage);
+}
+
+function failureCategory(stderr: string) {
+  for (const line of stderr.split('\n')) {
+    const reason = archiveFailure(line) ?? stoppedAt(line);
+    if (reason) return reason;
+    if (/^(backup|restore): cannot stop the employee containers$/.test(line))
+      return 'shutdown/employee';
+    if (
+      /^(backup|restore): cannot stop (the platform|the Document Server|the services)$/.test(line)
+    )
+      return 'shutdown/compose';
+    if (line === 'restore: cannot start the services') return 'startup/compose';
+    if (line === 'restore: the platform is not healthy') return 'startup/health';
+    if (line.startsWith('restore: cannot create /')) return 'directory/create';
+    if (line.startsWith('backup: 忙碌或状态未知，')) return 'admission/busy';
+    if (line.startsWith('backup: 备份已完成，服务没有恢复运行')) return 'startup/backup-complete';
+  }
+  return 'unknown';
+}
+
+export function scriptDiagnostic(label: string, result: ScriptResult) {
+  const exit = `${label} (exit ${String(result.status)})`;
+  return result.status === 0 ? exit : exit + ' ' + failureCategory(result.stderr);
+}
 
 /** Where and how a script runs: the deployment directory, its compose argv (for COMPOSE_FILE
  * and COMPOSE_PROJECT_NAME), the managed DOCKER_CONFIG, a private scratch directory, and the
  * employees this run registered with a read-only Docker runner to check the host against. */
 export interface ScriptTarget {
   readonly cwd: string;
+  readonly storage?: StackStorage;
+  /** A reserved deployment generation must settle even when the HTTP probe fails. */
+  readonly settleRestart?: () => Promise<void>;
   readonly compose: readonly string[];
   readonly dockerConfig: string;
   readonly scratch: string;
@@ -238,6 +317,48 @@ export async function requireOwnEmployees(
   }
 }
 
+async function prepareStackScript(
+  target: ScriptTarget,
+  script: string,
+  args: readonly string[],
+  bin: string,
+) {
+  if (!target.storage) return;
+  if (script === 'backup') return target.storage.verify();
+  const [backup, confirm] = args;
+  if (!backup || args.length !== 2 || confirm !== '--confirm')
+    throw new Error('Invalid stack restore arguments');
+  await target.storage.verify({ backup, scratch: target.scratch });
+  await writeFile(join(bin, 'mkdir'), restoreMkdir(target.storage), { mode: 0o755 });
+}
+
+async function settleScript(
+  target: ScriptTarget,
+  script: string,
+  result: ScriptResult,
+  deadline: number,
+) {
+  // Only the read-only probe may retry, never the script or the subsequent request.
+  const remaining = deadline - performance.now() - PROBE_MS;
+  const diagnostic = scriptDiagnostic(script, result);
+  const failures = [];
+  try {
+    await reconnectPlatform(target.origin, diagnostic, {
+      boundMs: Math.max(0, Math.min(RECONNECT_MS, remaining)),
+    });
+  } catch {
+    failures.push('platform reconnect failed');
+  }
+  try {
+    await target.settleRestart?.();
+  } catch {
+    failures.push('deployment observer failed');
+  }
+  if (failures.length) throw new Error([diagnostic, ...failures].join(', '));
+  if (result.status === 0) await target.storage?.verify();
+  return result;
+}
+
 /**
  * One script from the deployment directory's own deploy/, as `sh deploy/<script>.sh <args>`
  * under /bin/dash. `gated` runs for each call that would start the platform before it is let go.
@@ -254,8 +375,9 @@ export async function runScript(
   const bin = await mkdtemp(join(target.scratch, 'script-bin-'));
   const gate = join(bin, 'gate');
   await mkdir(gate, { mode: 0o700 });
-  await writeFile(join(bin, 'docker'), wrapper(realDocker(), gate, failStop), { mode: 0o755 });
-  step(`${script} ${args.join(' ')}`);
+  await writeFile(join(bin, 'docker'), wrapper(realDocker(), failStop), { mode: 0o755 });
+  await prepareStackScript(target, script, args, bin);
+  step(script);
   // The managed commands' environment plus Compose's own file and project selection (macOS keeps
   // sha256sum in /sbin); never DOCKER_HOST or DOCKER_CONTEXT, never the test's environment.
   const child = spawn('/bin/dash', [`deploy/${script}.sh`, ...args], {
@@ -271,7 +393,7 @@ export async function runScript(
   let [stdout, stderr] = ['', ''];
   child.stdout.setEncoding('utf8').on('data', (chunk: string) => (stdout += chunk));
   child.stderr.setEncoding('utf8').on('data', (chunk: string) => (stderr += chunk));
-  const state = { done: false };
+  const state = { done: false, mkdirFailed: false };
   const scriptDeadline = performance.now() + SCRIPT_MS;
   const timer = setTimeout(() => child.kill('SIGTERM'), SCRIPT_MS);
   const closed = new Promise<number | null>((resolve) => {
@@ -282,13 +404,27 @@ export async function runScript(
     });
   });
   const released = new Set<string>();
+  const release = async (name: string) => {
+    if (state.mkdirFailed) return;
+    const kind = /^(data|managed)-\d+\.wait$/.exec(name)?.[1];
+    if (target.storage && (kind === 'data' || kind === 'managed')) {
+      try {
+        await target.storage.ensure(kind);
+      } catch {
+        // Let restore.sh observe mkdir's nonzero exit and emit its own stage and reason.
+        state.mkdirFailed = true;
+        await writeFile(join(gate, 'failed'), '');
+        return;
+      }
+    } else await gated();
+    await writeFile(join(gate, name.replace(/\.wait$/, '.go')), '');
+  };
   try {
     while (!state.done) {
       for (const name of await readdir(gate)) {
         if (!name.endsWith('.wait') || released.has(name)) continue;
         released.add(name);
-        await gated();
-        await writeFile(join(gate, name.replace(/\.wait$/, '.go')), '');
+        await release(name);
       }
       await delay(POLL_MS);
     }
@@ -303,12 +439,10 @@ export async function runScript(
   const status = await closed;
   step(`${script} exited ${String(status)}`);
   // Reconnect before the next host guard read, observer poll or administrator restart POST.
-  // Only the read-only probe may retry, never the script or the subsequent request.
-  const remaining = scriptDeadline - performance.now() - PROBE_MS;
-  await reconnectPlatform(target.origin, `${script} (exit ${String(status)})`, {
-    boundMs: Math.max(0, Math.min(RECONNECT_MS, remaining)),
-  });
-  return { status, stdout, stderr };
+  const result = await settleScript(target, script, { status, stdout, stderr }, scriptDeadline);
+  if (state.mkdirFailed)
+    throw new Error(scriptDiagnostic(script, result) + ', stack storage mkdir failed');
+  return result;
 }
 
 /**
@@ -335,11 +469,16 @@ export async function runDeployScript(
     dockerConfig: scratch,
     scratch,
     origin: deployment.base,
+    settleRestart: async () => {
+      if (!generation.restarted) return;
+      await bindDeploymentObservation(deployment.observation, lifecycle);
+      await waitForDeployment(deployment);
+    },
     users: () => platformAccounts({ base: deployment.base, cookie: administrator.cookie }),
     read: async (command: string[]) =>
       output(await lifecycle.commandAsync(command, 30_000), command),
   };
-  const result = await runScript(
+  return runScript(
     target,
     script,
     args,
@@ -352,11 +491,6 @@ export async function runDeployScript(
     },
     failStop,
   );
-  if (generation.restarted) {
-    await bindDeploymentObservation(deployment.observation, lifecycle);
-    await waitForDeployment(deployment);
-  }
-  return result;
 }
 
 interface ContainerState {

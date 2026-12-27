@@ -312,6 +312,7 @@ function idleLane(admin: Admin) {
   const readBack = { marker: '', command: '', nonce: '' };
   return {
     ...{ session, exec: unused, provider: unused, run: unused, namespaceRead: unused },
+    storage: { verify: unused },
     ...{ reply: '', readBack, secondEmployee: unused, secondEmail: '', retire: unused },
     administrator: admin,
   };

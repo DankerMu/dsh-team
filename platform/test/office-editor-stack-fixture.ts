@@ -22,6 +22,7 @@ import type { NamespaceRead } from './document-server-net-fixture.ts';
 import { withWorkFiles, WORK } from './sidebar-archive-stack-fixture.ts';
 import type { ArchiveEntry, ArchiveLane } from './sidebar-archive-stack-fixture.ts';
 import { backupWhileOpen, expectBackupRefused } from './backup-stack-fixture.ts';
+import type { StackStorage } from './stack-storage-fixture.ts';
 import type { BackupRefusal } from './backup-stack-fixture.ts';
 import { instanceRow } from './stack-admin-fixture.ts';
 import type { Admin } from './stack-admin-fixture.ts';
@@ -192,6 +193,7 @@ export function officeEditorLine(evidence: OfficeEditorEvidence | undefined) {
 /** A's lane plus the provider's own reply and read-back script, the values it was configured with,
  * and B's: `secondEmployee` starts B once and yields its instance, `retire` disables it. */
 export type OfficeEditorLane = ArchiveLane & {
+  readonly storage: Pick<StackStorage, 'verify'>;
   readonly run: DockerOutput;
   readonly administrator: Admin;
   readonly namespaceRead: NamespaceRead;
@@ -500,7 +502,7 @@ async function sameNameDocx(lane: OfficeEditorLane, instance: string, directory:
     await bothOpen(lane, b, met);
     busy = await busyNow(lane.run);
     // 32.3: deploy/backup.sh refuses here too, listing both editors and stopping nothing.
-    refused = await backupWhileOpen(lane.run, lane.administrator);
+    refused = await backupWhileOpen(lane.run, lane.administrator, lane.storage);
   });
   const saved = gate(SIDES, 120_000);
   const edit = (side: OfficeEditorLane, name: 'A' | 'B', nonce: string, where: string) => {
