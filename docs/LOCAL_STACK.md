@@ -30,6 +30,8 @@ giap-vps 上 `pnpm test:docker` 与 `pnpm test:deploy` 的门禁不变，本机�
 
 10. 本机 RAGFlow 测试栈可达，版本接口报告 `v1.0.0-rc2`，部署方法见第 2 节。
 
+用例还要求 Docker Desktop 的 Linux 引擎支持 `local` 卷和从卷内目录做同路径绑定。卷要没有驱动选项，挂载点为 `/var/lib/docker/volumes/<卷名>/_data`。测试先登记资源，再创建卷并核验。条件不满足时停止，不能退回 macOS 共享目录，否则写回后的属主或纳秒修改时间可能改变。
+
 用例会停掉并重新启动测试栈的 `ragflow-rc2-ragflow-cpu-1`，以验证 RAGFlow 停机时平台照常工作（用户 2026-11-03 特批）。它只对这一个容器做 `docker stop` 和 `docker start`，不删除、不重建、不改配置；停之前核对容器的 compose 项目与服务标签，结束前等它恢复，并核对种子快照不变。
 
 ## 2. 部署本机 RAGFlow 测试栈
@@ -135,7 +137,7 @@ pnpm test:stack
 2. 运行 vitest 项目 `stack`，即 `platform/test/**/*.stack.test.ts`：
    1. 只读核对三个库共六个文件都已 `COMPLETED`，记下快照。
    2. 取得部署锁，在本机构建两个镜像。
-   3. 用 compose 拉起平台，检查 `/healthz`。
+   3. 为本轮新建 Linux 测试卷和无网络的辅助容器，在卷内准备 `platform-data`、`managed` 两个目录（均为 `1000:1000`、`0700`）。用交付的 Compose 同路径绑定这两个目录，检查 `/healthz` 和平台实际挂载。
    4. 在平台容器里启动确定性 provider，并把管理员模型配置指向它。
    5. 在保存 RAGFlow 配置之前，注册第二个员工并预先启动它的实例，在真实 DSH 里打开左侧栏「知识库」面板，看到「知识库未配置」并截图。关闭这个浏览器后，管理员禁用该账号（接口回 204 时实例已退役），运行中的实例数回到 0。
    6. 管理员保存 RAGFlow 地址（`host.docker.internal:<端口>`）和密钥，测试连接成功。
@@ -169,15 +171,14 @@ pnpm test:stack office-knowledge
 
   收尾时要求种子快照不变、Document Server 的卷已退休、6 个 `ragflow-rc2-*` 容器连同 `ragflow-cpu` 的 `StartedAt` 和重启次数都不变，浏览器没有控制台错误、页面错误、失败请求和对外请求。
 - 不选时，驱动从传给用例进程的环境里删掉 `DMXAPI_KEY` 和内部选择变量 `DSH_TEAM_STACK_CASE`，模型请求只能到确定性 provider。
-- 密钥会出现在：父进程和用例进程的环境、保存模型配置的回环请求体、`$TMPDIR/dsh-team-test-docker-*/platform-data/platform.db`、员工实例容器的环境变量 `DSH_TEAM_MODEL_API_KEY`。平台日志会脱敏。后两处的清除办法不同：
-  - 实例容器由账本退休删除。进程组未结算或清理失败时账本保留，容器在按账本退休之前仍带着密钥。
-  - `platform.db` 所在的私有目录不归账本管，由用例自己的收尾删除。用例正常结束（失败也一样）时它被删掉；运行被强杀、`test-stack.mjs` 把 SIGINT/SIGTERM 转发给进程组，或 vitest 超时，都不会执行这段收尾，这时即使账本退休成功、运行目录已删，`platform.db` 仍留在 `$TMPDIR/dsh-team-test-docker-*` 里。
-  - 两种情况都按下面「清理规则」的手工恢复步骤处理：退休账本列出的容器，并删除 `dsh-team-test-docker-*` 私有目录（第 4 步）。
+- 密钥会出现在父进程和用例进程的环境、保存模型配置的回环请求体、测试卷里的 `platform-data/platform.db` 以及员工实例的环境变量 `DSH_TEAM_MODEL_API_KEY`。平台日志会脱敏。进程组未结算或清理失败时，这些容器和卷可能仍含密钥。按下方清理规则核对账本后逐项退休。
 
 **清理规则：**
 - 资源都使用 `dsh-team` 前缀，并在创建之前写进账本，每条账本记录带着该资源的所有权标签：
   - 本次运行直接创建的镜像、探测容器、固定名平台 `dsh-team-platform`、固定名 Document Server `dsh-team-documentserver`（退休时连同它的匿名卷一起删除）、它的固定名防火墙容器 `dsh-team-documentserver-net` 和 compose 网络，带 `dsh-team.test-run=<runId>`。
+  - 两种用例的测试卷 `dsh-team-test-<runId>-storage` 和持有该卷的辅助容器 `dsh-team-test-<runId>-storage-holder` 同样带运行标签。辅助容器使用本轮平台镜像，最多运行 8 小时。即使辅助容器已停止，也要保留它对卷的引用，直到确认所有使用者都已移除。不可直接操作引擎内部文件。
   - 平台为员工创建的实例资源 `dsh-team-u-<id>`、`dsh-team-home-<id>`、`dsh-team-work-<id>`、`dsh-team-net-<id>`，带 `dsh-team.user=<id>`，不带运行标签。
+- 用例退场和父进程重放账本都在部署锁内先排空平台，再按排空确认的 ID 删除平台并复查 ID 和固定名称均不存在。其余已登记的使用者也须确认删除，随后只读核对所有容器的挂载，包含未登记的备份助手和已停止的容器。Docker 允许删除仅由目录绑定使用的卷，因此任何检查失败都要保留持卷容器和卷。若持卷容器本身删除失败，保留卷。
 - vitest 自己结束后，它的进程组要在 2 秒内结算。没有结算、清理失败，或退休后按 `dsh-team.test-run` 标签清点仍有残留时，运行目录和账本会保留，命令以非零状态结束。按运行标签的清点看不到员工实例资源，它们由账本的精确退休删除。
 - 账本保留后没有可以重新进入的退休入口，按以下顺序手工恢复：
   1. 确认这次运行的整个进程组都已不在，即入口进程不在，以 vitest 主进程为组长的进程组（forks 工作进程、docker CLI 子进程和持锁进程）也不在。例如先用 `ps -ax -o pid,pgid,command | grep -E 'scripts/test-stack.mjs|node_modules/vitest'` 找到 vitest 主进程或其工作进程所在的 PGID（工作进程与主进程同组），再确认 `ps -ax -o pid,pgid,command` 里没有这个 PGID 的进程。同时确认没有进程持有 `/tmp/dsh-team-deployment.lock`（`lsof /tmp/dsh-team-deployment.lock` 没有输出）。手工恢复期间不持有部署锁，期间不要启动任何部署入口。
@@ -188,7 +189,11 @@ pnpm test:stack office-knowledge
      - 对所有不是 `created` 的情况，再用 `docker inspect` 确认 `Running=false`、`ExitCode=0`、`OOMKilled=false`。任一项不满足就停止，什么都不删。
      - 不要用 `docker stop`：它在宽限期后发 SIGKILL，强制终止不能证明平台已排空。
   3. 按容器、网络、卷、镜像的顺序，逐条处理账本列出的精确名。资源已不存在就视为已退休、跳过；存在时核对它的标签与账本同一条记录里的所有权标签一致（以账本记录为准，不要按名字推断），一致才删除，不一致就停止。
-  4. 删除运行目录，以及 `$TMPDIR` 下这次运行留下的 `dsh-team-test-docker-*` 私有目录（里面是平台数据、`compose.env` 和绑定源）。
+     - 账本若含测试卷或持卷容器，却缺少同次运行的平台登记，先停止并核实账本完整性。
+     - 先移除平台并核实原 ID 和固定名称均已不存在，再处理持卷容器以外的登记容器。每次移除后复查，不能仅凭删除命令成功判断。
+     - 用 `docker container ls --all --quiet --no-trunc` 清点，逐个用 `docker container inspect --format '{{json .Mounts}}' <ID>` 确认除已核验的持卷容器外，没有容器挂载该卷、其目录或目录下的文件。未能确认时保留持卷容器、卷和运行目录，不删除未登记的使用者。
+     - 核实持卷容器挂载本次测试卷，按其 ID 移除并复查名称与 ID 均不存在后，才能继续处理网络、卷和镜像。
+  4. 确认全部资源已清理后再删除运行目录。本次 `dsh-team-test-docker-*` 私有目录在运行目录内，未确认退场时保留。里面可能有私有部署配置、模型配置和含密钥的数据库备份。
 
   在此之前，遗留的 `dsh-team-platform` 会让下一次运行在准入时被拒绝。
 - 用例停掉 `ragflow-cpu` 之后，只要 `docker stop` 已经提交，`finally` 就会重新启动它。但进程被强杀、`test-stack.mjs` 把 SIGINT/SIGTERM 转发给整个进程组，或 vitest 超时，都不会执行 `finally`，容器会停在停止状态，下一次运行的前提检查会以「RAGFlow test stack unreachable」失败。此时手工恢复：
@@ -197,7 +202,7 @@ pnpm test:stack office-knowledge
   docker start ragflow-rc2-ragflow-cpu-1
   ```
 
-  然后确认 `curl -s http://127.0.0.1:19380/api/v1/system/version` 报告 `v1.0.0-rc2`。这几种中断也会留下 `$TMPDIR/dsh-team-test-docker-*/platform-data/platform.db`，其中存着本机 RAGFlow 测试栈的真实密钥（目录 0700、只属于当前用户）；按上面的手工恢复步骤删除这些私有目录。
+  然后确认 `curl -s http://127.0.0.1:19380/api/v1/system/version` 报告 `v1.0.0-rc2`。中断时测试卷中的数据库和本次运行私有目录中的备份可能保存本机 RAGFlow 测试栈的密钥。按上面的步骤核对并清除本次运行的残留。
 
 ## 6. 证据评论格式
 
@@ -228,7 +233,7 @@ pnpm test:stack office-knowledge
 | Office 受管配置 | 用例打印的 `stackEvidence.officeProfile`，只含状态码、`{ error }`、布尔值和健康检查正文，没有任何 key、密钥或改写值：员工在自己的 Web profile 里加一行 ONLYOFFICE 配置，把 `documentServerUrl` 改成 A 容器内没有监听的 `127.0.0.1:9`，把 `jwtSecret` 改成随机值，然后管理员重启 A。重启后改写行仍在 profile 里，但经代理的 Document Server 健康检查回 200 `true`；从平台容器发两次未登记 key 的回调，覆盖层密钥签的 JWT 回 `{ error: 1 }`，改写密钥签的回 403 `{ error: 4 }`，说明生效的仍是覆盖层的两个值。重启前登记的 key 仍在注册表里，同一文件按新的每实例密钥推出的 key 与它不同。profile 最后按原始字节还原；provider 计数前后不变 |
 | Office 空闲 | 用例打印的 `stackEvidence.officeIdle`：`held`（`heldMs` 为两次读取实例行之间实测的毫秒数，`status: running`、`restarted: false`、`idleStops: 0`），`file` 为 `编辑写回.docx` 编辑前后的字节数和 sha256，`editor` 为编辑会话的截图名、错误计数和 `unloadViolations`（见表后），`stopped`（`stoppedMs`、`reason: idle`），`fonts` 为 `{ files, families }`，即运营方字体文件数，以及在编辑器字体表里命中的 family（去重排序），`restored: true` 为车道结束后读回的运行配置与车道开始前的快照完全一致，不含 nonce 和 key：打开编辑器前在 DS 容器里用 `fc-scan` 列出运营方字体目录的文件和 family；编辑器载入后、保持开始前读编辑器 frame 的字体表 `AscFonts.g_font_infos`，每个文件至少有一个 family 在表中，字体检查通过后管理员才把空闲分钟数调到 1，字体检查失败时运行配置不变；A 开着工作台和其中的 DOCX 编辑器（保活不归因到编辑器：#657 C2 实测只开工作台、不开编辑器同样保持 210 秒，A 仍为 `running`、没有空闲停止，期间没有 Document Server 连接；工作台自己的两条 WebSocket、一条 SSE 和约每秒一次的 `/sidebar/api` 请求就足以保活。用户已接受为残余）；编辑器载入后保持 210 秒，前后读管理员实例列表，A 一直是 `running`、`lastStartedAt` 不变，也没有新的 `instance.stopped` 审计；随后同一会话键入新 nonce、保存并写回，截图在 `office-idle/`。210 秒大于空闲停止的最坏界：平台每 60 秒扫一次，最后一个连接关闭后最多三个扫描周期（180 秒）再加停止本身的耗时。正向对照：浏览器关闭、文件删除后，240 秒内（每 5 秒读一次）A 被空闲停止，`instance.stopped` 审计恰好新增一条，`details` 为 `{ reason: 'idle' }`、`actorEmail` 为 null，证明扫描在跑、分钟数生效。场景开始前管理员读一次运行配置作快照，结束时整体恢复空闲分钟数后再读回，与快照逐字段相等 |
 | Office 外部失效 | 用例打印的 `stackEvidence.officeExternal`，不含 JWT：`keys` 为 `['loadFailed', 'errApi']`，即面板上「打开失败」「无法加载 ONLYOFFICE 编辑器脚本」在插件 0.2.0 `locales.ts` 里的键；`hints` 为面板上方显示的 office-hints 提示种类；`failureMs` 为从点击文件行到编辑器落定的毫秒数（等待上限 30 秒，轮询可能多出一次）；`file` 为 `外部失效.docx` 的名字、字节数和 sha256，打开前后相同；`consoleErrors`、`responses` 与 `failedRequests` 恰好是那一组 502：一条控制台错误、一条 502 响应、一条对同一 `api.js` 地址的失败 `GET`；`browser` 为截图名 `office-external-failed.png`、错误计数和 `unloadViolations`（编辑器没有加载，为空）；`restored` 为 `{ config: 'bundled', healthcheck: true }`，即自带模式已读回、A 重启后经代理的 `/healthcheck` 回 `true` |
-| 备份与恢复 | 不打印证据行，只有断言（标签、`backup-restore` 开头的步骤日志和脚本 stderr 的末尾，均不含密钥和 key）；栈车道的 compose 也启用部署目录（私有目录下的 `deployment/`，`assets/fonts` 是指向仓库的符号链接），脚本从平台容器的 Compose 标签（`working_dir`、`config_files`、项目名）找到它，以 `/bin/dash` 运行（#832，32.3）；每次运行脚本前先只读列出宿主上带 `dsh-team.user` 标签的容器、`dsh-team-home-*`/`dsh-team-work-*` 卷和 `dsh-team-net-*` 网络，有不属于本次运行平台账户列表的（管理员接口 `/_platform/api/admin/users` 的全部分页，含已停用的 `knowledge@` 员工，停用不删卷；例如开发者自己 `pnpm dev` 的平台留下的资源就不在其中），就拒绝运行并指名。拒绝：在 `busy` 的同一位置、两个编辑器都开着时跑一次 `deploy/backup.sh`：以 1 退出，stderr 恰为按邮箱排序的 A、B 两行 `编辑器打开` 加固定的最后一行，平台、Document Server、其网络命名空间持有者和运行中实例的容器标识与 `StartedAt` 前后相同，备份目录为空。往返在车道最后（平台一停，容器里的确定性模型替身就没了）：先做原来车道末尾的两项 docservice 启动次数检查（往返会重启 Document Server）；A 写入 `备份恢复副本.docx`，按 forgotten 车道的做法键入不保存、改 mtime，留下一个新的 forgotten 副本，等 15 秒落定后记下副本每个文件的 sha256 和修改时间（纳秒）、Document Server 的容器标识和三个匿名卷名、A 工作区所有文件的摘要；每 5 秒跑一次 `busy`，120 秒内以 0 退出且没有输出；备份（stdout 恰为 `backup: wrote <目录>`）→ 从宿主机通过原发布端口收到平台 HTTP 应答 → 删掉副本并确认为 0 → 恢复（stdout 恰为 `restore: restored <目录>`）→ 管理员重启 A → 经 A 的代理等 Document Server 就绪；副本逐文件回到原样，Document Server 容器和匿名卷不变，没有残留的 `dsh-team-backup-*` 辅助容器，A 的工作区摘要不变。最后删除副本和文件 |
+| 备份与恢复 | 通过断言和 `backup-restore` 步骤日志核验。脚本失败与平台重连失败同时出现时保留操作、退出状态、可确定的阶段和原因及重连失败，未知原因记为 `unknown`，不回显原始 stderr。栈车道的 compose 也启用部署目录（私有目录下的 `deployment/`，`assets/fonts` 是指向仓库的符号链接），脚本从平台容器的 Compose 标签（`working_dir`、`config_files`、项目名）找到它，以 `/bin/dash` 运行（#832，32.3）；每次运行脚本前检查卷、辅助容器、目录权限和同路径绑定，恢复前另核对备份中的两个路径。只将引擎内这两条路径的 `mkdir -p` 送到辅助容器里真实执行，部署文件仍在本机写入。每次运行脚本前先只读列出宿主上带 `dsh-team.user` 标签的容器、`dsh-team-home-*`/`dsh-team-work-*` 卷和 `dsh-team-net-*` 网络，有不属于本次运行平台账户列表的（管理员接口 `/_platform/api/admin/users` 的全部分页，含已停用的 `knowledge@` 员工，停用不删卷；例如开发者自己 `pnpm dev` 的平台留下的资源就不在其中），就拒绝运行并指名。拒绝：在 `busy` 的同一位置、两个编辑器都开着时跑一次 `deploy/backup.sh`：以 1 退出，stderr 恰为按邮箱排序的 A、B 两行 `编辑器打开` 加固定的最后一行，平台、Document Server、其网络命名空间持有者和运行中实例的容器标识与 `StartedAt` 前后相同，备份目录为空。往返在车道最后（平台一停，容器里的确定性模型替身就没了）：先做原来车道末尾的两项 docservice 启动次数检查（往返会重启 Document Server）；A 写入 `备份恢复副本.docx`，按 forgotten 车道的做法键入不保存、改 mtime，留下一个新的 forgotten 副本，等 15 秒落定后记下副本每个文件的 sha256 和修改时间（纳秒）、Document Server 的容器标识和三个匿名卷名、A 工作区所有文件的摘要；每 5 秒跑一次 `busy`，120 秒内以 0 退出且没有输出；备份（stdout 恰为 `backup: wrote <目录>`）→ 从宿主机通过原发布端口收到平台 HTTP 应答 → 删掉副本并确认为 0 → 恢复（stdout 恰为 `restore: restored <目录>`）→ 管理员重启 A → 经 A 的代理等 Document Server 就绪；副本逐文件回到原样，Document Server 容器和匿名卷不变，没有残留的 `dsh-team-backup-*` 辅助容器，A 的工作区摘要不变。最后删除副本和文件 |
 | 凭据 | 运行日志中没有密钥 |
 
 unload 违规放行（#671，用户 2026-11-23 决定）：Chromium 158 起，ONLYOFFICE 9.4.0 每次注册 `unload` 都报控制台错误 `Permissions policy violation: unload is not allowed in this document.`；实测未保存的修改不受影响。这条报告只在同时满足三个条件时不算控制台错误：来源在平台自身的 origin 上；路径是 `/sidebar/onlyoffice/ds/9.4.0-<hash>/` 下表中的脚本；行号是表中该脚本的行号（Playwright `location().line`，从 0 起）。放行的报告以 `<脚本>:<行号>` 记入该会话的 `unloadViolations`，不限次数；Office 提示、编辑写回、AI 改写、空闲、外部失效与 forgotten 的证据行打印这个列表。

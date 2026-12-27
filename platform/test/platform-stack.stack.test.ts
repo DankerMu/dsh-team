@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
-import { mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -11,6 +10,7 @@ import {
   configuredStack,
 } from '../../scripts/test-stack-prerequisites.mjs';
 import {
+  type AccountTarget,
   disableEmployee,
   prepareDeploymentAccounts,
   registerDeploymentEmployee,
@@ -27,7 +27,6 @@ import type { DockerOutput } from './deployment-compose-fixture.ts';
 import {
   acquireDeploymentLock,
   containerDocument,
-  drainDeploymentPlatform,
   output,
   OWNER_LABEL,
   record,
@@ -100,6 +99,7 @@ import { archiveScenario } from './sidebar-archive-stack-fixture.ts';
 import type { ArchiveEvidence } from './sidebar-archive-stack-fixture.ts';
 import { converseInWorkbench, until } from './stack-browser-fixture.ts';
 import type { StackBrowserEvidence, StackSession } from './stack-browser-fixture.ts';
+import { createStackStorage, type StackStorage } from './stack-storage-fixture.ts';
 import { runUserImage } from './user-image-fixture.ts';
 import type { UserImageLifecycle } from './user-image-fixture.ts';
 
@@ -449,7 +449,7 @@ async function searchLane(
 async function converse(
   lifecycle: UserImageLifecycle,
   run: DockerOutput,
-  target: { base: string; directory: string; dataDir: string; compose: string[] },
+  target: Omit<AccountTarget, 'request'> & { storage: StackStorage },
   model: ReturnType<typeof ownedModel>,
   context: {
     evidence: ConversationEvidence;
@@ -514,6 +514,7 @@ async function converse(
     });
     // The file area's two-file archive, built in the instance without a model or a retrieval.
     const lane = {
+      storage: target.storage,
       session: panelSession(lifecycle, base, employee.email),
       exec: (args: readonly string[]) =>
         run(['exec', '--user', '1001', `dsh-team-u-${employee.id}`, ...args]),
@@ -624,11 +625,10 @@ async function composeScenario(
   const image = `dsh-team-test-${runId}:platform`;
   const project = `dsh-team-test-${runId}`;
   const network = `${project}_default`;
-  // Compose binds source and target identically: Docker Desktop needs the resolved host path.
-  // The lifecycle's private directory outlives this case: `finish()` removes it only after the
-  // exact-owned retirement, so an undrained platform never loses its bind sources while alive.
+  // The deployment files and provider are shared from the Mac. Data and overlays
+  // use separate bind sources on the Docker host, pinned by the invocation's journal.
   const directory = realpathSync(dirname(lifecycle.overlayDirectory));
-  let submitted = false;
+  let preparingStorage = false;
   let health: HealthSampler | undefined;
   let ragflowBefore: RagflowStack | undefined;
   const failures: unknown[] = [];
@@ -655,10 +655,9 @@ async function composeScenario(
     timings.platformImageBuildMs = Math.round(performance.now() - started);
     const imageId = await platformImageId(run, image);
     const dockerGid = await socketGroup(run, lifecycle, imageId);
-    const dataDir = join(directory, 'platform-data');
-    const managedDir = join(directory, 'managed');
-    await mkdir(dataDir, { mode: 0o700 });
-    await mkdir(managedDir, { mode: 0o700 });
+    preparingStorage = true;
+    const storage = await createStackStorage(run, lifecycle, imageId);
+    const { dataDir, managedDir } = storage;
     const model = ownedModel(runId, context.ragflow.seedIds);
     // A running platform cannot gain bind mounts: the provider joins before `compose up`.
     const provider = await writeModelProviderOverride(
@@ -683,12 +682,12 @@ async function composeScenario(
     };
     const { base, compose, documentServerJwt } = await writeComposeConfiguration(configuration);
     await requireDocumentServerImage(lifecycle.commandAsync, configuration);
-    submitted = true;
     await run([...compose, 'up', '-d', '--no-build', '--pull', 'never'], 120_000);
     health = sampleDocumentServerHealth(run, DOCUMENT_SERVER_STARTUP_MS);
     evidence.documentServerVolumes = await documentServerVolumes(lifecycle);
     await pollHealth(fetch, base, 60_000);
-    const target = { base, directory, dataDir, compose };
+    await storage.verify();
+    const target = { base, directory, dataDir, compose, storage };
     const lane = context.lane ?? converse;
     await lane(lifecycle, run, target, model, { ...context, jwt: documentServerJwt, health });
   } catch (error) {
@@ -697,9 +696,9 @@ async function composeScenario(
   // Never rejects; no sample runs against a container drainage retires.
   await health?.abort();
   // Drain this run's verified platform by exact-ID SIGTERM before exact-owned removal.
-  if (submitted) {
+  if (preparingStorage) {
     try {
-      await drainDeploymentPlatform(lifecycle.commandAsync, runId);
+      await lifecycle.drainStackPlatform();
     } catch (error) {
       failures.push(error);
     }
@@ -749,6 +748,8 @@ it('builds both images, starts the delivered compose platform, converses through
           ...selected,
         });
       },
+      undefined,
+      process.env.DSH_TEAM_CI_RESOURCE_JOURNAL,
     );
   } finally {
     await release();

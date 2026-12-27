@@ -5,7 +5,7 @@ import { expect } from 'vitest';
 import {
   platformAccounts,
   runScript,
-  stderrTail,
+  scriptDiagnostic,
   step,
   waitForBackupIdle,
 } from './backup-restore-fixture.ts';
@@ -19,6 +19,7 @@ import {
 import { DOCUMENT_SERVER, DOCUMENT_SERVER_NET } from './document-server-net-fixture.ts';
 import { docserviceSpawns, documentServerReady } from './office-hints-stack-fixture.ts';
 import type { ArchiveLane } from './sidebar-archive-stack-fixture.ts';
+import type { StackStorage } from './stack-storage-fixture.ts';
 import type { Admin } from './stack-admin-fixture.ts';
 
 // Tasks.md 32.3 in the local stack lane (real Document Server): deploy/backup.sh refused while
@@ -85,10 +86,12 @@ export interface BackupRefusal {
 export async function backupWhileOpen(
   run: DockerOutput,
   administrator: Admin,
+  storage: Pick<StackStorage, 'verify'>,
 ): Promise<BackupRefusal> {
   const target = await scriptTarget(run, administrator);
   const directory = await backups(target);
   const before = await containers(run);
+  await storage.verify();
   const result = await runScript(target, 'backup', [join(directory, 'refused')], nothing);
   const containersUnchanged = JSON.stringify(await containers(run)) === JSON.stringify(before);
   return { result, containersUnchanged, backups: await readdir(directory) };
@@ -126,6 +129,7 @@ const workDigest = (lane: Pick<ArchiveLane, 'exec'>) =>
   ]);
 
 export interface RoundTripLane extends ArchiveLane {
+  readonly storage: StackStorage;
   readonly run: DockerOutput;
   readonly administrator: Admin;
   /** The administrator restart of A's instance, awaited until it runs. */
@@ -153,7 +157,7 @@ export async function expectNoDocserviceRespawn(lane: RoundTripLane) {
  * keeps its container and anonymous volumes, and A's instance holds the same work tree.
  */
 export async function forgottenRoundTrip(lane: RoundTripLane, kA: string): Promise<void> {
-  const target = await scriptTarget(lane.run, lane.administrator);
+  const target = { ...(await scriptTarget(lane.run, lane.administrator)), storage: lane.storage };
   const directory = join(await backups(target), 'round-trip');
   const copy = await forgottenFiles(lane, kA);
   expect(copy.length, 'the fresh forgotten copy holds files').toBeGreaterThan(0);
@@ -166,7 +170,7 @@ export async function forgottenRoundTrip(lane: RoundTripLane, kA: string): Promi
   const backup = await runScript(target, 'backup', [directory], nothing);
   expect(
     { status: backup.status, stdout: backup.stdout },
-    stderrTail('stack backup', backup),
+    scriptDiagnostic('stack backup', backup),
   ).toEqual({
     status: 0,
     stdout: `backup: wrote ${directory}\n`,
@@ -176,7 +180,7 @@ export async function forgottenRoundTrip(lane: RoundTripLane, kA: string): Promi
   const restore = await runScript(target, 'restore', [directory, '--confirm'], nothing);
   expect(
     { status: restore.status, stdout: restore.stdout },
-    stderrTail('stack restore', restore),
+    scriptDiagnostic('stack restore', restore),
   ).toEqual({
     status: 0,
     stdout: `restore: restored ${directory}\n`,

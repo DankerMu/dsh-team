@@ -457,6 +457,9 @@ function editorLane(retire: () => Promise<void>): OfficeEditorLane {
   return {
     session: { base: BASE, directory: DIR, email: 'a@x.test', password: 'p', timeout: 500 },
     administrator: { base: BASE, cookie: 'platform_session=administrator' },
+    storage: {
+      verify: () => Promise.reject(new Error('no storage probes before both editors open')),
+    },
     ...{ exec, run: (args) => exec(args.slice(4)), retire },
     provider: () => Promise.resolve({ readBacks: 0, readBackHits: 0, requests: 0 }),
     namespaceRead: () => Promise.reject(new Error('no holder read before both editors open')),

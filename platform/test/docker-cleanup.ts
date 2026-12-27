@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { appendFileSync, readFileSync, statSync } from 'node:fs';
 import { platform } from 'node:os';
+import { posix } from 'node:path';
 import { canonicalImageReference, isAbsentResource } from './docker-command.ts';
 import type { AsyncDockerCommand, DockerCommand, DockerCommandResult } from './docker-command.ts';
 
@@ -252,14 +253,172 @@ export async function acquireDeploymentLock(path = DEPLOYMENT_LOCK): Promise<() 
   return release;
 }
 
+export function stackStorageNames(runId: string) {
+  const volume = 'dsh-team-test-' + runId + '-storage';
+  return {
+    volume,
+    holder: volume + '-holder',
+    root: '/var/lib/docker/volumes/' + volume + '/_data',
+  };
+}
+
+type StackStore = ReturnType<typeof stackStorageNames>;
+
+export function stackHolderMount(mounts: readonly unknown[], { volume, root }: StackStore) {
+  if (mounts.length !== 1) return false;
+  const mount = record(mounts[0]);
+  return (
+    mount.Type === 'volume' &&
+    mount.Driver === 'local' &&
+    mount.Name === volume &&
+    mount.Source === root &&
+    mount.Destination === root &&
+    mount.RW === true
+  );
+}
+
+function storageTarget(t: CleanupTarget, store: StackStore) {
+  return (
+    (t.kind === 'volume' && t.name === store.volume) ||
+    (t.kind === 'container' && t.name === store.holder)
+  );
+}
+
+export interface StackDrain {
+  readonly platformId: string | undefined;
+}
+
+function requireContainerGone(command: DockerCommand, name: string) {
+  const result = command(['container', 'inspect', name], 30_000);
+  if (!isAbsentResource(result, 'container', name))
+    throw new Error('Stack container absence unconfirmed');
+}
+
+// A bind is not a Docker volume reference. Check unregistered consumers too, including
+// a backup helper left by an interrupted script. Inspect only names, IDs and mounts.
+function requireNoConsumers(command: DockerCommand, storage: StackStore) {
+  const list = ['container', 'ls', '--all', '--quiet', '--no-trunc'];
+  const ids = output(command(list, 30_000), list).trim().split(/\s+/).filter(Boolean);
+  let holderId: string | undefined;
+  for (const id of ids) {
+    if (!/^[a-f0-9]{64}$/.test(id)) throw new Error('Invalid stack container inventory');
+    const args = [
+      'container',
+      'inspect',
+      '--format',
+      '[{{json .Id}},{{json .Name}},{{json .Mounts}}]',
+      id,
+    ];
+    const value: unknown = consumerDocument(command(args, 30_000));
+    if (
+      !Array.isArray(value) ||
+      value[0] !== id ||
+      typeof value[1] !== 'string' ||
+      !Array.isArray(value[2])
+    )
+      throw new Error('Stack consumer inspection unconfirmed');
+    if (value[1] === '/' + storage.holder) {
+      if (holderId !== undefined || !stackHolderMount(value[2], storage))
+        throw new Error('Stack holder mount unconfirmed');
+      holderId = id;
+      continue;
+    }
+    for (const mount of value[2].map(record)) requireUnrelatedMount(mount, storage);
+  }
+  return holderId;
+}
+
+function consumerDocument(result: DockerCommandResult): unknown {
+  try {
+    if (result.status === 0 && !result.error) return JSON.parse(result.stdout);
+  } catch {
+    // Do not relay unrelated mount paths from a malformed response.
+  }
+  throw new Error('Stack consumer inspection unavailable');
+}
+
+function requireUnrelatedMount(mount: Record<string, unknown>, { volume, root }: StackStore) {
+  if (mount.Type === 'tmpfs') return;
+  const source = mount.Source;
+  if (
+    typeof source !== 'string' ||
+    !source.startsWith('/') ||
+    posix.normalize(source) !== source ||
+    mount.Name === volume ||
+    source === root ||
+    source.startsWith(root + '/') ||
+    root.startsWith(source.replace(/\/$/, '') + '/')
+  )
+    throw new Error('Stack storage consumer remains or cannot be excluded');
+}
+
+function removeDrainedStackPlatform(command: DockerCommand, id: string, runId: string) {
+  if (!/^[a-f0-9]{64}$/.test(id)) throw new Error('Invalid drained platform identity');
+  const result = command(['container', 'inspect', id], 30_000);
+  if (isAbsentResource(result, 'container', id)) return;
+  const container = containerDocument(result);
+  const state = record(container.State);
+  const stopped = state.Status === 'exited' && state.ExitCode === 0 && state.OOMKilled === false;
+  if (
+    container.Id !== id ||
+    container.Name !== '/' + DEPLOYMENT_PLATFORM ||
+    record(record(container.Config).Labels)[OWNER_LABEL] !== runId ||
+    state.Running !== false ||
+    !(stopped || state.Status === 'created')
+  )
+    throw new Error('Stack platform changed after drain');
+  // A restart between inspection and removal must fail the removal at the daemon.
+  const remove = ['container', 'rm', '--volumes', id];
+  output(command(remove, 30_000), remove);
+  requireContainerGone(command, id);
+}
+
+function retireStackContainers(
+  command: DockerCommand,
+  targets: readonly CleanupTarget[],
+  runId: string,
+  storage: StackStore,
+  drain: StackDrain,
+) {
+  const ownership = { [OWNER_LABEL]: runId };
+  if (drain.platformId !== undefined) removeDrainedStackPlatform(command, drain.platformId, runId);
+  requireContainerGone(command, DEPLOYMENT_PLATFORM);
+  for (const target of targets.filter((t) => t.kind === 'container').reverse()) {
+    if (target.name === DEPLOYMENT_PLATFORM || target.name === storage.holder) continue;
+    removeOwned(command, 'container', target.name, runId, target.ownership ?? ownership);
+  }
+  const holder = targets.find((t) => t.kind === 'container' && t.name === storage.holder);
+  const holderId = requireNoConsumers(command, storage);
+  if (holderId !== undefined) {
+    if (!holder) throw new Error('Stack holder registration missing');
+    deepStrictEqual(holder.ownership, ownership, 'Invalid stack holder ownership');
+    removeOwned(command, 'container', holderId, runId, ownership);
+  }
+  if (holder) requireContainerGone(command, storage.holder);
+}
+
 export function cleanupTargets(
   command: DockerCommand,
   targets: readonly CleanupTarget[],
   runId: string,
   failures: unknown[],
-): void {
+  drain?: StackDrain,
+): boolean {
+  const before = failures.length;
+  const storage = stackStorageNames(runId);
+  const protectedStorage = targets.some((t) => storageTarget(t, storage));
+  if (protectedStorage) {
+    try {
+      if (!drain) throw new Error('Stack cleanup requires confirmed platform drainage');
+      retireStackContainers(command, targets, runId, storage, drain);
+    } catch (error) {
+      failures.push(error);
+      return false;
+    }
+  }
   // Containers before networks, then their persistent volumes and images; each remains exact-owned.
   for (const kind of ['container', 'network', 'volume', 'image'] as const) {
+    if (protectedStorage && kind === 'container') continue;
     for (const target of targets.filter((candidate) => candidate.kind === kind).reverse()) {
       try {
         removeOwned(command, kind, target.name, runId, target.ownership, target.networkId);
@@ -268,6 +427,7 @@ export function cleanupTargets(
       }
     }
   }
+  return !protectedStorage || failures.length === before;
 }
 
 /** Publish before creation so an independent finalizer survives the test process. */
@@ -343,14 +503,18 @@ export function readCleanupJournal(path: string): CleanupJournalEntry[] {
     });
 }
 
-/** Runs whose own registration includes the fixed deployment platform. */
-export function deploymentPlatformRuns(entries: readonly CleanupJournalEntry[]): string[] {
-  const runs = entries.flatMap(({ runId, target }) =>
+export function registeredPlatform(target: CleanupTarget, runId: string) {
+  return (
     target.kind === 'container' &&
     target.name === DEPLOYMENT_PLATFORM &&
     JSON.stringify(target.ownership) === JSON.stringify({ [OWNER_LABEL]: runId })
-      ? [runId]
-      : [],
+  );
+}
+
+/** Runs whose own registration includes the fixed deployment platform. */
+export function deploymentPlatformRuns(entries: readonly CleanupJournalEntry[]): string[] {
+  const runs = entries.flatMap(({ runId, target }) =>
+    registeredPlatform(target, runId) ? [runId] : [],
   );
   return [...new Set(runs)];
 }
@@ -377,9 +541,9 @@ async function retireDeploymentRun(
     return;
   }
   try {
-    await drainDeploymentPlatform(retirement.commandAsync, runId);
+    const platformId = await drainDeploymentPlatform(retirement.commandAsync, runId);
     retirement.requireSettled();
-    cleanupTargets(retirement.command, targets, runId, failures);
+    cleanupTargets(retirement.command, targets, runId, failures, { platformId });
   } catch (error) {
     failures.push(error);
   } finally {
@@ -402,7 +566,18 @@ export async function retireCleanupJournal(
   failures: unknown[],
 ): Promise<void> {
   const runs = new Map<string, CleanupTarget[]>();
-  for (const { runId, target } of entries) runs.set(runId, [...(runs.get(runId) ?? []), target]);
+  for (const { runId, target } of entries) {
+    if (/^dsh-team-test-[a-f0-9-]{36}-storage(?:-holder)?$/.test(target.name)) {
+      if (
+        !storageTarget(target, stackStorageNames(runId)) ||
+        target.ownership?.[OWNER_LABEL] !== runId
+      ) {
+        failures.push(new Error('Inconsistent stack storage journal entry'));
+        return;
+      }
+    }
+    runs.set(runId, [...(runs.get(runId) ?? []), target]);
+  }
   const deployments = new Set(deploymentPlatformRuns(entries));
   for (const [runId, targets] of [...runs].reverse()) {
     if (deployments.has(runId)) await retireDeploymentRun(runId, targets, retirement, failures);

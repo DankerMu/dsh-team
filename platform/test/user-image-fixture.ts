@@ -2,7 +2,7 @@ import { deepStrictEqual } from 'node:assert';
 import { randomUUID } from 'node:crypto';
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { profileSeedScript } from './profile-seed-fixture.ts';
 import { runOfficeConvert } from './office-convert-fixture.ts';
@@ -15,12 +15,14 @@ import { createDockerCommands, isAbsentResource } from './docker-command.ts';
 import type { AsyncDockerCommand, DockerCommand, DockerCommandResult } from './docker-command.ts';
 import {
   cleanupTargets,
+  drainDeploymentPlatform,
   output,
   OWNER_LABEL,
   registerCleanupTarget,
+  registeredPlatform,
   removeOwned,
 } from './docker-cleanup.ts';
-import type { CleanupTarget } from './docker-cleanup.ts';
+import type { CleanupTarget, StackDrain } from './docker-cleanup.ts';
 import type {
   DeploymentSetupEvidence,
   DeploymentSetupOperation,
@@ -123,6 +125,7 @@ export interface UserImageLifecycle {
   readonly overlayDirectory: string;
   readonly seccomp: string;
   readonly repositoryRoot: string;
+  drainStackPlatform: () => Promise<void>;
   registerContainer: (name: string) => void;
   registerResource: (
     kind: 'container' | 'volume' | 'image' | 'network',
@@ -277,6 +280,7 @@ export function runUserImage(
   injectedCommand: DockerCommand | undefined,
   scenario: UserImageScenario,
   setup?: DeploymentSetupEvidence,
+  stackJournal?: string,
 ): Promise<UserImageResult>;
 export function runUserImage(
   probe: Probe | 'web-startup' | 'managed-policy' | 'container-start',
@@ -284,6 +288,7 @@ export function runUserImage(
   injectedCommand?: DockerCommand,
   extra?: Partial<WebStartupBoundary> | UserImageScenario,
   setup?: DeploymentSetupEvidence,
+  stackJournal?: string,
 ): UserImageResult | Promise<UserImageResult> {
   if (probe === 'web-startup') {
     return Promise.resolve().then(() =>
@@ -295,7 +300,15 @@ export function runUserImage(
       const preparation = setup?.begin('user-image-preparation');
       setup?.cleanup('resources', 'unconfirmed');
       try {
-        return runImageLifecycle(probe, assertOutput, injectedCommand, extra, setup, preparation);
+        return runImageLifecycle(
+          probe,
+          assertOutput,
+          injectedCommand,
+          extra,
+          setup,
+          preparation,
+          stackJournal,
+        );
       } catch (error) {
         preparation?.fail();
         throw error;
@@ -476,7 +489,7 @@ export function buildUserImageExpectingFailure(
   const runId = randomUUID();
   const tag = 'primary' in options ? 'inconsistent-catalog' : `incompatible-${options.plugin}`;
   const image = `dsh-team-test-${runId}:${tag}`;
-  const config = mkdtempSync(join(tmpdir(), 'dsh-team-test-docker-'));
+  const config = privateDockerDirectory();
   const copy = mkdtempSync(join(tmpdir(), 'dsh-team-test-plugin-'));
   // Unbounded mode retains the build's own stderr; the bounded mode redacts it.
   const { command } = createDockerCommands(repositoryRoot, config, false, injectedCommand);
@@ -541,6 +554,11 @@ function prepareUserImage(
   return imageId;
 }
 
+function privateDockerDirectory(stackJournal?: string) {
+  const parent = stackJournal ? dirname(stackJournal) : tmpdir();
+  return mkdtempSync(join(parent, 'dsh-team-test-docker-'));
+}
+
 function runImageLifecycle(
   probe: Probe | 'web-startup' | 'managed-policy' | 'container-start',
   assertOutput: (stdout: string) => void,
@@ -548,13 +566,14 @@ function runImageLifecycle(
   extra?: Partial<WebStartupBoundary> | UserImageScenario,
   setup?: DeploymentSetupEvidence,
   preparation?: DeploymentSetupOperation,
+  stackJournal?: string,
 ): UserImageResult | Promise<UserImageResult> {
   const runId = randomUUID();
   const image = `dsh-team-test-${runId}:${probe}`;
   const container = `dsh-team-test-${runId}-${probe}`;
   const { volume, workVolume } = lifecycleVolumes(probe, runId);
   const containers = [container];
-  const config = mkdtempSync(join(tmpdir(), 'dsh-team-test-docker-'));
+  const config = privateDockerDirectory(stackJournal);
   const hasScenario = probe === 'managed-policy' || probe === 'container-start';
   const { command, commandAsync } = createDockerCommands(
     repositoryRoot,
@@ -565,9 +584,10 @@ function runImageLifecycle(
   const failures: unknown[] = [];
   const targets: CleanupTarget[] = [];
   let stdout = '';
+  let drain: StackDrain | undefined;
   function finish(): UserImageResult {
     const beforeCleanup = failures.length;
-    cleanupTargets(command, targets, runId, failures);
+    const detached = cleanupTargets(command, targets, runId, failures, drain);
     if (
       targets.some(
         (target) => target.kind === 'network' && target.ownership?.[OWNER_LABEL] === runId,
@@ -589,7 +609,9 @@ function runImageLifecycle(
       }
     }
     try {
-      rmSync(config, { recursive: true });
+      // The outer stack runner owns this private parent until journal replay succeeds.
+      if (detached && (!stackJournal || failures.length === beforeCleanup))
+        rmSync(config, { recursive: true });
     } catch (error) {
       failures.push(error);
     }
@@ -669,6 +691,12 @@ function runImageLifecycle(
         overlayDirectory,
         seccomp: join(repositoryRoot, 'images/seccomp/dsh-user.json'),
         repositoryRoot,
+        drainStackPlatform: async () => {
+          drain = undefined;
+          if (!targets.some((target) => registeredPlatform(target, runId)))
+            throw new Error('Stack platform registration missing');
+          drain = { platformId: await drainDeploymentPlatform(commandAsync, runId) };
+        },
         registerContainer: (name: string): void => {
           if (!containers.includes(name)) containers.push(name);
           registerCleanupTarget(targets, runId, { kind: 'container', name });

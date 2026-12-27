@@ -495,6 +495,38 @@ it.each<[string, (journal: string) => void, number]>([
   }
 });
 
+const register =
+  (
+    runId: string,
+    kind: string,
+    name: string,
+    ownership: Record<string, string> = { [OWNER_LABEL]: runId },
+  ): Cases =>
+  (env) => {
+    const target = { kind, name, ownership };
+    appendFileSync(
+      env.DSH_TEAM_CI_RESOURCE_JOURNAL ?? '',
+      JSON.stringify({ runId, target }) + '\n',
+    );
+    return settled(0);
+  };
+it('retains the stack journal when a storage entry lacks platform drain authority', async () => {
+  const id = randomUUID();
+  const volume = 'dsh-team-test-' + id + '-storage';
+  const result = await run({
+    spawnCases: register(id, 'volume', volume),
+    answer: (args) =>
+      args[0] === 'volume' && args[1] === 'inspect'
+        ? { status: 1, stdout: '', stderr: 'Error: No such volume: ' + volume + '\n' }
+        : undefined,
+  });
+  try {
+    expect(result.code).toBe(1);
+    expect(readFileSync(join(result.runDir, 'cleanup.journal'), 'utf8')).toContain(volume);
+  } finally {
+    await rm(result.runDir, { recursive: true, force: true });
+  }
+});
 it('retires a registered fixed platform only under the injected deployment lock', async () => {
   const runId = randomUUID();
   const order: string[] = [];
@@ -502,15 +534,7 @@ it('retires a registered fixed platform only under the injected deployment lock'
   let present = true;
   const ok = (stdout = '') => ({ status: 0, stdout, stderr: '' });
   const result = await run({
-    spawnCases: (env) => {
-      const ownership = { [OWNER_LABEL]: runId };
-      const target = { kind: 'container', name: 'dsh-team-platform', ownership };
-      appendFileSync(
-        env.DSH_TEAM_CI_RESOURCE_JOURNAL ?? '',
-        `${JSON.stringify({ runId, target })}\n`,
-      );
-      return settled(0);
-    },
+    spawnCases: register(runId, 'container', 'dsh-team-platform'),
     acquireLock: () => {
       order.push('lock');
       return Promise.resolve(() => {
@@ -554,18 +578,7 @@ it('retains the journal when the post-retirement label inventory still lists a r
   const runId = randomUUID();
   const inventories: string[] = [];
   const result = await run({
-    spawnCases: (env) => {
-      const target = {
-        kind: 'network',
-        name: 'dsh-team-late',
-        ownership: { [OWNER_LABEL]: runId },
-      };
-      appendFileSync(
-        env.DSH_TEAM_CI_RESOURCE_JOURNAL ?? '',
-        `${JSON.stringify({ runId, target })}\n`,
-      );
-      return settled(0);
-    },
+    spawnCases: register(runId, 'network', 'dsh-team-late'),
     // The registered name is absent; a daemon-side late creation still carries the label.
     answer: (args) => {
       if (args.includes('ls')) {
@@ -605,18 +618,7 @@ it('retains the journal when a resource still lists under its record ownership a
   const runId = randomUUID();
   const inventories: string[] = [];
   const result = await run({
-    spawnCases: (env) => {
-      const target = {
-        kind: 'volume',
-        name: 'dsh-team-home-u1',
-        ownership: { 'dsh-team.user': 'u1' },
-      };
-      appendFileSync(
-        env.DSH_TEAM_CI_RESOURCE_JOURNAL ?? '',
-        `${JSON.stringify({ runId, target })}\n`,
-      );
-      return settled(0);
-    },
+    spawnCases: register(runId, 'volume', 'dsh-team-home-u1', { 'dsh-team.user': 'u1' }),
     // Retirement finds the registered volume absent; only its own ownership label still lists one.
     answer: (args) => {
       if (args.includes('ls')) {

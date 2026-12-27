@@ -346,3 +346,99 @@ it('throws, naming the script, once a platform that never answers outlasts the b
     at: 30_000,
   });
 }, 30_000);
+
+it.each([
+  [
+    'restore',
+    'content digest mismatch after unpacking platform-data.tar',
+    'directory/content-mismatch/platform-data',
+  ],
+  ['restore', 'cannot unpack managed-config.tar', 'directory/unpack/managed-config'],
+  ['restore', 'cannot digest documentserver-1.tar', 'document-server/digest'],
+  [
+    'restore',
+    'content digest mismatch after unpacking volume-dsh-team-work-a1b2c3d4e5f6.tar',
+    'employee/content-mismatch',
+  ],
+  ['restore', 'cannot start the services', 'startup/compose'],
+  ['restore', 'cannot create /private/marker', 'directory/create'],
+  ['restore', 'unknown /private/marker', 'directory/unknown'],
+  ['backup', 'cannot stop the employee containers', 'shutdown/employee'],
+  ['backup', 'cannot archive platform-data.tar', 'directory/archive/platform-data'],
+  ['backup', 'opaque private marker', 'unknown'],
+] as const)(
+  'reports the %s failure and reconnect failure without relaying %s',
+  async (script, reason, diagnostic) => {
+    const { target } = await fakeDeployment();
+    const footer =
+      script === 'restore'
+        ? 'restore: stopped at restoring /private/marker; the restore is unfinished, fix the cause and run the same command again'
+        : '';
+    await writeFile(
+      join(target.cwd, 'deploy', script + '.sh'),
+      `echo 'private marker' >&2\necho '${script}: ${reason}' >&2\necho '${footer}' >&2\nexit 7\n`,
+    );
+    const outcome = runScript(
+      { ...target, origin: 'invalid-private-origin' },
+      script,
+      ['sample'],
+      () => Promise.resolve(),
+    );
+
+    await expect(outcome).rejects.toThrow(
+      new Error(`${script} (exit 7) ${diagnostic}, platform reconnect failed`),
+    );
+  },
+  30_000,
+);
+
+it.each(['backup', 'restore'] as const)(
+  'still fails after %s succeeds if the platform never reconnects',
+  async (script) => {
+    const { target } = await fakeDeployment();
+    await writeFile(join(target.cwd, 'deploy', script + '.sh'), 'echo private >&2\nexit 0\n');
+    await expect(
+      runScript({ ...target, origin: 'invalid-private-origin' }, script, ['sample'], () =>
+        Promise.resolve(),
+      ),
+    ).rejects.toThrow(new Error(script + ' (exit 0), platform reconnect failed'));
+  },
+  30000,
+);
+
+it('settles the observer even when the failed script also loses the platform connection', async () => {
+  const { target } = await fakeDeployment('echo "backup: cannot stop the platform" >&2\nexit 2\n');
+  let observed = 0;
+  const settleRestart = () => {
+    observed++;
+    return Promise.reject(new Error('private detail'));
+  };
+  const outcome = runScript(
+    { ...target, origin: 'invalid-private-origin', settleRestart },
+    'backup',
+    ['sample'],
+    () => Promise.resolve(),
+  );
+  await expect(outcome).rejects.toThrow(
+    new Error(
+      'backup (exit 2) shutdown/compose, platform reconnect failed, deployment observer failed',
+    ),
+  );
+  expect(observed).toBe(1);
+}, 30000);
+
+it('preserves the exact expected busy refusal with a successful reconnect and observer', async () => {
+  const refusal = 'backup: 忙碌或状态未知，什么都没有停止；确认没有员工在工作后加 --force 重跑';
+  const { target } = await fakeDeployment(`echo '${refusal}' >&2\nexit 1\n`);
+  const { origin, seen } = await flaky(0, 200);
+  let observed = -1;
+  const settleRestart = () => {
+    observed = seen.requests;
+    return Promise.resolve();
+  };
+  const result = await runScript({ ...target, origin, settleRestart }, 'backup', ['sample'], () =>
+    Promise.resolve(),
+  );
+  expect(observed).toBe(1);
+  expect(result).toEqual({ status: 1, stdout: '', stderr: refusal + '\n' });
+}, 30000);

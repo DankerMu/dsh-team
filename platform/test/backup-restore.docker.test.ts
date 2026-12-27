@@ -7,7 +7,7 @@ import {
   deploymentState,
   helperContainers,
   runDeployScript,
-  stderrTail,
+  scriptDiagnostic,
   step,
 } from './backup-restore-fixture.ts';
 import { record } from './container-start-docker-fixture.ts';
@@ -203,7 +203,7 @@ it('backs up a deployment with two employees and restores their files, Sessions,
         // Compose writes its progress to stderr; stdout carries only the script's own lines.
         expect(
           { status: backup.status, stdout: backup.stdout },
-          stderrTail('backup', backup),
+          scriptDiagnostic('backup', backup),
         ).toEqual({
           status: 0,
           stdout: `backup: wrote ${target}\n`,
@@ -241,7 +241,7 @@ it('backs up a deployment with two employees and restores their files, Sessions,
 
         expect(
           { status: restored.status, stdout: restored.stdout },
-          stderrTail('restore', restored),
+          scriptDiagnostic('restore', restored),
         ).toEqual({
           status: 0,
           stdout: `restore: restored ${target}\n`,
@@ -419,7 +419,7 @@ it('refuses a backup during a running turn, records it with --force, and restart
 
         expect(
           { status: forced.status, stdout: forced.stdout },
-          stderrTail('forced backup', forced),
+          scriptDiagnostic('forced backup', forced),
         ).toEqual({
           status: 0,
           stdout: `backup: interrupted: ${employee.id}\t回合运行中\nbackup: wrote ${forcedTarget}\n`,
@@ -443,7 +443,7 @@ it('refuses a backup during a running turn, records it with --force, and restart
         // The restart after the failure adds Compose's progress lines after the reason.
         expect(
           { status: failed.status, stdout: failed.stdout },
-          stderrTail('backup with a failed stop', failed),
+          scriptDiagnostic('backup with a failed stop', failed),
         ).toEqual({ status: 1, stdout: '' });
         expect(failed.stderr.split('\n')).toContain('backup: cannot stop the employee containers');
         expect(await readdir(backups)).toEqual(['forced']);

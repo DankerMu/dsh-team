@@ -6,14 +6,16 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import type * as Os from 'node:os';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { afterEach, expect, it, vi } from 'vitest';
+import { dirname, join } from 'node:path';
+import { runUserImage } from './user-image-fixture.ts';
+import { afterEach, expect, it, vi, onTestFinished } from 'vitest';
 import {
   acquireDeploymentLock,
   cleanupTargets,
   OWNER_LABEL,
   output,
   registerCleanupTarget,
+  readCleanupJournal,
   removeOwned,
   retireCleanupJournal,
 } from './docker-cleanup.ts';
@@ -190,6 +192,8 @@ interface EngineResource {
   readonly name: string;
   readonly id: string;
   readonly labels: Record<string, string>;
+  mounts?: unknown[];
+  removal?: 'fail' | 'remain' | 'renamed';
   status?: 'created' | 'running' | 'exited';
 }
 
@@ -219,8 +223,31 @@ function engine(resources: EngineResource[], exit = { code: 0, oom: false }) {
             OOMKilled: resource.status === 'exited' && exit.oom,
           },
         };
+  const inspect = (resource: EngineResource, args: readonly string[]) => {
+    const format = args.indexOf('--format');
+    if (format === -1) return ok(`${JSON.stringify([document(resource)])}\n`);
+    if (args[format + 1]?.includes('.Mounts'))
+      return ok(JSON.stringify([resource.id, '/' + resource.name, resource.mounts ?? []]));
+    const label = /"([^"]+)"/.exec(String(args[format + 1]))?.[1] ?? '';
+    return ok(`${resource.labels[label] ?? '<no value>'}\n`);
+  };
+  const remove = (resource: EngineResource, reference: string) => {
+    if (resource.removal === 'fail') return { status: 1, stdout: '', stderr: 'rm denied' };
+    if (resource.removal === 'remain') return ok(reference);
+    resources.splice(resources.indexOf(resource), 1);
+    if (resource.removal === 'renamed') resources.push({ ...resource, name: 'renamed' });
+
+    return ok(`${reference}\n`);
+  };
   const command: DockerCommand = (args) => {
     calls.push([...args]);
+    if (args[0] === 'container' && args[1] === 'ls')
+      return ok(
+        resources
+          .filter((r) => r.kind === 'container')
+          .map((r) => r.id)
+          .join('\n'),
+      );
     const scoped = ['container', 'network', 'volume', 'image'].includes(args[0] ?? '');
     const kind = scoped ? String(args[0]) : 'container';
     const verb = scoped ? args[1] : args[0];
@@ -230,21 +257,13 @@ function engine(resources: EngineResource[], exit = { code: 0, oom: false }) {
         candidate.kind === kind && (candidate.name === reference || candidate.id === reference),
     );
     if (resource === undefined) return absent(kind, reference);
-    if (verb === 'inspect') {
-      const format = args.indexOf('--format');
-      if (format === -1) return ok(`${JSON.stringify([document(resource)])}\n`);
-      const label = /"([^"]+)"/.exec(String(args[format + 1]))?.[1] ?? '';
-      return ok(`${resource.labels[label] ?? '<no value>'}\n`);
-    }
+    if (verb === 'inspect') return inspect(resource, args);
     if (verb === 'kill') {
       resource.status = 'exited';
       return ok(`${resource.id}\n`);
     }
     if (verb === 'wait') return ok(`${String(exit.code)}\n`);
-    if (verb === 'rm') {
-      resources.splice(resources.indexOf(resource), 1);
-      return ok(`${reference}\n`);
-    }
+    if (verb === 'rm') return remove(resource, reference);
     throw new Error(`Unexpected fixture Docker operation ${args.join(' ')}`);
   };
   const retirement = (overrides: Partial<JournalRetirement> = {}): JournalRetirement => ({
@@ -592,4 +611,198 @@ it('refuses a deployment lock on an unsupported platform before any launch', asy
     expect(host.spawned).toEqual([]);
     expect(existsSync(path)).toBe(false);
   });
+});
+
+function storageRun(owner: string, fault: string) {
+  const volume = 'dsh-team-test-' + owner + '-storage';
+  const holder = volume + '-holder';
+  const root = '/var/lib/docker/volumes/' + volume + '/_data';
+  const labels = { [OWNER_LABEL]: owner };
+  const rows = deploymentRun(owner, 'employee');
+  const resources = deploymentResources(owner, 'employee', 'running');
+  for (const [kind, name, id] of [
+    ['volume', volume, 'v'],
+    ['container', holder, 'c'],
+  ] as const) {
+    rows.push({ runId: owner, target: { kind, name, ownership: labels } });
+    resources.push({ kind, name, id: id.repeat(64), labels });
+  }
+  const [platform, employee, , keeper] = resources;
+  if (!platform || !employee || !keeper) throw Error('missing storage consumers');
+  platform.mounts = [{ Type: 'bind', Source: root + '/platform-data' }];
+  employee.mounts = [{ Type: 'bind', Source: root + '/managed/employee.patch.yml' }];
+  keeper.mounts = [
+    { Type: 'volume', Name: volume, Source: root, Driver: 'local', Destination: root, RW: true },
+  ];
+  if (fault === 'platform rm') platform.removal = 'fail';
+  if (fault === 'platform retained') platform.removal = 'remain';
+  if (fault === 'platform renamed') platform.removal = 'renamed';
+  if (fault === 'employee retained') employee.removal = 'remain';
+  if (fault === 'holder retained') keeper.removal = 'remain';
+  if (fault === 'holder changed') keeper.mounts = [];
+  if (fault === 'helper')
+    resources.push({
+      kind: 'container',
+      name: 'dsh-team-backup-389-1',
+      id: 'd'.repeat(64),
+      labels: {},
+      mounts: platform.mounts,
+    });
+  if (fault === 'pre-start') resources.splice(0, 2);
+  return { volume, holder, resources, rows };
+}
+
+it.each([
+  'drain',
+  'platform rm',
+  'platform retained',
+  'platform renamed',
+  'employee retained',
+  'holder retained',
+  'helper',
+  'inventory',
+  'missing platform record',
+  'wrong invocation',
+  'holder changed',
+  'holder omitted',
+  'restarted',
+  'invalid mounts',
+])('replaying a stack journal retains the backing volume on %s', async (fault) => {
+  const f = storageRun(runA, fault);
+  if (fault === 'missing platform record') f.rows.shift();
+
+  if (fault === 'wrong invocation')
+    f.rows = f.rows.map((row) => (row.target.kind === 'volume' ? { ...row, runId: runB } : row));
+  if (fault === 'invalid mounts')
+    f.resources.push({
+      kind: 'container',
+      name: 'unknown',
+      id: 'f'.repeat(64),
+      labels: {},
+      mounts: [
+        {
+          Type: 'bind',
+          Source: '/var/lib/docker/volumes/../volumes/' + f.volume + '/_data/managed',
+        },
+      ],
+    });
+  const fixture = engine(f.resources, { code: fault === 'drain' ? 1 : 0, oom: false });
+  const failures: unknown[] = [];
+  const retirement = fixture.retirement();
+  const command: DockerCommand = (args, timeout) =>
+    fault === 'holder omitted' && args[1] === 'ls'
+      ? { status: 0, stderr: '', stdout: '' }
+      : fault === 'inventory' && args[1] === 'ls'
+        ? { status: 1, stderr: 'unconfirmed', stdout: '' }
+        : retirement.command(args, timeout);
+  const requireSettled = () => {
+    const platform = f.resources.find((r) => r.id === platformId);
+    if (fault === 'restarted' && platform) platform.status = 'running';
+  };
+  await retireCleanupJournal(f.rows, { ...retirement, command, requireSettled }, failures);
+  expect(failures.length).toBeGreaterThan(0);
+  expect(f.resources.map((r) => r.name)).toEqual(expect.arrayContaining([f.holder, f.volume]));
+  expect(fixture.calls.some((a) => a.includes('rm') && a[0] === 'volume')).toBe(false);
+  if (fault !== 'holder retained')
+    expect(
+      fixture.calls.some(
+        (a) => a.includes('rm') && [f.holder, 'c'.repeat(64)].includes(a.at(-1) ?? ''),
+      ),
+    ).toBe(false);
+});
+
+it.each(['running', 'pre-start'])(
+  'replays a %s stack under lock and proves consumer absence before releasing the holder',
+  async (state) => {
+    const f = storageRun(runA, state);
+    const fixture = engine(f.resources);
+    const failures: unknown[] = [];
+    await retireCleanupJournal(f.rows, fixture.retirement(), failures);
+    expect(failures).toEqual([]);
+    const removed = fixture
+      .mutations()
+      .filter((a) => a.includes('rm'))
+      .map((a) => a.at(-1));
+    expect(removed.slice(-2)).toEqual(['c'.repeat(64), f.volume]);
+    expect(fixture.calls[0]).toEqual(['lock']);
+    expect(fixture.calls.at(-1)).toEqual(['release']);
+    expect(f.resources).toEqual([]);
+    if (state === 'running') {
+      const after = fixture.calls.findIndex((a) => a.includes('rm') && a.at(-1) === 'c'.repeat(64));
+      const before = fixture.calls.findIndex((a) => a.includes('rm') && a.at(-1) === platformId);
+      expect(before).toBeGreaterThan(0);
+      expect(fixture.calls[before]).toEqual(['container', 'rm', '--volumes', platformId]);
+      expect(fixture.calls.slice(before + 1, after)).toContainEqual([
+        'container',
+        'inspect',
+        platformId,
+      ]);
+      expect(fixture.calls.slice(before + 1, after)).toContainEqual([
+        'container',
+        'inspect',
+        'dsh-team-platform',
+      ]);
+    }
+  },
+);
+
+it.each([
+  'unregistered',
+  'drain',
+  'platform retained',
+  'employee retained',
+  'helper',
+  'pre-start',
+  'running',
+])('guards actual user-image finish after stack %s', async (fault) => {
+  const home = await mkdtemp(join(tmpdir(), 'dsh-team-stack-'));
+  onTestFinished(() => rm(home, { recursive: true, force: true }));
+  vi.stubEnv('DSH_TEAM_CI_RESOURCE_JOURNAL', join(home, 'cleanup.journal'));
+  const fixture = engine([], { code: fault === 'drain' ? 1 : 0, oom: false });
+  const engineCommand = fixture.retirement().command;
+  const command: DockerCommand = (args, timeout) => {
+    if (args[0] === 'version' || args[0] === 'build')
+      return { status: 0, stdout: '29.1.3', stderr: '' };
+    if (args[0] === 'image' && args.includes('{{.Id}}'))
+      return { status: 0, stdout: 'sha256:' + 'a'.repeat(64), stderr: '' };
+    return engineCommand(args, timeout);
+  };
+  let scratch = '';
+  const worker = runUserImage(
+    'container-start',
+    () => undefined,
+    command,
+    async (lifecycle) => {
+      scratch = dirname(lifecycle.overlayDirectory);
+      const f = storageRun(lifecycle.runId, fault);
+      if (fault === 'unregistered') f.rows.shift();
+      for (const { target } of f.rows)
+        await lifecycle.registerResourceAsync(target.kind, target.name, target.ownership ?? {});
+      fixture.resources.push(...f.resources);
+      await lifecycle.drainStackPlatform();
+      if (fault === 'pre-start') throw Error('original setup failure');
+      return 'done';
+    },
+    undefined,
+    process.env.DSH_TEAM_CI_RESOURCE_JOURNAL,
+  );
+  if (fault === 'running') await expect(worker).resolves.toMatchObject({ stdout: 'done' });
+  else await expect(worker).rejects.toThrow(fault === 'pre-start' ? 'original setup failure' : /./);
+  const retained = fault !== 'running' && fault !== 'pre-start';
+  expect(fixture.resources.some((r) => r.name.endsWith('-storage'))).toBe(retained);
+  expect(fixture.resources.some((r) => r.name.endsWith('-holder'))).toBe(retained);
+  expect(existsSync(scratch)).toBe(retained);
+  expect(dirname(scratch)).toBe(home);
+  if (retained) expect(fixture.mutations().some((a) => a[0] === 'volume')).toBe(false);
+  else expect(fixture.resources).toEqual([]);
+  const replay: unknown[] = [];
+  await retireCleanupJournal(
+    readCleanupJournal(join(home, 'cleanup.journal')),
+    fixture.retirement(),
+    replay,
+  );
+  expect(replay.length > 0).toBe(retained);
+  if (fault === 'unregistered') expect(fixture.mutations()).toEqual([]);
+  expect(fixture.resources.some((r) => r.name.endsWith('-holder'))).toBe(retained);
+  expect(fixture.resources.some((r) => r.name.endsWith('-storage'))).toBe(retained);
 });

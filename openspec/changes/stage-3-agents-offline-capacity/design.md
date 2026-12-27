@@ -209,6 +209,8 @@ PR 顺序（`pr-order`）：每个专业 Agent 的 PR 只加它自己的预设�
 
 `deploy/restore.sh <备份目录> --confirm`（同样在部署目录里运行）是反向，所有检查在任何写入之前完成：全部校验和一致；`backup.json` 记录的镜像 ID 都在主机上；主机上没有清单之外的 `dsh-team-home-*`、`dsh-team-work-*` 卷（备份之后注册的员工，列出卷名后拒绝，由运营方决定）。随后停全部服务，删除已停止的员工实例容器（数据在卷里），按记录的名称和 `dsh-team.user` 标签创建或清空员工卷再写回，写回平台数据目录、受管配置目录、`.env` 和 `deploy/`；Document Server 先 `compose up --no-start documentserver` 让容器存在（新主机上这一步创建它的匿名卷），再按挂载路径写入它当前的卷；逐卷重算摘要与备份一致后启动并检查 `/healthz`。平台启动时的对账把容器已不存在的实例行转为停止。新主机恢复：先用同版本离线包 `install.sh`，再执行恢复。
 
+32.3 本机验证（#1029）：Docker Desktop 共享目录上的归档写回会改变属主或截去目录时间的小数部分。两处被归档的绑定目录须位于本轮独占的 Linux 原生文件系统。沿用交付 Compose 的同路径绑定和未改写的脚本及完整摘要，宿主目录操作也必须实际作用于相同路径。未确认归属时拒绝使用和删除。脚本非零退出且随后的重连失败时同时保留脱敏的原始阶段、失败分类与重连结果。
+
 ### 15. 升级与回滚（`backup`、`backup-and-pack-scope`）
 
 - 镜像标签：每个离线包的平台和用户镜像用唯一标签 `dsh-team-platform:<sha12>`、`dsh-team-user:<sha12>`（`<sha12>` 为打包提交的前 12 位），compose 里平台和 `documentserver-net` 的镜像改为 `${PLATFORM_IMAGE:?}`；`.env.example` 新增 `PLATFORM_IMAGE`，`pnpm lint:config` 两向核对。原因：沿用 `:local` 时 `docker load` 会覆盖旧标签，回滚就没有旧镜像可用；平台镜像目前在 `.env` 里也换不了。`PLATFORM_IMAGE` 是 `PLATFORM_*` 中唯一只由 compose 插值、平台不读取的项，配置清单规则把它与 `DOCUMENT_SERVER_JWT_SECRET` 同样作为共用例外列出（deployment「配置项明确且缺失时启动失败」）。用户已接受这一破坏性部署变更（`agent-table-deviations`）。
