@@ -69,12 +69,12 @@ export function pack(extra: Extra = {}) {
   return { root, dir };
 }
 
-export function run(
+export function packageCommand(
   root: string,
   args: string[],
   idMap: Record<string, string> = {},
   failLoad = '',
-  { script = SCRIPT, cwd = root, umask = '' } = {},
+  { script = SCRIPT, umask = '' } = {},
 ) {
   // The deployment host's /bin/sh is dash; no fallback shell, and no silent pass without a script.
   if (!existsSync('/bin/dash')) throw new Error('/bin/dash is missing');
@@ -85,20 +85,31 @@ export function run(
   writeFileSync(idFile, idLines.join(''));
   // spawnSync has no umask option: the child sets it, then execs the script.
   const argv = umask ? ['-c', 'umask "$0" && exec /bin/dash "$@"', umask] : [];
-  const result = spawnSync('/bin/dash', [...argv, script, ...args], {
-    cwd,
-    encoding: 'utf8',
-    env: {
-      // macOS keeps sha256sum in /sbin.
-      PATH: `${join(root, 'bin')}:/usr/bin:/bin:/usr/sbin:/sbin`,
-      TMPDIR: root,
-      DOCKER_LOG: log,
-      DOCKER_IDS: idFile,
-      DOCKER_FAIL_LOAD: failLoad,
-    },
-  });
-  const calls = readFileSync(log, 'utf8').split('\n').filter(Boolean);
-  // Empty stdout is undefined, which toEqual ignores: an expectation without stdout means none.
-  const stdout = result.stdout || undefined;
-  return { status: result.status, stderr: result.stderr, stdout, calls };
+  const env = {
+    // macOS keeps sha256sum in /sbin.
+    PATH: `${join(root, 'bin')}:/usr/bin:/bin:/usr/sbin:/sbin`,
+    TMPDIR: root,
+    DOCKER_LOG: log,
+    DOCKER_IDS: idFile,
+    DOCKER_FAIL_LOAD: failLoad,
+  };
+  const collect = (result: { status: number | null; stderr: string; stdout: string }) => {
+    const calls = readFileSync(log, 'utf8').split('\n').filter(Boolean);
+    // Empty stdout is undefined, which toEqual ignores: an expectation without stdout means none.
+    const stdout = result.stdout || undefined;
+    return { status: result.status, stderr: result.stderr, stdout, calls };
+  };
+  return { argv: [...argv, script, ...args], env, collect };
+}
+
+/** The install tests also exercise a caller-selected working directory and umask. */
+export function run(
+  root: string,
+  args: string[],
+  idMap: Record<string, string>,
+  failLoad: string,
+  options: { script: string; cwd: string; umask: string },
+) {
+  const { argv, env, collect } = packageCommand(root, args, idMap, failLoad, options);
+  return collect(spawnSync('/bin/dash', argv, { cwd: options.cwd, encoding: 'utf8', env }));
 }
