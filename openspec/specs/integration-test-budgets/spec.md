@@ -27,12 +27,12 @@ These cases SHALL each declare an explicit case budget:
 
 Every inner wait in them SHALL have a deadline strictly below the case timeout. The deadline is either derived from the case budget, or is a named constant whose relation to the budget is stated.
 
-When an inner wait times out, the failure SHALL name the phase and, except for the holder script, the elapsed milliseconds, and SHALL add per site:
+When an inner wait times out, the failure SHALL name the phase and the elapsed milliseconds, and SHALL add per site:
 
 - egress-capture: whether the awaited capture process is alive;
 - chrome-start: whether the spawned child is alive;
 - instance: the poll count and the observed instance status;
-- holder: which phase timed out (`ready` or `exit`); each phase is bounded by its own fixed deadline, so the phase name determines the bound and no elapsed time is reported;
+- holder: the test name and the elapsed time for the phase that timed out (`ready` or `exit`), each bounded by its own fixed deadline;
 - main-process startup: whether the source process is still present.
 
 A wait made of two phases SHALL give each phase its own deadline. The holder script's exit deadline after SIGTERM SHALL state its measured basis: the load bands, host and maximum TERM-to-exit time it was measured at, or the load band in which it holds, together with the value measured in that band.
@@ -218,3 +218,27 @@ The firewall holder script integration cases SHALL run the holder script under d
 
 - **WHEN** `/bin/dash` does not exist on the host
 - **THEN** the case fails with an error naming `/bin/dash`, before any spawn
+
+### Requirement: Deployment script tests identify measured budget exhaustion
+
+The import and Document Server network integration tests SHALL use explicit locally measured budgets with cleanup margin, preserving all script assertions and the separate TERM exit window. Timeout failures SHALL identify the test, phase and elapsed time.
+
+#### Scenario: Import child exceeds its budget
+
+- **WHEN** an import invocation stalls
+- **THEN** execution is bounded and the failing case identifies import and elapsed time before the runner limit
+
+#### Scenario: Holder stalls
+
+- **WHEN** the network script misses readiness or does not exit after TERM
+- **THEN** diagnostics identify the corresponding phase and elapsed time after cleanup without consuming the TERM window during readiness
+
+#### Scenario: Ordinary rejection
+
+- **WHEN** either script exits with a tested failure inside its phase budget
+- **THEN** the original status, side effects and diagnostic assertions still run
+
+#### Scenario: A deployment case reverts to the default timeout
+
+- **WHEN** an import or network test omits its explicit case budget on an it or it.each case
+- **THEN** lint rejects the omission without changing the integration runner defaults
